@@ -397,7 +397,8 @@ async function respondAsPersona(args: {
 					message: instruction,
 					settings: payloadSettings,
 					history,
-					pinnedHistoryIndices
+					pinnedHistoryIndices,
+					chatId: args.chatId
 				} satisfies PremiumEndpoint.Request)
 			});
 

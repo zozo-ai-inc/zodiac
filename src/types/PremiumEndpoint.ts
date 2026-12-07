@@ -8,6 +8,8 @@ export namespace PremiumEndpoint {
 		settings: RequestSettings;
 		history: Content[];
 		pinnedHistoryIndices?: number[];
+		// the local chat id; the backend scopes per-chat usage tracking and model routing with it
+		chatId?: string;
 	}
 
 	// reasoningEffort replaces thinkingBudget when present; thinking is still turned on/off with includeThoughts
