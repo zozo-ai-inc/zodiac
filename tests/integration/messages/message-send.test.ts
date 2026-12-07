@@ -9,7 +9,7 @@ import { makeModelMessage, makeUserMessage } from "../../fixtures/messages";
 import { waitForCondition } from "../../helpers/async";
 import { resetIndexedDb } from "../../helpers/db";
 import { bootstrapAppDom } from "../../helpers/dom";
-import { MockDataTransfer, makeEmptyFileList } from "../../helpers/files";
+import { MockDataTransfer, makeEmptyFileList, makeFileList } from "../../helpers/files";
 
 type MockOpenRouterResult = {
 	text: string;
@@ -1506,6 +1506,62 @@ describe("Message send lifecycle", () => {
 			.catch(() => undefined);
 
 		expect(messageService.getIsGenerating(chatId), "the RPG chat should not stay stuck generating").toBe(false);
+	});
+
+	async function sendViaPremiumAndCaptureRequest(
+		attachmentFiles: FileList
+	): Promise<{ chatId: string; body: unknown }> {
+		seedMockPersonas([{ id: "persona-chat-id", persona: { name: "Chat Id Persona" } }]);
+
+		const { db: testDb, chatsService, messageService } = await loadServices();
+		db = testDb;
+
+		const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ text: "Mocked reply" }) }));
+		const supabaseService = await import("../../../src/services/Supabase.service");
+		const apiKeyInput = await import("../../../src/components/static/ApiKeyInput.component");
+		vi.mocked(supabaseService.getUserSubscription).mockResolvedValue({
+			id: "sub-pro",
+			user_id: "user-pro",
+			status: "active",
+			price_id: "price-pro"
+		} as any);
+		vi.mocked(supabaseService.getSubscriptionTier).mockReturnValue("pro");
+		vi.mocked(apiKeyInput.shouldPreferPremiumEndpoint).mockReturnValue(true);
+		vi.stubGlobal("fetch", fetchMock);
+
+		const chatId = await createAndLoadChat({
+			chatsService,
+			chat: makeChat({ id: "chat-with-id", title: "Chat Id Chat", content: [] })
+		});
+
+		try {
+			await messageService.send("Which chat is this?", {
+				targetChatId: chatId,
+				selectedPersonalityId: "persona-chat-id",
+				attachmentFiles
+			});
+		} finally {
+			vi.unstubAllGlobals();
+		}
+
+		const requestOptions = (fetchMock.mock.calls as unknown as Array<[string, RequestInit]>)[0]?.[1];
+		return { chatId, body: requestOptions?.body };
+	}
+
+	it("sends the premium endpoint the chat id on a JSON request", async () => {
+		const { chatId, body } = await sendViaPremiumAndCaptureRequest(makeEmptyFileList());
+
+		expect(typeof body, "a message without attachments is sent as JSON").toBe("string");
+		expect(JSON.parse(String(body)).chatId).toBe(chatId);
+	});
+
+	it("sends the premium endpoint the chat id on a multipart request with attachments", async () => {
+		const { chatId, body } = await sendViaPremiumAndCaptureRequest(
+			makeFileList([new File(["some notes"], "notes.txt", { type: "text/plain" })])
+		);
+
+		expect(body, "a message with attachments is sent as multipart form data").toBeInstanceOf(FormData);
+		expect((body as FormData).get("chatId")).toBe(chatId);
 	});
 
 	async function sendAndCaptureThinkingConfig(args: {
