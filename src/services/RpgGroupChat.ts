@@ -961,7 +961,8 @@ async function executeTurnPremium(args: {
 		body: JSON.stringify({
 			message: turnInstruction,
 			settings: payloadSettings,
-			history
+			history,
+			chatId: ctx.chatId
 		} satisfies PremiumEndpoint.Request),
 		signal: abortController?.signal
 	});

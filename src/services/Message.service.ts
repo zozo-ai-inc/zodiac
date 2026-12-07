@@ -2192,6 +2192,7 @@ async function handleTextChatPremium(ctx: SendContext, state: TextChatResponseSt
 		form.append("settings", JSON.stringify(payloadSettings));
 		form.append("history", JSON.stringify(ctx.chatHistory));
 		form.append("pinnedHistoryIndices", JSON.stringify(ctx.pinnedHistoryIndices));
+		form.append("chatId", ctx.chatId);
 		for (const f of Array.from(ctx.attachmentFiles || [])) {
 			form.append("files", f);
 		}
@@ -2209,8 +2210,9 @@ async function handleTextChatPremium(ctx: SendContext, state: TextChatResponseSt
 				message: ctx.msg,
 				settings: payloadSettings,
 				history: ctx.chatHistory,
-				pinnedHistoryIndices: ctx.pinnedHistoryIndices
-			}),
+				pinnedHistoryIndices: ctx.pinnedHistoryIndices,
+				chatId: ctx.chatId
+			} satisfies PremiumEndpoint.Request),
 			signal: ctx.abortController?.signal
 		});
 	}
