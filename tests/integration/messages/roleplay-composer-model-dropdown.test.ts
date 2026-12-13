@@ -91,7 +91,7 @@ describe("roleplay suggestion model dropdown", () => {
 		window.localStorage.clear();
 	});
 
-	it("populates only models flagged for roleplay suggestions", async () => {
+	it("populates only the vetted roleplay suggestion models", async () => {
 		await import("../../../src/components/static/RoleplayComposer.component");
 
 		const options = Array.from(document.querySelectorAll<HTMLOptionElement>("#roleplaySuggestionModel option"));
@@ -99,52 +99,9 @@ describe("roleplay suggestion model dropdown", () => {
 		const expectedModels = [
 			"Gemini 3.1 Flash Lite",
 			"Gemini 3.1 Flash Lite via OpenRouter",
-			"Gemini 3 Flash Preview",
-			"Gemini 3 Flash Preview via OpenRouter",
-			"Gemini 3.5 Flash",
-			"Gemini 3.5 Flash via OpenRouter",
-			"Gemini 3.1 Pro Preview [MEGA]",
-			"Gemini 3.1 Pro Preview via OpenRouter [MEGA]",
-			"Gemini 3.5 Flash Lite",
-			"Gemini 3.6 Flash",
-			"Gemini 3.7 Flash",
-			"Gemini 3.8 Flash",
-			"GPT-OSS 120B",
-			"Claude Sonnet 4.6",
-			"Claude Haiku 4.5",
-			"Claude Sonnet 5",
-			"Claude Sonnet 5.5",
-			"Claude Haiku 5.5",
-			"DeepSeek V4 Flash",
-			"DeepSeek V4.1 Flash",
-			"DeepSeek V4.1 Flash Uncensored",
-			"GLM 5",
-			"GLM 5.1",
-			"GLM 5.2",
-			"GLM 5.3",
-			"GLM 5.3 Flash",
-			"GLM 5.3 FlashX",
-			"GLM 5.3 Flash Uncensored",
-			"GLM 5.3 Prime [MEGA]",
-			"Gemma 4 31B",
-			"Grok 4.3",
-			"Grok 4.5",
-			"Grok 4.6",
-			"Grok 4.7",
-			"Kimi K3 [MEGA]",
-			"Mistral Large 4",
-			"Aion 3.5",
-			"Aion 3.5 Mini",
-			"Qwen3.5 397B",
-			"Qwen3.5 Plus",
-			"Qwen3.6 Max Preview [MEGA]",
-			"Qwen3.6 Plus",
-			"Qwen3.7 Max",
-			"Qwen3.7 Plus",
-			"Qwen3.7 Flash",
-			"Qwen3.8 Flash",
-			"Qwen3.8 Max",
-			"Qwen3.8 Max Prime [MEGA]"
+			"DeepSeek V4.1 Flash 1017",
+			"GLM 5.4",
+			"Claude Haiku 5.5"
 		];
 		const receivedModels = options.map((option) => option.textContent);
 
