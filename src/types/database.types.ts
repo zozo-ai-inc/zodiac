@@ -7,7 +7,7 @@
  * Contributors: Treat this as READ-ONLY.
  * If you need schema changes, open an issue describing the required modifications.
  *
- * Generated: 2026-07-19
+ * Generated: 2026-12-13
  */
 
 export type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[];
@@ -16,7 +16,7 @@ export type Database = {
 	// Allows to automatically instantiate createClient with right options
 	// instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
 	__InternalSupabase: {
-		PostgrestVersion: "12.2.12 (cd3cf9e)";
+		PostgrestVersion: "12.2.12";
 	};
 	public: {
 		Tables: {
@@ -31,6 +31,7 @@ export type Database = {
 					persona_id: string;
 					persona_name: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					admin_id: string;
 					author_id: string;
@@ -70,6 +71,7 @@ export type Database = {
 					id: string;
 					persona_name: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					admin_id: string;
 					creator_id: string;
@@ -107,6 +109,7 @@ export type Database = {
 					persona_id: string;
 					persona_name: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					action: Database["public"]["Enums"]["spotlight_action"];
 					admin_id: string;
@@ -145,6 +148,7 @@ export type Database = {
 					target_user_id: string;
 					target_username: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					admin_id: string;
 					banned_at?: string;
@@ -177,6 +181,7 @@ export type Database = {
 					seen_at: string | null;
 					user_id: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					actioned_at?: string | null;
 					announcement_id: string;
@@ -213,6 +218,7 @@ export type Database = {
 					announcement_id: string;
 					tier: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					announcement_id: string;
 					tier: string;
@@ -236,6 +242,7 @@ export type Database = {
 					announcement_id: string;
 					user_id: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					announcement_id: string;
 					user_id: string;
@@ -277,6 +284,7 @@ export type Database = {
 					status: Database["public"]["Enums"]["announcement_status"];
 					title: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					action?: Database["public"]["Enums"]["announcement_action"] | null;
 					action_label?: string | null;
@@ -311,17 +319,18 @@ export type Database = {
 			};
 			dashboard_settings: {
 				Row: {
-					settings: Json;
+					settings: NonNullable<Json>;
 					updated_at: string;
 					user_id: string;
 				};
+				ComputedFields: never;
 				Insert: {
-					settings?: Json;
+					settings?: NonNullable<Json>;
 					updated_at?: string;
 					user_id: string;
 				};
 				Update: {
-					settings?: Json;
+					settings?: NonNullable<Json>;
 					updated_at?: string;
 					user_id?: string;
 				};
@@ -345,6 +354,7 @@ export type Database = {
 					persona_id: string;
 					persona_name: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					comment_content: string;
 					comment_id: string;
@@ -382,6 +392,7 @@ export type Database = {
 					persona_id: string;
 					persona_name: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					deleted_at?: string | null;
 					deleted_by: string;
@@ -411,15 +422,16 @@ export type Database = {
 			feature_flags: {
 				Row: {
 					key: string;
-					value: Json;
+					value: NonNullable<Json>;
 				};
+				ComputedFields: never;
 				Insert: {
 					key: string;
-					value: Json;
+					value: NonNullable<Json>;
 				};
 				Update: {
 					key?: string;
-					value?: Json;
+					value?: NonNullable<Json>;
 				};
 				Relationships: [];
 			};
@@ -430,6 +442,7 @@ export type Database = {
 					remaining_image_generations: number;
 					user_id: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					created_at?: string;
 					id?: number;
@@ -463,6 +476,7 @@ export type Database = {
 					updated_at: string;
 					user_id: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					allowance_period_end?: string | null;
 					allowance_period_start?: string | null;
@@ -496,10 +510,12 @@ export type Database = {
 			llm_usage: {
 				Row: {
 					cached_tokens: number;
+					chat_id: string | null;
 					cost: number;
 					created_at: string;
 					end_model: string;
 					fallback: boolean;
+					finish_reason: string | null;
 					generation_id: string | null;
 					id: number;
 					input_tokens: number;
@@ -511,12 +527,15 @@ export type Database = {
 					tier_snapshot: string | null;
 					user_id: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					cached_tokens?: number;
+					chat_id?: string | null;
 					cost: number;
 					created_at?: string;
 					end_model: string;
 					fallback?: boolean;
+					finish_reason?: string | null;
 					generation_id?: string | null;
 					id?: never;
 					input_tokens: number;
@@ -530,10 +549,12 @@ export type Database = {
 				};
 				Update: {
 					cached_tokens?: number;
+					chat_id?: string | null;
 					cost?: number;
 					created_at?: string;
 					end_model?: string;
 					fallback?: boolean;
+					finish_reason?: string | null;
 					generation_id?: string | null;
 					id?: never;
 					input_tokens?: number;
@@ -566,6 +587,7 @@ export type Database = {
 					updated_at: string;
 					user_id: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					allowance_period_end?: string | null;
 					allowance_period_start?: string | null;
@@ -602,6 +624,7 @@ export type Database = {
 					created_at: string;
 					user_id: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					comment_id: string;
 					created_at?: string;
@@ -646,6 +669,7 @@ export type Database = {
 					upvotes: number;
 					user_id: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					content: string;
 					created_at?: string;
@@ -695,6 +719,7 @@ export type Database = {
 					persona_id: string;
 					user_id: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					downloaded_at?: string;
 					id?: string;
@@ -746,6 +771,7 @@ export type Database = {
 					rating: number;
 					user_id: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					created_at?: string;
 					id?: string;
@@ -805,6 +831,7 @@ export type Database = {
 					tone_examples: string[] | null;
 					version: number;
 				};
+				ComputedFields: never;
 				Insert: {
 					aggressiveness?: number;
 					category?: Database["public"]["Enums"]["persona_category"];
@@ -866,6 +893,7 @@ export type Database = {
 					user_id: string | null;
 					username: string | null;
 				};
+				ComputedFields: never;
 				Insert: {
 					avatar?: string | null;
 					created_at?: string;
@@ -904,6 +932,7 @@ export type Database = {
 					id: string;
 					persona_id: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					added_by: string;
 					created_at?: string;
@@ -949,6 +978,22 @@ export type Database = {
 					}
 				];
 			};
+			stripe_processed_events: {
+				Row: {
+					event_id: string;
+					processed_at: string;
+				};
+				ComputedFields: never;
+				Insert: {
+					event_id: string;
+					processed_at?: string;
+				};
+				Update: {
+					event_id?: string;
+					processed_at?: string;
+				};
+				Relationships: [];
+			};
 			user_subscriptions: {
 				Row: {
 					cancel_at_period_end: boolean | null;
@@ -958,12 +1003,13 @@ export type Database = {
 					price_lookup_key: string | null;
 					remaining_image_generations: number;
 					status: string;
-					stripe_customer_id: string | null;
 					stripe_account: string;
+					stripe_customer_id: string | null;
 					stripe_subscription_id: string | null;
 					updated_at: string;
 					user_id: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					cancel_at_period_end?: boolean | null;
 					created_at?: string;
@@ -972,8 +1018,8 @@ export type Database = {
 					price_lookup_key?: string | null;
 					remaining_image_generations?: number;
 					status: string;
-					stripe_customer_id?: string | null;
 					stripe_account?: string;
+					stripe_customer_id?: string | null;
 					stripe_subscription_id?: string | null;
 					updated_at?: string;
 					user_id: string;
@@ -986,8 +1032,8 @@ export type Database = {
 					price_lookup_key?: string | null;
 					remaining_image_generations?: number;
 					status?: string;
-					stripe_customer_id?: string | null;
 					stripe_account?: string;
+					stripe_customer_id?: string | null;
 					stripe_subscription_id?: string | null;
 					updated_at?: string;
 					user_id?: string;
@@ -1012,6 +1058,7 @@ export type Database = {
 					updated_at: string;
 					user_id: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					created_at?: string;
 					encryption_salt?: string | null;
@@ -1048,6 +1095,7 @@ export type Database = {
 					updated_at: string;
 					user_id: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					created_at?: string;
 					storage_quota_bytes?: number;
@@ -1082,6 +1130,7 @@ export type Database = {
 					updated_at: string;
 					user_id: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					created_at?: string;
 					deleted?: boolean;
@@ -1121,6 +1170,7 @@ export type Database = {
 					updated_at: string;
 					user_id: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					chat_id: string;
 					created_at?: string;
@@ -1168,6 +1218,7 @@ export type Database = {
 					updated_at: string;
 					user_id: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					created_at?: string;
 					deleted?: boolean;
@@ -1204,6 +1255,7 @@ export type Database = {
 					updated_at: string;
 					user_id: string;
 				};
+				ComputedFields: never;
 				Insert: {
 					created_at?: string;
 					encrypted_data: string;
@@ -1242,11 +1294,11 @@ export type Database = {
 					mega_allowance_period_end: string | null;
 					mega_allowance_period_start: string | null;
 					name: string | null;
+					price_lookup_key: string | null;
 					remaining_image_gens: number | null;
 					remaining_mega_credits: number | null;
 					remaining_purchased_image_gens: number | null;
 					remaining_subscription_image_gens: number | null;
-					price_lookup_key: string | null;
 					stripe_account: string | null;
 					stripe_customer_id: string | null;
 					stripe_subscription_id: string | null;
@@ -1256,14 +1308,15 @@ export type Database = {
 					subscription_status: string | null;
 					subscription_tier: string | null;
 					subscription_updated_at: string | null;
-					tier: string | null;
 					sync_storage_quota_bytes: number | null;
 					sync_storage_used_bytes: number | null;
+					tier: string | null;
 					total_bucket_storage_bytes: number | null;
 					user_created_at: string | null;
 					user_id: string | null;
 					username: string | null;
 				};
+				ComputedFields: never;
 				Relationships: [];
 			};
 			persona_marketplace: {
@@ -1295,6 +1348,7 @@ export type Database = {
 					tone_examples: string[] | null;
 					version: number | null;
 				};
+				ComputedFields: never;
 				Relationships: [
 					{
 						foreignKeyName: "Personas_creator_id_fkey";
@@ -1311,6 +1365,7 @@ export type Database = {
 					user_id: string | null;
 					username: string | null;
 				};
+				ComputedFields: never;
 				Insert: {
 					avatar?: string | null;
 					user_id?: string | null;
@@ -1362,6 +1417,7 @@ export type Database = {
 					tone_examples: string[] | null;
 					version: number | null;
 				};
+				ComputedFields: never;
 				Relationships: [
 					{
 						foreignKeyName: "Personas_creator_id_fkey";
@@ -1374,6 +1430,43 @@ export type Database = {
 			};
 		};
 		Functions: {
+			add_purchased_image_credits: {
+				Args: { credits_to_add: number; target_user_id: string };
+				Returns: number;
+			};
+			admin_llm_usage_models: {
+				Args: Record<PropertyKey, never>;
+				Returns: {
+					model: string;
+				}[];
+			};
+			admin_llm_usage_series: {
+				Args: {
+					p_bucket_seconds: number;
+					p_model?: string;
+					p_since: string;
+					p_until: string;
+					p_user_id?: string;
+				};
+				Returns: {
+					bucket_ms: number;
+					calls: number;
+					context_extraction: number;
+					fallback: number;
+					spend: number;
+					tokens_in: number;
+					tokens_out: number;
+				}[];
+			};
+			admin_llm_usage_summary: {
+				Args: {
+					p_model?: string;
+					p_since: string;
+					p_until: string;
+					p_user_id?: string;
+				};
+				Returns: Json;
+			};
 			admin_search_users: {
 				Args: { result_limit?: number; search_query: string };
 				Returns: {
@@ -1406,7 +1499,27 @@ export type Database = {
 					used_bytes: number;
 				}[];
 			};
-			cleanup_sync_tombstones: { Args: never; Returns: undefined };
+			cleanup_sync_tombstones: {
+				Args: Record<PropertyKey, never>;
+				Returns: undefined;
+			};
+			consume_image_credits: {
+				Args: { p_cost: number; p_user_id: string };
+				Returns: {
+					consumed_purchased: number;
+					consumed_subscription: number;
+					remaining_purchased: number;
+					remaining_subscription: number;
+					success: boolean;
+				}[];
+			};
+			consume_mega_credits: {
+				Args: { p_cost?: number; p_user_id: string };
+				Returns: {
+					remaining: number;
+					success: boolean;
+				}[];
+			};
 			get_persona_download_count: {
 				Args: { persona_uuid: string };
 				Returns: number;
@@ -1418,10 +1531,20 @@ export type Database = {
 					total_downloads: number;
 				}[];
 			};
-			migrate_to_image_generations: { Args: never; Returns: undefined };
-			purge_expired_synced_data: { Args: never; Returns: undefined };
+			migrate_to_image_generations: {
+				Args: Record<PropertyKey, never>;
+				Returns: undefined;
+			};
+			purge_expired_synced_data: {
+				Args: Record<PropertyKey, never>;
+				Returns: undefined;
+			};
 			recalculate_user_storage: {
 				Args: { target_user_id: string };
+				Returns: undefined;
+			};
+			refund_image_credits: {
+				Args: { p_purchased: number; p_subscription: number; p_user_id: string };
 				Returns: undefined;
 			};
 			set_session_user: { Args: { user_id_value: string }; Returns: undefined };
@@ -1429,7 +1552,14 @@ export type Database = {
 				Args: { new_quota_bytes: number; target_user_id: string };
 				Returns: undefined;
 			};
-			wipe_my_synced_data: { Args: never; Returns: undefined };
+			verify_purge_sync_cron_secret: {
+				Args: { candidate: string };
+				Returns: boolean;
+			};
+			wipe_my_synced_data: {
+				Args: Record<PropertyKey, never>;
+				Returns: undefined;
+			};
 		};
 		Enums: {
 			announcement_action: "dismiss" | "next";
