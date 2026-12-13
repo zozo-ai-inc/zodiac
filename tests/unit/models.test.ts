@@ -234,9 +234,7 @@ describe("thinking-required models", () => {
 			"openai/gpt-6.2-astra-pro",
 			"anthropic/claude-fable-5.2",
 			"z-ai/glm-5.3-flashx-legal",
-			"experiential/glm-5.3-uncensored",
-			"z-ai/glm-5.4",
-			"abliteration/abliterated-model-large-v2"
+			"z-ai/glm-5.4"
 		];
 		const receivedModels = OPENROUTER_CHAT_MODELS.filter((model) => model.requiresThinking).map(
 			(model) => model.id
