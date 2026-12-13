@@ -392,6 +392,19 @@ export const OPENROUTER_CHAT_MODELS: ChatModelDefinition[] = [
 		supportsImageOutput: false
 	},
 	{
+		id: "openai/gpt-6.3-astra",
+		label: "GPT-6.3 Astra",
+		provider: "openrouter",
+		mega: true,
+		supportsThinking: true,
+		requiresThinking: true,
+		reasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+		supportsTemperature: false,
+		supportsImageInput: true,
+		supportsFileInput: true,
+		supportsImageOutput: false
+	},
+	{
 		id: "openai/gpt-5.4-pro",
 		label: "GPT-5.4 Pro",
 		provider: "openrouter",
@@ -924,6 +937,18 @@ export const OPENROUTER_CHAT_MODELS: ChatModelDefinition[] = [
 		supportsThinking: true,
 		requiresThinking: true,
 		reasoningEfforts: ["minimal", "low", "medium", "high", "xhigh"],
+		supportsTemperature: true,
+		supportsImageInput: true,
+		supportsFileInput: false,
+		supportsImageOutput: false
+	},
+	{
+		id: "qwen/qwen4-35b-a3b",
+		label: "Qwen4 35B A3B",
+		provider: "openrouter",
+		mega: false,
+		supportsThinking: true,
+		reasoningEfforts: ["low", "high", "xhigh"],
 		supportsTemperature: true,
 		supportsImageInput: true,
 		supportsFileInput: false,

@@ -246,6 +246,7 @@ describe("thinking-required models", () => {
 			"openai/gpt-5.4-pro",
 			"openai/gpt-6-astra",
 			"openai/gpt-6.1-sol",
+			"openai/gpt-6.3-astra",
 			"openai/gpt-oss-120b",
 			"anthropic/claude-fable-5",
 			"anthropic/claude-fable-5.1",
