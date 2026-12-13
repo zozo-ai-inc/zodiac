@@ -163,59 +163,16 @@ describe("roleplay suggestion models", () => {
 		expect(modelRequiresThinking("google/gemini-3.5-flash")).toBe(true);
 	});
 
-	it("includes only models flagged for roleplay suggestions", () => {
+	it("includes exactly the vetted roleplay suggestion models", () => {
 		setNow(BEFORE_ANY_DEPRECATION);
 		const fullAccess: ChatModelAccess = { hasGeminiAccess: true, hasOpenRouterAccess: true };
 
 		const expectedModels = [
 			"Gemini 3.1 Flash Lite",
 			"Gemini 3.1 Flash Lite via OpenRouter",
-			"Gemini 3 Flash Preview",
-			"Gemini 3 Flash Preview via OpenRouter",
-			"Gemini 3.5 Flash",
-			"Gemini 3.5 Flash via OpenRouter",
-			"Gemini 3.1 Pro Preview",
-			"Gemini 3.1 Pro Preview via OpenRouter",
-			"Gemini 3.5 Flash Lite",
-			"Gemini 3.6 Flash",
-			"Gemini 3.7 Flash",
-			"Gemini 3.8 Flash",
-			"GPT-OSS 120B",
-			"Claude Sonnet 4.6",
-			"Claude Haiku 4.5",
-			"Claude Sonnet 5",
-			"Claude Sonnet 5.5",
-			"Claude Haiku 5.5",
-			"DeepSeek V4 Flash",
-			"DeepSeek V4.1 Flash",
-			"DeepSeek V4.1 Flash Uncensored",
-			"GLM 5",
-			"GLM 5.1",
-			"GLM 5.2",
-			"GLM 5.3",
-			"GLM 5.3 Flash",
-			"GLM 5.3 FlashX",
-			"GLM 5.3 Flash Uncensored",
-			"GLM 5.3 Prime",
-			"Gemma 4 31B",
-			"Grok 4.3",
-			"Grok 4.5",
-			"Grok 4.6",
-			"Grok 4.7",
-			"Kimi K3",
-			"Mistral Large 4",
-			"Aion 3.5",
-			"Aion 3.5 Mini",
-			"Qwen3.5 397B",
-			"Qwen3.5 Plus",
-			"Qwen3.6 Max Preview",
-			"Qwen3.6 Plus",
-			"Qwen3.7 Max",
-			"Qwen3.7 Plus",
-			"Qwen3.7 Flash",
-			"Qwen3.8 Flash",
-			"Qwen3.8 Max",
-			"Qwen3.8 Max Prime"
+			"DeepSeek V4.1 Flash 1017",
+			"GLM 5.4",
+			"Claude Haiku 5.5"
 		];
 		const receivedModels = getAccessibleRoleplaySuggestionModels(fullAccess).map((model) => model.label);
 
@@ -229,7 +186,9 @@ describe("roleplay suggestion models", () => {
 			isPremiumEndpointPreferred: true
 		};
 
-		expect(getValidRoleplaySuggestionModel("gemini-3.5-flash", premiumAccess)).toBe("google/gemini-3.5-flash");
+		expect(getValidRoleplaySuggestionModel("gemini-3.1-flash-lite", premiumAccess)).toBe(
+			"google/gemini-3.1-flash-lite"
+		);
 	});
 });
 
@@ -263,7 +222,21 @@ describe("thinking-required models", () => {
 			"qwen/qwen3.8-max-prime",
 			"x-ai/grok-4.5",
 			"x-ai/grok-4.6",
-			"x-ai/grok-4.7"
+			"x-ai/grok-4.7",
+			"google/gemini-4-hydrogen",
+			"google/gemini-4-neon",
+			"google/gemini-4-carbon",
+			"google/gemini-4-argon",
+			"openai/gpt-6.1-terra-pro",
+			"openai/gpt-6.2-sol",
+			"openai/gpt-6.2-sol-pro",
+			"openai/gpt-6.2-astra",
+			"openai/gpt-6.2-astra-pro",
+			"anthropic/claude-fable-5.2",
+			"z-ai/glm-5.3-flashx-legal",
+			"experiential/glm-5.3-uncensored",
+			"z-ai/glm-5.4",
+			"abliteration/abliterated-model-large-v2"
 		];
 		const receivedModels = OPENROUTER_CHAT_MODELS.filter((model) => model.requiresThinking).map(
 			(model) => model.id
@@ -293,6 +266,8 @@ describe("chat model deprecation", () => {
 			"google/gemini-2.5-flash": "2026-10-20T00:00:00Z",
 			"google/gemini-2.5-flash-lite": "2026-10-20T00:00:00Z",
 			"google/gemini-2.5-pro": "2026-10-20T00:00:00Z",
+			"inception/mercury-2": "2026-11-08T00:00:00Z",
+			"inception/mercury-2.5": "2026-11-08T00:00:00Z",
 			"openai/gpt-5.3-chat": "2026-10-08T00:00:00Z",
 			"qwen/qwen3.6-max-preview": "2026-10-09T00:00:00Z"
 		});
@@ -319,16 +294,8 @@ describe("chat model deprecation", () => {
 		expect(offeredFromThenOn).not.toContain("gemini-2.5-flash");
 	});
 
-	it("drops a deprecated model from roleplay suggestions", () => {
-		setNow("2026-10-08T23:59:59Z");
-		expect(getAccessibleRoleplaySuggestionModels(fullAccess).map((model) => model.id)).toContain(
-			"qwen/qwen3.6-max-preview"
-		);
-
-		setNow("2026-10-09T00:00:00Z");
-		expect(getAccessibleRoleplaySuggestionModels(fullAccess).map((model) => model.id)).not.toContain(
-			"qwen/qwen3.6-max-preview"
-		);
+	it("never offers a Mega model for roleplay suggestions", () => {
+		expect(getAccessibleRoleplaySuggestionModels(fullAccess).filter((model) => model.mega)).toEqual([]);
 	});
 
 	it("replaces a saved model with the first offered one once it is deprecated", () => {
