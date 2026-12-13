@@ -596,38 +596,6 @@ export type Database = {
 					}
 				];
 			};
-			nano_banana_daily_usage: {
-				Row: {
-					created_at: string;
-					updated_at: string;
-					usage_count: number;
-					usage_date: string;
-					user_id: string;
-				};
-				Insert: {
-					created_at?: string;
-					updated_at?: string;
-					usage_count?: number;
-					usage_date?: string;
-					user_id: string;
-				};
-				Update: {
-					created_at?: string;
-					updated_at?: string;
-					usage_count?: number;
-					usage_date?: string;
-					user_id?: string;
-				};
-				Relationships: [
-					{
-						foreignKeyName: "nano_banana_daily_usage_user_id_fkey";
-						columns: ["user_id"];
-						isOneToOne: true;
-						referencedRelation: "admin_dashboard";
-						referencedColumns: ["user_id"];
-					}
-				];
-			};
 			persona_comment_upvotes: {
 				Row: {
 					comment_id: string;
@@ -1274,10 +1242,6 @@ export type Database = {
 					mega_allowance_period_end: string | null;
 					mega_allowance_period_start: string | null;
 					name: string | null;
-					nano_banana_daily_limit: number | null;
-					nano_banana_remaining_today: number | null;
-					nano_usage_date: string | null;
-					nano_usage_today: number | null;
 					remaining_image_gens: number | null;
 					remaining_mega_credits: number | null;
 					remaining_purchased_image_gens: number | null;
@@ -1443,19 +1407,6 @@ export type Database = {
 				}[];
 			};
 			cleanup_sync_tombstones: { Args: never; Returns: undefined };
-			consume_nano_banana_daily_usage: {
-				Args: {
-					daily_limit: number;
-					target_user_id: string;
-					uses_to_consume?: number;
-				};
-				Returns: {
-					allowed: boolean;
-					remaining: number;
-					usage_count: number;
-					usage_date: string;
-				}[];
-			};
 			get_persona_download_count: {
 				Args: { persona_uuid: string };
 				Returns: number;
