@@ -345,18 +345,6 @@ export const OPENROUTER_CHAT_MODELS: ChatModelDefinition[] = [
 		supportsImageOutput: false
 	},
 	{
-		id: "openai/gpt-5.4-mini",
-		label: "GPT-5.4 Mini",
-		provider: "openrouter",
-		mega: false,
-		supportsThinking: true,
-		reasoningEfforts: ["low", "medium", "high", "xhigh"],
-		supportsTemperature: false,
-		supportsImageInput: true,
-		supportsFileInput: true,
-		supportsImageOutput: false
-	},
-	{
 		id: "openai/gpt-5.5",
 		label: "GPT-5.5",
 		provider: "openrouter",
@@ -943,19 +931,6 @@ export const OPENROUTER_CHAT_MODELS: ChatModelDefinition[] = [
 		supportsImageOutput: false
 	},
 	{
-		id: "experiential/glm-5.3-uncensored",
-		label: "GLM 5.3 Uncensored",
-		provider: "openrouter",
-		mega: false,
-		supportsThinking: true,
-		requiresThinking: true,
-		reasoningEfforts: ["low", "high"],
-		supportsTemperature: true,
-		supportsImageInput: false,
-		supportsFileInput: false,
-		supportsImageOutput: false
-	},
-	{
 		id: "z-ai/glm-5.3-prime",
 		label: "GLM 5.3 Prime",
 		provider: "openrouter",
@@ -1251,19 +1226,6 @@ export const OPENROUTER_CHAT_MODELS: ChatModelDefinition[] = [
 		label: "Aion 3.5 Mini",
 		provider: "openrouter",
 		mega: false,
-		supportsThinking: true,
-		requiresThinking: true,
-		reasoningEfforts: ["low", "high", "max"],
-		supportsTemperature: true,
-		supportsImageInput: false,
-		supportsFileInput: false,
-		supportsImageOutput: false
-	},
-	{
-		id: "abliteration/abliterated-model-large-v2",
-		label: "Abliterated Model Large V2",
-		provider: "openrouter",
-		mega: true,
 		supportsThinking: true,
 		requiresThinking: true,
 		reasoningEfforts: ["low", "high", "max"],
