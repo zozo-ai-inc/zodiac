@@ -86,6 +86,8 @@ const UI_DISABLED_CHAT_MODELS = new Set(["openai/gpt-5.4-pro"]);
 const ROLEPLAY_SUGGESTION_MODELS = new Set([
 	"google/gemini-3.1-flash-lite",
 	"deepseek/deepseek-v4.1-flash-1017",
+	"deepseek/deepseek-v4.1-flash-1214",
+	"qwen/qwen3.8-flash-next",
 	"z-ai/glm-5.4",
 	"anthropic/claude-haiku-5.5"
 ]);

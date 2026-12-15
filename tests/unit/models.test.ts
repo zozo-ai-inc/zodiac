@@ -171,6 +171,8 @@ describe("roleplay suggestion models", () => {
 			"Gemini 3.1 Flash Lite",
 			"Gemini 3.1 Flash Lite via OpenRouter",
 			"DeepSeek V4.1 Flash 1017",
+			"DeepSeek V4.1 Flash 1214",
+			"Qwen3.8 Flash Next",
 			"GLM 5.4",
 			"Claude Haiku 5.5"
 		];
