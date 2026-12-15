@@ -808,6 +808,19 @@ export const OPENROUTER_CHAT_MODELS: ChatModelDefinition[] = [
 		supportsImageOutput: false
 	},
 	{
+		id: "deepseek/deepseek-v4.1-flash-1214",
+		label: "DeepSeek V4.1 Flash 1214",
+		provider: "openrouter",
+		mega: false,
+		modelPickerGroup: "Flash",
+		supportsThinking: true,
+		reasoningEfforts: ["low", "high", "max"],
+		supportsTemperature: true,
+		supportsImageInput: true,
+		supportsFileInput: false,
+		supportsImageOutput: false
+	},
+	{
 		id: "experiential/deepseek-v4.1-flash-uncensored",
 		label: "DeepSeek V4.1 Flash Uncensored",
 		provider: "openrouter",
@@ -1063,6 +1076,17 @@ export const OPENROUTER_CHAT_MODELS: ChatModelDefinition[] = [
 	{
 		id: "qwen/qwen3.8-flash",
 		label: "Qwen3.8 Flash",
+		provider: "openrouter",
+		mega: false,
+		supportsThinking: true,
+		supportsTemperature: true,
+		supportsImageInput: true,
+		supportsFileInput: false,
+		supportsImageOutput: false
+	},
+	{
+		id: "qwen/qwen3.8-flash-next",
+		label: "Qwen3.8 Flash Next",
 		provider: "openrouter",
 		mega: false,
 		supportsThinking: true,
