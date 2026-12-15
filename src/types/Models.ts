@@ -252,7 +252,8 @@ export const OPENROUTER_CHAT_MODELS: ChatModelDefinition[] = [
 		supportsTemperature: true,
 		supportsImageInput: true,
 		supportsFileInput: true,
-		supportsImageOutput: false
+		supportsImageOutput: false,
+		deprecationDate: "2027-01-28T00:00:00Z"
 	},
 	{
 		id: "google/gemini-3.7-flash",
@@ -266,7 +267,8 @@ export const OPENROUTER_CHAT_MODELS: ChatModelDefinition[] = [
 		supportsTemperature: true,
 		supportsImageInput: true,
 		supportsFileInput: true,
-		supportsImageOutput: false
+		supportsImageOutput: false,
+		deprecationDate: "2027-01-28T00:00:00Z"
 	},
 	{
 		id: "google/gemini-3.8-flash",
