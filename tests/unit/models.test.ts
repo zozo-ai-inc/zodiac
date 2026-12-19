@@ -291,6 +291,47 @@ describe("OpenRouter free models", () => {
 	});
 });
 
+describe("premium-only OpenRouter models", () => {
+	const PREMIUM_ONLY_IDS = ["experiential/deepseek-v4.1-flash-uncensored", "experiential/glm-5.3-flash-uncensored"];
+	const ownKeyAccess: ChatModelAccess = { hasGeminiAccess: false, hasOpenRouterAccess: true };
+	const ownKeyWithGeminiAccess: ChatModelAccess = {
+		hasGeminiAccess: true,
+		hasOpenRouterAccess: true,
+		isPremiumEndpointPreferred: false
+	};
+	const premiumAccess: ChatModelAccess = {
+		hasGeminiAccess: true,
+		hasOpenRouterAccess: true,
+		isPremiumEndpointPreferred: true
+	};
+
+	it("hides premium-only models unless the premium endpoint is preferred", () => {
+		const ownKeyModelIds = getAccessibleChatModels(ownKeyAccess).map((model) => model.id);
+		const ownKeyWithGeminiModelIds = getAccessibleChatModels(ownKeyWithGeminiAccess).map((model) => model.id);
+
+		for (const modelId of PREMIUM_ONLY_IDS) {
+			expect(ownKeyModelIds).not.toContain(modelId);
+			expect(ownKeyWithGeminiModelIds).not.toContain(modelId);
+		}
+	});
+
+	it("offers premium-only models while the premium endpoint is preferred", () => {
+		const offeredModelIds = getAccessibleChatModels(premiumAccess).map((model) => model.id);
+
+		for (const modelId of PREMIUM_ONLY_IDS) {
+			expect(offeredModelIds).toContain(modelId);
+		}
+	});
+
+	it("replaces a saved premium-only model on an own OpenRouter key", () => {
+		const replacement = getValidChatModel(PREMIUM_ONLY_IDS[0], ownKeyAccess);
+		const offeredModelIds = getAccessibleChatModels(ownKeyAccess).map((model) => model.id);
+
+		expect(PREMIUM_ONLY_IDS).not.toContain(replacement);
+		expect(offeredModelIds).toContain(replacement);
+	});
+});
+
 describe("chat model deprecation", () => {
 	const fullAccess: ChatModelAccess = { hasGeminiAccess: true, hasOpenRouterAccess: true };
 	const premiumAccess: ChatModelAccess = {
