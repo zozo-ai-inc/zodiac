@@ -292,7 +292,8 @@ describe("OpenRouter free models", () => {
 });
 
 describe("premium-only OpenRouter models", () => {
-	const PREMIUM_ONLY_IDS = ["experiential/deepseek-v4.1-flash-uncensored", "experiential/glm-5.3-flash-uncensored"];
+	// Derived from the flag so the tests follow the model list instead of naming models.
+	const PREMIUM_ONLY_IDS = CHAT_MODELS.filter((model) => model.premiumOnly).map((model) => model.id);
 	const ownKeyAccess: ChatModelAccess = { hasGeminiAccess: false, hasOpenRouterAccess: true };
 	const ownKeyWithGeminiAccess: ChatModelAccess = {
 		hasGeminiAccess: true,
@@ -304,6 +305,20 @@ describe("premium-only OpenRouter models", () => {
 		hasOpenRouterAccess: true,
 		isPremiumEndpointPreferred: true
 	};
+
+	it("has premium-only models to check", () => {
+		expect(PREMIUM_ONLY_IDS.length).toBeGreaterThan(0);
+	});
+
+	// Experiential Labs models are only served by zozo-edge, so an own OpenRouter key can't run them.
+	it("marks every Experiential Labs model as premium-only", () => {
+		const experientialIds = CHAT_MODELS.filter((model) => model.id.startsWith("experiential/")).map(
+			(model) => model.id
+		);
+
+		expect(experientialIds.length).toBeGreaterThan(0);
+		expect(PREMIUM_ONLY_IDS).toEqual(expect.arrayContaining(experientialIds));
+	});
 
 	it("hides premium-only models unless the premium endpoint is preferred", () => {
 		const ownKeyModelIds = getAccessibleChatModels(ownKeyAccess).map((model) => model.id);
