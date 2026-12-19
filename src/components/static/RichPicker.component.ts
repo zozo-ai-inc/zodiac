@@ -114,6 +114,14 @@ const FUZZY_MATCH_THRESHOLD = 0.1;
 // Families are matched in order; the first hit wins. Anything unmatched lands in OTHER_FAMILY.
 const FAMILIES: ModelFamily[] = [
 	{
+		key: "free",
+		label: "Free",
+		icon: { name: "money_off", type: "symbol" },
+		// A family of its own rather than a modelPickerGroup, which only subdivides a single provider's page:
+		// someone without OpenRouter credits finds every model they can run in one place.
+		test: (id) => getChatModelDefinition(id)?.free === true
+	},
+	{
 		key: "google",
 		label: "Google",
 		icon: { alt: "Google", src: googleIconUrl, type: "image" },

@@ -1012,10 +1012,7 @@ sendMessageButton.addEventListener(
 					messageInput.dispatchEvent(new Event("input", { bubbles: true }));
 				}
 			} catch (error: any) {
-				toastService.danger({
-					title: "Error sending message",
-					text: JSON.stringify(error.message || error)
-				});
+				messageService.showSendErrorToast("Error sending message", error);
 				console.error(error);
 				return;
 			}

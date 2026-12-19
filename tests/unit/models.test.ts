@@ -236,13 +236,58 @@ describe("thinking-required models", () => {
 			"openai/gpt-6.2-astra-pro",
 			"anthropic/claude-fable-5.2",
 			"z-ai/glm-5.3-flashx-legal",
-			"z-ai/glm-5.4"
+			"z-ai/glm-5.4",
+			"z-ai/glm-5.3:free"
 		];
 		const receivedModels = OPENROUTER_CHAT_MODELS.filter((model) => model.requiresThinking).map(
 			(model) => model.id
 		);
 
 		expect(receivedModels.sort()).toEqual(expectedModels.sort());
+	});
+});
+
+describe("OpenRouter free models", () => {
+	const FREE_MODEL_IDS = [
+		"z-ai/glm-5.3:free",
+		"nvidia/nemotron-3-ultra-550b-a55b:free",
+		"google/gemma-4-31b-it:free",
+		"openrouter/free"
+	];
+	const ownOpenRouterKeyAccess: ChatModelAccess = { hasGeminiAccess: false, hasOpenRouterAccess: true };
+	const premiumAccess: ChatModelAccess = {
+		hasGeminiAccess: true,
+		hasOpenRouterAccess: true,
+		isPremiumEndpointPreferred: true
+	};
+
+	it("offers exactly OpenRouter's free models to someone on their own OpenRouter key", () => {
+		const offeredFreeModels = getAccessibleChatModels(ownOpenRouterKeyAccess)
+			.filter((model) => model.free)
+			.map((model) => model.id);
+
+		expect(offeredFreeModels.sort()).toEqual([...FREE_MODEL_IDS].sort());
+	});
+
+	it("never offers a free model while the premium endpoint is preferred", () => {
+		const offeredFreeModels = getAccessibleChatModels(premiumAccess).filter((model) => model.free);
+
+		expect(offeredFreeModels).toEqual([]);
+	});
+
+	it("moves a saved free model to a premium endpoint model instead of sending it to the backend", () => {
+		for (const freeModelId of FREE_MODEL_IDS) {
+			const premiumModel = getValidChatModel(freeModelId, premiumAccess);
+
+			expect(getChatModelDefinition(premiumModel)?.free, `${freeModelId} reached the premium endpoint`).not.toBe(
+				true
+			);
+			expect(getChatModelDefinition(premiumModel)?.localOnly).not.toBe(true);
+		}
+	});
+
+	it("keeps a saved free model selected on an own OpenRouter key", () => {
+		expect(getValidChatModel("z-ai/glm-5.3:free", ownOpenRouterKeyAccess)).toBe("z-ai/glm-5.3:free");
 	});
 });
 
