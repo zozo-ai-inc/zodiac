@@ -21,6 +21,7 @@ import {
 } from "../types/Models";
 import type { GeneratedImage, Message, ReasoningDetailMetadata } from "../types/Message";
 import * as helpers from "../utils/helpers";
+import { createOpenRouterFreeLimitError } from "../utils/openRouterFreeLimits";
 
 export interface OpenRouterCompletionResult {
 	text: string;
@@ -521,6 +522,9 @@ export async function requestOpenRouterCompletion(args: OpenRouterCompletionArgs
 			message = json.error?.message || message;
 		} catch {
 			// noop
+		}
+		if (response.status === 429 && getChatModelDefinition(args.request.model)?.free) {
+			throw createOpenRouterFreeLimitError(message);
 		}
 		throw new Error(message);
 	}
