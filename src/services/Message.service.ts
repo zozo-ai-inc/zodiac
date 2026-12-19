@@ -104,6 +104,7 @@ import {
 	SUPPORTED_TYPES_LABEL
 } from "../utils/attachments";
 import { getPremiumMessageCharacterLimit, validateMessagePayloadLimit } from "../utils/payloadLimits";
+import { OpenRouterFreeLimitError } from "../utils/openRouterFreeLimits";
 
 import { sendGroupChatRpg, type RpgInputArgs } from "./RpgGroupChat";
 import { sendGroupChatDynamic, type DynamicInputArgs } from "./DynamicGroupChat";
@@ -381,7 +382,7 @@ export function ensureRoundBlockUi(block: HTMLDivElement, roundIndex: number): v
 					await regenerateRound(roundIndex);
 				} catch (error: any) {
 					console.error(error);
-					danger({ title: "Error regenerating round", text: JSON.stringify(error?.message || error) });
+					showSendErrorToast("Error regenerating round", error);
 				} finally {
 					regenBtn.disabled = false;
 					deleteBtn.disabled = false;
@@ -1175,28 +1176,37 @@ async function createChatIfAbsent(ai: GoogleGenAI, msg: string): Promise<DbChat>
 	return chat!;
 }
 
-async function createChatIfAbsentOpenRouter(apiKey: string, msg: string): Promise<DbChat> {
+async function createChatIfAbsentOpenRouter(apiKey: string, msg: string, chatModel: string): Promise<DbChat> {
 	const currentChat = await chatsService.getCurrentChat();
 	if (currentChat) return currentChat;
 
-	const response = await requestOpenRouterCompletion({
-		apiKey,
-		request: buildOpenRouterRequest({
-			model: DEFAULT_OPENROUTER_TITLE_MODEL,
-			messages: [
-				{ role: "system", content: CHAT_TITLE_SYSTEM_INSTRUCTION },
-				{ role: "user", content: msg }
-			],
-			stream: false,
-			maxTokens: 100,
-			temperature: 0.9,
-			enableThinking: false,
-			reasoningEffort: REASONING_EFFORTS[0],
-			isInternetSearchEnabled: false
-		})
-	});
+	// An account without credits can only run free models, so a chat on one is titled by that same model.
+	const isFreeChatModel = getChatModelDefinition(chatModel)?.free === true;
+	let title = "New Chat";
+	try {
+		const response = await requestOpenRouterCompletion({
+			apiKey,
+			request: buildOpenRouterRequest({
+				model: isFreeChatModel ? chatModel : DEFAULT_OPENROUTER_TITLE_MODEL,
+				messages: [
+					{ role: "system", content: CHAT_TITLE_SYSTEM_INSTRUCTION },
+					{ role: "user", content: msg }
+				],
+				stream: false,
+				maxTokens: 100,
+				temperature: 0.9,
+				enableThinking: false,
+				reasoningEffort: REASONING_EFFORTS[0],
+				isInternetSearchEnabled: false
+			})
+		});
+		title = response.text || title;
+	} catch (error) {
+		// A free model's rate limit must not stop the message itself; its own request reports the limit.
+		if (!isFreeChatModel) throw error;
+		console.warn("Chat title generation failed", error);
+	}
 
-	const title = response.text || "New Chat";
 	const id = await chatsService.addChat(title);
 	const chat = await chatsService.loadChat(id, db);
 	const chatInput = document.querySelector<HTMLInputElement>(`#chat${id}`);
@@ -1216,7 +1226,7 @@ async function createChatIfAbsentLocal(
 	}
 
 	if ((settings.openRouterApiKey || "").trim()) {
-		return await createChatIfAbsentOpenRouter(settings.openRouterApiKey, msg);
+		return await createChatIfAbsentOpenRouter(settings.openRouterApiKey, msg, settings.model);
 	}
 
 	throw new Error("No local API key available for chat creation.");
@@ -1411,6 +1421,15 @@ export async function skipRpgTurn(): Promise<HTMLElement | undefined> {
 	}
 }
 
+// Reports a failed send or regenerate. OpenRouter's free-model limits get their own explanation.
+export function showSendErrorToast(title: string, error: any): void {
+	if (error instanceof OpenRouterFreeLimitError) {
+		warn({ title: error.title, text: error.message });
+		return;
+	}
+	danger({ title, text: JSON.stringify(error?.message || error) });
+}
+
 // ================================================================================
 // REGENERATE
 // ================================================================================
@@ -1467,7 +1486,7 @@ export async function regenerate(modelMessageIndex: number): Promise<void> {
 			}
 		} catch (error: any) {
 			console.error(error);
-			danger({ title: "Error regenerating message", text: JSON.stringify(error.message || error) });
+			showSendErrorToast("Error regenerating message", error);
 			helpers.messageContainerScrollToBottom(true);
 		}
 		return;
@@ -1518,7 +1537,7 @@ export async function regenerate(modelMessageIndex: number): Promise<void> {
 		});
 	} catch (error: any) {
 		console.error(error);
-		danger({ title: "Error regenerating message", text: JSON.stringify(error.message || error) });
+		showSendErrorToast("Error regenerating message", error);
 		helpers.messageContainerScrollToBottom(true);
 	}
 }
@@ -1568,7 +1587,7 @@ export async function regenerateRound(roundIndex: number): Promise<void> {
 		}
 	} catch (error: any) {
 		console.error(error);
-		danger({ title: "Error regenerating round", text: JSON.stringify(error.message || error) });
+		showSendErrorToast("Error regenerating round", error);
 	}
 }
 
