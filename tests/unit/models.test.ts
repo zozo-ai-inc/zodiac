@@ -171,6 +171,8 @@ describe("roleplay suggestion models", () => {
 			"Gemini 3.1 Flash Lite",
 			"Gemini 3.1 Flash Lite via OpenRouter",
 			"DeepSeek V4.1 Flash 1017",
+			"DeepSeek V4.1 Flash 1214",
+			"Qwen3.8 Flash Next",
 			"GLM 5.4",
 			"Claude Haiku 5.5"
 		];
@@ -264,6 +266,8 @@ describe("chat model deprecation", () => {
 			"google/gemini-2.5-flash": "2026-10-20T00:00:00Z",
 			"google/gemini-2.5-flash-lite": "2026-10-20T00:00:00Z",
 			"google/gemini-2.5-pro": "2026-10-20T00:00:00Z",
+			"google/gemini-3.6-flash": "2027-01-28T00:00:00Z",
+			"google/gemini-3.7-flash": "2027-01-28T00:00:00Z",
 			"inception/mercury-2": "2026-11-08T00:00:00Z",
 			"inception/mercury-2.5": "2026-11-08T00:00:00Z",
 			"openai/gpt-5.3-chat": "2026-10-08T00:00:00Z",
