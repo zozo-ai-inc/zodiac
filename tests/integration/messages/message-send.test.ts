@@ -503,6 +503,58 @@ describe("Message send lifecycle", () => {
 		expect(document.querySelector("#chat-title")?.textContent).toBe("Normal Chat");
 	});
 
+	async function sendFirstMessageOnFreeModel(): Promise<{
+		chats: Chat[];
+		requestedModels: Array<string | undefined>;
+	}> {
+		seedMockPersonas([{ id: "persona-free", persona: { name: "Free Persona" } }]);
+		testState.settings.model = "z-ai/glm-5.3:free";
+
+		const { db: testDb, messageService } = await loadServices();
+		db = testDb;
+		const openRouterService = await import("../../../src/services/OpenRouter.service");
+
+		await messageService.send("Hello on a free model", {
+			selectedPersonalityId: "persona-free",
+			attachmentFiles: makeEmptyFileList()
+		});
+
+		const requestedModels = vi
+			.mocked(openRouterService.requestOpenRouterCompletion)
+			.mock.calls.map(([args]) => args.request.model);
+		return { chats: await testDb.chats.toArray(), requestedModels };
+	}
+
+	it("titles a new chat on a free model with that model, not the paid title model", async () => {
+		queueOpenRouterResponse("Free Chat Title");
+		queueOpenRouterResponse("Free reply");
+
+		const { chats, requestedModels } = await sendFirstMessageOnFreeModel();
+
+		expect(requestedModels, "an account without credits cannot run the paid title model").toEqual([
+			"z-ai/glm-5.3:free",
+			"z-ai/glm-5.3:free"
+		]);
+		expect(chats).toHaveLength(1);
+		expect(chats[0].title).toBe("Free Chat Title");
+		expect(getVisibleMessageTexts()).toEqual(["Hello on a free model", "Free reply"]);
+	});
+
+	it("still sends the first message on a free model when its title request is rate-limited", async () => {
+		testState.openRouterResults.push({ text: "", error: new Error("Rate limit exceeded: free-models-per-min.") });
+		queueOpenRouterResponse("Free reply");
+
+		const { chats } = await sendFirstMessageOnFreeModel();
+
+		expect(chats).toHaveLength(1);
+		expect(chats[0].title).toBe("New Chat");
+		expect(chats[0].content.filter((message) => !message.hidden).map((message) => message.role)).toEqual([
+			"user",
+			"model"
+		]);
+		expect(getVisibleMessageTexts()).toEqual(["Hello on a free model", "Free reply"]);
+	});
+
 	it("blocks over-limit Pro premium endpoint messages before persistence or fetch", async () => {
 		seedMockPersonas([
 			{
@@ -1553,6 +1605,16 @@ describe("Message send lifecycle", () => {
 
 		expect(typeof body, "a message without attachments is sent as JSON").toBe("string");
 		expect(JSON.parse(String(body)).chatId).toBe(chatId);
+	});
+
+	it("never sends the premium endpoint a saved free model, which it does not serve", async () => {
+		testState.settings.model = "openrouter/free";
+
+		const { body } = await sendViaPremiumAndCaptureRequest(makeEmptyFileList());
+		const sentModel = JSON.parse(String(body)).settings.model;
+
+		expect(sentModel, "the free model reached the premium endpoint").not.toBe("openrouter/free");
+		expect(sentModel).toEqual(expect.any(String));
 	});
 
 	it("sends the premium endpoint the chat id on a multipart request with attachments", async () => {

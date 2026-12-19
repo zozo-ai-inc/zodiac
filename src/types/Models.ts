@@ -48,7 +48,10 @@ export interface ChatModelDefinition {
 	label: string;
 	premiumLabel?: string;
 	provider: ModelProvider;
+	// Runs only on the user's own API key and is never offered while the premium endpoint is preferred.
 	localOnly?: boolean;
+	// An OpenRouter model that costs nothing on the user's own key, within OpenRouter's free-model rate limits.
+	free?: boolean;
 	mega?: boolean;
 	modelPickerGroup?: string;
 	supportsThinking: boolean;
@@ -86,6 +89,8 @@ const UI_DISABLED_CHAT_MODELS = new Set(["openai/gpt-5.4-pro"]);
 const ROLEPLAY_SUGGESTION_MODELS = new Set([
 	"google/gemini-3.1-flash-lite",
 	"deepseek/deepseek-v4.1-flash-1017",
+	"deepseek/deepseek-v4.1-flash-1214",
+	"qwen/qwen3.8-flash-next",
 	"z-ai/glm-5.4",
 	"anthropic/claude-haiku-5.5"
 ]);
@@ -250,7 +255,8 @@ export const OPENROUTER_CHAT_MODELS: ChatModelDefinition[] = [
 		supportsTemperature: true,
 		supportsImageInput: true,
 		supportsFileInput: true,
-		supportsImageOutput: false
+		supportsImageOutput: false,
+		deprecationDate: "2027-01-28T00:00:00Z"
 	},
 	{
 		id: "google/gemini-3.7-flash",
@@ -264,7 +270,8 @@ export const OPENROUTER_CHAT_MODELS: ChatModelDefinition[] = [
 		supportsTemperature: true,
 		supportsImageInput: true,
 		supportsFileInput: true,
-		supportsImageOutput: false
+		supportsImageOutput: false,
+		deprecationDate: "2027-01-28T00:00:00Z"
 	},
 	{
 		id: "google/gemini-3.8-flash",
@@ -808,6 +815,19 @@ export const OPENROUTER_CHAT_MODELS: ChatModelDefinition[] = [
 		supportsImageOutput: false
 	},
 	{
+		id: "deepseek/deepseek-v4.1-flash-1214",
+		label: "DeepSeek V4.1 Flash 1214",
+		provider: "openrouter",
+		mega: false,
+		modelPickerGroup: "Flash",
+		supportsThinking: true,
+		reasoningEfforts: ["low", "high", "max"],
+		supportsTemperature: true,
+		supportsImageInput: true,
+		supportsFileInput: false,
+		supportsImageOutput: false
+	},
+	{
 		id: "experiential/deepseek-v4.1-flash-uncensored",
 		label: "DeepSeek V4.1 Flash Uncensored",
 		provider: "openrouter",
@@ -1072,6 +1092,17 @@ export const OPENROUTER_CHAT_MODELS: ChatModelDefinition[] = [
 		supportsImageOutput: false
 	},
 	{
+		id: "qwen/qwen3.8-flash-next",
+		label: "Qwen3.8 Flash Next",
+		provider: "openrouter",
+		mega: false,
+		supportsThinking: true,
+		supportsTemperature: true,
+		supportsImageInput: true,
+		supportsFileInput: false,
+		supportsImageOutput: false
+	},
+	{
 		id: "qwen/qwen3.8-max-0902",
 		label: "Qwen3.8 Max",
 		provider: "openrouter",
@@ -1231,6 +1262,65 @@ export const OPENROUTER_CHAT_MODELS: ChatModelDefinition[] = [
 		reasoningEfforts: ["low", "high", "max"],
 		supportsTemperature: true,
 		supportsImageInput: false,
+		supportsFileInput: false,
+		supportsImageOutput: false
+	},
+	// OpenRouter's free variants, usable on an own key without credits. localOnly keeps them off the premium
+	// endpoint, which does not serve them. Capabilities follow OpenRouter's /api/v1/models listing.
+	{
+		id: "z-ai/glm-5.3:free",
+		label: "GLM 5.3 (free)",
+		provider: "openrouter",
+		localOnly: true,
+		free: true,
+		mega: false,
+		supportsThinking: true,
+		// Same weights as z-ai/glm-5.3, whose reasoning cannot be turned off.
+		requiresThinking: true,
+		reasoningEfforts: ["low", "high", "max"],
+		supportsTemperature: true,
+		supportsImageInput: false,
+		supportsFileInput: false,
+		supportsImageOutput: false
+	},
+	{
+		id: "nvidia/nemotron-3-ultra-550b-a55b:free",
+		label: "Nemotron 3 Ultra (free)",
+		provider: "openrouter",
+		localOnly: true,
+		free: true,
+		mega: false,
+		// OpenRouter accepts reasoning_effort here but does not list the levels, so thinking is on or off.
+		supportsThinking: true,
+		supportsTemperature: true,
+		supportsImageInput: false,
+		supportsFileInput: false,
+		supportsImageOutput: false
+	},
+	{
+		id: "google/gemma-4-31b-it:free",
+		label: "Gemma 4 31B (free)",
+		provider: "openrouter",
+		localOnly: true,
+		free: true,
+		mega: false,
+		supportsThinking: true,
+		supportsTemperature: true,
+		supportsImageInput: true,
+		supportsFileInput: false,
+		supportsImageOutput: false
+	},
+	{
+		id: "openrouter/free",
+		label: "Free Models Router",
+		provider: "openrouter",
+		localOnly: true,
+		free: true,
+		mega: false,
+		// Routes to whichever free model is available, so thinking is on or off without levels.
+		supportsThinking: true,
+		supportsTemperature: true,
+		supportsImageInput: true,
 		supportsFileInput: false,
 		supportsImageOutput: false
 	}
