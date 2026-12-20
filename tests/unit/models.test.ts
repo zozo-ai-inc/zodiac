@@ -291,6 +291,62 @@ describe("OpenRouter free models", () => {
 	});
 });
 
+describe("premium-only OpenRouter models", () => {
+	// Derived from the flag so the tests follow the model list instead of naming models.
+	const PREMIUM_ONLY_IDS = CHAT_MODELS.filter((model) => model.premiumOnly).map((model) => model.id);
+	const ownKeyAccess: ChatModelAccess = { hasGeminiAccess: false, hasOpenRouterAccess: true };
+	const ownKeyWithGeminiAccess: ChatModelAccess = {
+		hasGeminiAccess: true,
+		hasOpenRouterAccess: true,
+		isPremiumEndpointPreferred: false
+	};
+	const premiumAccess: ChatModelAccess = {
+		hasGeminiAccess: true,
+		hasOpenRouterAccess: true,
+		isPremiumEndpointPreferred: true
+	};
+
+	it("has premium-only models to check", () => {
+		expect(PREMIUM_ONLY_IDS.length).toBeGreaterThan(0);
+	});
+
+	// Experiential Labs models are only served by zozo-edge, so an own OpenRouter key can't run them.
+	it("marks every Experiential Labs model as premium-only", () => {
+		const experientialIds = CHAT_MODELS.filter((model) => model.id.startsWith("experiential/")).map(
+			(model) => model.id
+		);
+
+		expect(experientialIds.length).toBeGreaterThan(0);
+		expect(PREMIUM_ONLY_IDS).toEqual(expect.arrayContaining(experientialIds));
+	});
+
+	it("hides premium-only models unless the premium endpoint is preferred", () => {
+		const ownKeyModelIds = getAccessibleChatModels(ownKeyAccess).map((model) => model.id);
+		const ownKeyWithGeminiModelIds = getAccessibleChatModels(ownKeyWithGeminiAccess).map((model) => model.id);
+
+		for (const modelId of PREMIUM_ONLY_IDS) {
+			expect(ownKeyModelIds).not.toContain(modelId);
+			expect(ownKeyWithGeminiModelIds).not.toContain(modelId);
+		}
+	});
+
+	it("offers premium-only models while the premium endpoint is preferred", () => {
+		const offeredModelIds = getAccessibleChatModels(premiumAccess).map((model) => model.id);
+
+		for (const modelId of PREMIUM_ONLY_IDS) {
+			expect(offeredModelIds).toContain(modelId);
+		}
+	});
+
+	it("replaces a saved premium-only model on an own OpenRouter key", () => {
+		const replacement = getValidChatModel(PREMIUM_ONLY_IDS[0], ownKeyAccess);
+		const offeredModelIds = getAccessibleChatModels(ownKeyAccess).map((model) => model.id);
+
+		expect(PREMIUM_ONLY_IDS).not.toContain(replacement);
+		expect(offeredModelIds).toContain(replacement);
+	});
+});
+
 describe("chat model deprecation", () => {
 	const fullAccess: ChatModelAccess = { hasGeminiAccess: true, hasOpenRouterAccess: true };
 	const premiumAccess: ChatModelAccess = {

@@ -50,6 +50,8 @@ export interface ChatModelDefinition {
 	provider: ModelProvider;
 	// Runs only on the user's own API key and is never offered while the premium endpoint is preferred.
 	localOnly?: boolean;
+	// Runs only through the premium endpoint and is never offered on the user's own OpenRouter key.
+	premiumOnly?: boolean;
 	// An OpenRouter model that costs nothing on the user's own key, within OpenRouter's free-model rate limits.
 	free?: boolean;
 	mega?: boolean;
@@ -831,6 +833,7 @@ export const OPENROUTER_CHAT_MODELS: ChatModelDefinition[] = [
 		id: "experiential/deepseek-v4.1-flash-uncensored",
 		label: "DeepSeek V4.1 Flash Uncensored",
 		provider: "openrouter",
+		premiumOnly: true,
 		mega: false,
 		modelPickerGroup: "Flash",
 		supportsThinking: true,
@@ -941,6 +944,7 @@ export const OPENROUTER_CHAT_MODELS: ChatModelDefinition[] = [
 		id: "experiential/glm-5.3-flash-uncensored",
 		label: "GLM 5.3 Flash Uncensored",
 		provider: "openrouter",
+		premiumOnly: true,
 		mega: false,
 		supportsThinking: true,
 		requiresThinking: true,
@@ -1403,6 +1407,10 @@ export function isChatModelDeprecated(model: Pick<ChatModelDefinition, "deprecat
 export function getAccessibleChatModels(access: ChatModelAccess): ChatModelDefinition[] {
 	return CHAT_MODELS.filter((model) => {
 		if (UI_DISABLED_CHAT_MODELS.has(model.id) || isChatModelDeprecated(model)) {
+			return false;
+		}
+
+		if (model.premiumOnly && !access.isPremiumEndpointPreferred) {
 			return false;
 		}
 
