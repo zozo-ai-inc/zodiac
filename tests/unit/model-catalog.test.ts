@@ -116,13 +116,23 @@ describe("reading a catalog", () => {
 		expect(catalog?.chat.defaults.openRouter).toBe(NEW_MODEL.id);
 	});
 
-	it.each(["messages", "attachments"])("uses the bundled %s when that part is missing or unusable", (part) => {
-		for (const value of [undefined, null, {}, { rules: [], characterLimits: "none" }]) {
-			const catalog = parseModelCatalog(catalogResponse((raw) => (raw[part] = value)));
+	it.each(["messages", "attachments", "images", "loras"])(
+		"uses the bundled %s when that part is missing or unusable",
+		(part) => {
+			for (const value of [
+				undefined,
+				null,
+				{},
+				{ rules: [], characterLimits: "none", models: [], baseModels: "none" }
+			]) {
+				const catalog = parseModelCatalog(catalogResponse((raw) => (raw[part] = value)));
 
-			expect(catalog?.[part as keyof ModelCatalog]).toEqual(BUNDLED_MODEL_CATALOG[part as keyof ModelCatalog]);
+				expect(catalog?.[part as keyof ModelCatalog]).toEqual(
+					BUNDLED_MODEL_CATALOG[part as keyof ModelCatalog]
+				);
+			}
 		}
-	});
+	);
 
 	it("rejects a catalog without a usable model", () => {
 		expect(parseModelCatalog(null)).toBeNull();
@@ -275,6 +285,60 @@ describe("applying fetched limits", () => {
 	});
 });
 
+describe("applying fetched image models and LoRAs", () => {
+	const newImageModel = {
+		id: "next-image",
+		label: "Next Image",
+		providers: ["EDGE", "SOMEWHERE_ELSE"],
+		generation: true,
+		editing: false,
+		promptType: "TAG",
+		loraArchitecture: "next"
+	};
+
+	it("offers a new image model with the LoRAs made for it", async () => {
+		const { service } = await startApp();
+		const images = await import("../../src/constants/ImageModels");
+		const loras = await import("../../src/constants/Loras");
+		respondWith(
+			catalogResponse((catalog) => {
+				catalog.images.models.push(newImageModel, {
+					...newImageModel,
+					id: "elsewhere",
+					providers: ["ELSEWHERE"]
+				});
+				catalog.images.defaults.generation = newImageModel.id;
+				catalog.loras.baseModels.push({ name: "Next 1.0", architecture: "next" });
+			})
+		);
+		await service.refreshModelCatalog();
+
+		expect(images.IMAGE_MODELS.at(-1)).toMatchObject({ id: "next-image", providers: ["EDGE"] });
+		expect(images.DEFAULT_IMAGE_MODEL).toBe("next-image");
+		expect(loras.loraArchitectureFromCivitaiBaseModel("next 1.0")).toBe("next");
+		expect(loras.supportedLoraBaseModelLabels()).toContain("Next 1.0");
+	});
+
+	it("stops offering a retired image model but keeps its label and moves picks to its replacement", async () => {
+		const { service, models } = await startApp();
+		const images = await import("../../src/constants/ImageModels");
+		respondWith(
+			catalogResponse((catalog) => {
+				const model = catalog.images.models.find(
+					(candidate: { id: string }) => candidate.id === "seedream-4-5"
+				);
+				model.deprecationDate = "2026-01-01T00:00:00Z";
+				model.replacementModel = "seedream-5-0-pro";
+			})
+		);
+		await service.refreshModelCatalog();
+
+		expect(images.getValidImageModel("seedream-4-5", "generation")).toBe("seedream-5-0-pro");
+		expect(images.getValidImageModel("seedream-4-5", "editing")).toBe("seedream-5-0-pro");
+		expect(models.formatOriginModelLabel("seedream-4-5")).toBe("Seedream 4.5");
+	});
+});
+
 // A model that is gone from the catalog altogether would leave old messages with a bare id and picks without their
 // replacement, so everything a released version offered has to stay listed.
 describe("models saved by released versions", () => {
@@ -284,6 +348,13 @@ describe("models saved by released versions", () => {
 		const listed = new Set(bundled.chat.models.map((model) => model.id));
 
 		expect(savedPicks.chat.map((model) => model.id).filter((id) => !listed.has(id))).toEqual([]);
+	});
+
+	it("still labels every image model v1.8.19 offered", () => {
+		const listed = new Set(bundled.images.models.map((model) => model.id));
+		const saved = [...savedPicks.imageGeneration, ...savedPicks.imageEditing].map((model) => model.id);
+
+		expect(saved.filter((id) => !listed.has(id))).toEqual([]);
 	});
 
 	it("still finds a usable model for every chat pick v1.8.19 could save", async () => {

@@ -72,6 +72,33 @@ export interface CatalogAttachmentLimits {
     rules: CatalogAttachmentRule[];
 }
 
+export interface CatalogImageModel {
+    id: string;
+    label: string;
+    // Where the model can run: "EDGE" on image credits, the others on the user's own key, in order of preference.
+    providers: ("EDGE" | "OPENROUTER" | "GOOGLE")[];
+    generation: boolean;
+    editing: boolean;
+    // Whether prompts are lists of tags or plain sentences.
+    promptType: "TAG" | "SEMANTIC";
+    // Takes LoRAs trained for this architecture. Unset: takes none.
+    loraArchitecture?: string;
+    // How many images an edit takes. Unset on models that don't edit.
+    maxInputImages?: number;
+    // The model's id on OpenRouter, for the "OPENROUTER" provider.
+    openRouterModelId?: string;
+    // As for chat models: no longer offered from then on, but still listed.
+    deprecationDate?: string;
+    replacementModel?: string;
+}
+
+export interface CatalogLoraBaseModel {
+    // Civitai's exact BaseModel string.
+    name: string;
+    // The image models it works on are the ones with this loraArchitecture.
+    architecture: string;
+}
+
 export interface ModelCatalog {
     chat: {
         // In offer order: the first one available to a user replaces a saved pick that has no replacementModel.
@@ -80,4 +107,9 @@ export interface ModelCatalog {
     };
     messages: CatalogMessageLimits;
     attachments: CatalogAttachmentLimits;
+    images: {
+        models: CatalogImageModel[];
+        defaults: { generation: string; editing: string };
+    };
+    loras: { baseModels: CatalogLoraBaseModel[] };
 }

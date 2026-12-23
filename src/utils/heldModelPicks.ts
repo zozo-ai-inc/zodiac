@@ -16,7 +16,10 @@ export function holdModelPick(storageKey: string, pick: string): boolean {
 	return true;
 }
 
-/** Returns the held pick and lets go of it: to select it now that it may be listed, or because the user chose another. */
+/**
+ * Returns the held pick and lets go of it: to select it now that it may be listed, or because another pick took its place
+ * (chosen by the user, or loaded from storage).
+ */
 export function takeHeldModelPick(storageKey: string): string | null {
 	const pick = heldPicks.get(storageKey) ?? null;
 	heldPicks.delete(storageKey);

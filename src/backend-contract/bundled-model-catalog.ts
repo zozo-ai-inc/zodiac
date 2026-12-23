@@ -4,7 +4,7 @@
 import type { ModelCatalog } from "./model-catalog";
 
 // A cached catalog older than this moment gives way to the bundled one.
-export const BUNDLED_MODEL_CATALOG_SYNCED_AT = "2026-12-23T22:18:09.487Z";
+export const BUNDLED_MODEL_CATALOG_SYNCED_AT = "2026-12-23T22:22:50.118Z";
 
 export const BUNDLED_MODEL_CATALOG: ModelCatalog = {
 	"chat": {
@@ -1765,6 +1765,184 @@ export const BUNDLED_MODEL_CATALOG: ModelCatalog = {
 					"image/png"
 				],
 				"maxBytes": 5242880
+			}
+		]
+	},
+	"images": {
+		"models": [
+			{
+				"id": "illustrious",
+				"label": "Illustrious (Anime)",
+				"providers": [
+					"EDGE"
+				],
+				"generation": true,
+				"editing": false,
+				"promptType": "TAG",
+				"loraArchitecture": "illustrious"
+			},
+			{
+				"id": "biglust",
+				"label": "BLXL (Realism)",
+				"providers": [
+					"EDGE"
+				],
+				"generation": true,
+				"editing": false,
+				"promptType": "TAG",
+				"loraArchitecture": "sdxl"
+			},
+			{
+				"id": "qwen",
+				"label": "Qwen Image Edit",
+				"providers": [
+					"EDGE"
+				],
+				"generation": false,
+				"editing": true,
+				"promptType": "SEMANTIC",
+				"maxInputImages": 3
+			},
+			{
+				"id": "qwen-2-0-pro",
+				"label": "Qwen 2.0 Pro",
+				"providers": [
+					"EDGE"
+				],
+				"generation": true,
+				"editing": true,
+				"promptType": "SEMANTIC",
+				"maxInputImages": 3
+			},
+			{
+				"id": "qwen-2-0",
+				"label": "Qwen 2.0",
+				"providers": [
+					"EDGE"
+				],
+				"generation": true,
+				"editing": true,
+				"promptType": "SEMANTIC",
+				"maxInputImages": 3
+			},
+			{
+				"id": "seedream",
+				"label": "Seedream 4.0 Edit",
+				"providers": [
+					"EDGE"
+				],
+				"generation": false,
+				"editing": true,
+				"promptType": "SEMANTIC",
+				"maxInputImages": 5
+			},
+			{
+				"id": "seedream-5-0-pro",
+				"label": "Seedream 5.0 Pro",
+				"providers": [
+					"EDGE"
+				],
+				"generation": true,
+				"editing": true,
+				"promptType": "SEMANTIC",
+				"maxInputImages": 5
+			},
+			{
+				"id": "seedream-4-5",
+				"label": "Seedream 4.5",
+				"providers": [
+					"EDGE"
+				],
+				"generation": true,
+				"editing": true,
+				"promptType": "SEMANTIC",
+				"maxInputImages": 5
+			},
+			{
+				"id": "pruna",
+				"label": "P-Image Edit",
+				"providers": [
+					"EDGE"
+				],
+				"generation": false,
+				"editing": true,
+				"promptType": "SEMANTIC",
+				"maxInputImages": 5
+			},
+			{
+				"id": "gemini-2.5-flash-image",
+				"label": "Nano Banana",
+				"providers": [
+					"EDGE",
+					"OPENROUTER",
+					"GOOGLE"
+				],
+				"generation": true,
+				"editing": true,
+				"promptType": "SEMANTIC",
+				"maxInputImages": 5,
+				"openRouterModelId": "google/gemini-2.5-flash-image"
+			},
+			{
+				"id": "gemini-3-pro-image-preview",
+				"label": "Nano Banana Pro",
+				"providers": [
+					"EDGE",
+					"OPENROUTER",
+					"GOOGLE"
+				],
+				"generation": true,
+				"editing": true,
+				"promptType": "SEMANTIC",
+				"maxInputImages": 5,
+				"openRouterModelId": "google/gemini-3-pro-image-preview"
+			},
+			{
+				"id": "gemini-3.1-flash-image-preview",
+				"label": "Nano Banana 2",
+				"providers": [
+					"EDGE",
+					"OPENROUTER",
+					"GOOGLE"
+				],
+				"generation": true,
+				"editing": true,
+				"promptType": "SEMANTIC",
+				"maxInputImages": 5,
+				"openRouterModelId": "google/gemini-3.1-flash-image-preview"
+			},
+			{
+				"id": "grok-imagine-image-quality",
+				"label": "Grok Imagine Image Quality",
+				"providers": [
+					"EDGE",
+					"OPENROUTER"
+				],
+				"generation": true,
+				"editing": true,
+				"promptType": "SEMANTIC",
+				"maxInputImages": 3,
+				"openRouterModelId": "x-ai/grok-imagine-image-quality"
+			}
+		],
+		"defaults": {
+			"generation": "illustrious",
+			"editing": "qwen"
+		}
+	},
+	"loras": {
+		"baseModels": [
+			{
+				"name": "Illustrious",
+				"architecture": "illustrious"
+			},
+			{
+				"name": "SDXL 1.0",
+				"architecture": "sdxl"
+			},
+			{
+				"name": "SDXL 0.9",
+				"architecture": "sdxl"
 			}
 		]
 	}

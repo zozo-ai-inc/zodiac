@@ -154,6 +154,7 @@ onAppEvent("model-catalog-updated", () => {
 });
 
 onAppEvent("settings-loaded-from-storage", () => {
+	takeHeldModelPick(SETTINGS_STORAGE_KEYS.MODEL);
 	refreshModelSelectorOptions();
 	dispatchDocumentEvent("chat-model-changed", { model: ensuredModelSelect.value });
 });

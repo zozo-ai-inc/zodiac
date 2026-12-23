@@ -1,5 +1,7 @@
 import { BUNDLED_MODEL_CATALOG_SYNCED_AT } from "../backend-contract/bundled-model-catalog";
 import type { ModelCatalog } from "../backend-contract/model-catalog";
+import { applyImageCatalog } from "../constants/ImageModels";
+import { applyLoraCatalog } from "../constants/Loras";
 import { dispatchEmptyAppEvent } from "../events";
 import { applyChatCatalog } from "../types/Models";
 import { applyAttachmentLimits } from "../utils/attachments";
@@ -30,6 +32,8 @@ function applyModelCatalog(catalog: ModelCatalog): void {
 	applyChatCatalog(catalog.chat);
 	applyMessageLimits(catalog.messages);
 	applyAttachmentLimits(catalog.attachments);
+	applyImageCatalog(catalog.images);
+	applyLoraCatalog(catalog.loras);
 }
 
 /** Must run before the components load, since they read the catalog as they are created. */

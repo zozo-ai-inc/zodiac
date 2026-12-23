@@ -9,7 +9,8 @@ import {
 	isReasoningEffort,
 	type ReasoningEffort
 } from "../types/Models";
-import { DEFAULT_IMAGE_EDIT_MODEL, DEFAULT_IMAGE_MODEL, IMAGE_MODELS } from "../constants/ImageModels";
+import { getValidImageModel } from "../constants/ImageModels";
+import { holdModelPick, takeHeldModelPick } from "../utils/heldModelPicks";
 import * as syncService from "./Sync.service";
 import { SETTINGS_STORAGE_KEYS } from "../constants/SettingsStorageKeys";
 import { dispatchAppEvent, dispatchEmptyAppEvent } from "../events";
@@ -115,16 +116,14 @@ function getSelectedOrFallbackModel(): string {
 	return optionValues[0] || getDefaultChatModel(access);
 }
 
-function getSelectedOrFallbackImageModel(stored: string | null): string {
-	return stored && IMAGE_MODELS.some((model) => model.id === stored && model.generation)
-		? stored
-		: DEFAULT_IMAGE_MODEL;
-}
-
-function getSelectedOrFallbackImageEditModel(stored: string | null): string {
-	return stored && IMAGE_MODELS.some((model) => model.id === stored && model.editing)
-		? stored
-		: DEFAULT_IMAGE_EDIT_MODEL;
+// Shows the saved pick or its stand-in, and saves a stand-in only when the pick is really gone.
+function loadImageModelPick(select: HTMLSelectElement, storageKey: string, capability: "generation" | "editing"): void {
+	const stored = localStorage.getItem(storageKey);
+	const model = getValidImageModel(stored, capability);
+	select.value = model;
+	takeHeldModelPick(storageKey);
+	if (stored && stored !== model && holdModelPick(storageKey, stored)) return;
+	localStorage.setItem(storageKey, model);
 }
 
 function getStoredUiScale(): number {
@@ -391,14 +390,8 @@ export function loadSettings() {
 		maxTokensInput.value = localStorage.getItem(SETTINGS_STORAGE_KEYS.MAX_TOKENS) || "1000";
 		temperatureInput.value = localStorage.getItem(SETTINGS_STORAGE_KEYS.TEMPERATURE) || "60";
 		modelSelect.value = getSelectedOrFallbackModel();
-		const storedImageModel = localStorage.getItem(SETTINGS_STORAGE_KEYS.IMAGE_MODEL);
-		const storedImageEditModel = localStorage.getItem(SETTINGS_STORAGE_KEYS.IMAGE_EDIT_MODEL);
-		const imageModel = getSelectedOrFallbackImageModel(storedImageModel);
-		const imageEditModel = getSelectedOrFallbackImageEditModel(storedImageEditModel);
-		imageModelSelect.value = imageModel;
-		imageEditModelSelector.value = imageEditModel;
-		localStorage.setItem(SETTINGS_STORAGE_KEYS.IMAGE_MODEL, imageModel);
-		localStorage.setItem(SETTINGS_STORAGE_KEYS.IMAGE_EDIT_MODEL, imageEditModel);
+		loadImageModelPick(imageModelSelect, SETTINGS_STORAGE_KEYS.IMAGE_MODEL, "generation");
+		loadImageModelPick(imageEditModelSelector, SETTINGS_STORAGE_KEYS.IMAGE_EDIT_MODEL, "editing");
 		roleplaySuggestionModelSelect.value =
 			localStorage.getItem(SETTINGS_STORAGE_KEYS.ROLEPLAY_SUGGESTION_MODEL) || modelSelect.value;
 		autoscrollToggle.checked = localStorage.getItem(SETTINGS_STORAGE_KEYS.AUTOSCROLL)

@@ -1,6 +1,14 @@
 import { BUNDLED_MODEL_CATALOG } from "../backend-contract/bundled-model-catalog";
-import type { CatalogAttachmentRule, CatalogChatModel, ModelCatalog } from "../backend-contract/model-catalog";
+import type {
+	CatalogAttachmentRule,
+	CatalogChatModel,
+	CatalogImageModel,
+	CatalogLoraBaseModel,
+	ModelCatalog
+} from "../backend-contract/model-catalog";
 import { isReasoningEffort } from "../backend-contract/reasoning-effort";
+import { ImageModelProvider } from "../types/ImageModels";
+import { isDeprecated } from "./deprecation";
 
 type JsonObject = Record<string, unknown>;
 
@@ -121,6 +129,60 @@ function parseAttachmentLimits(raw: unknown): ModelCatalog["attachments"] | null
 	return maxFiles && maxBytes && rules.length > 0 ? { maxFiles, maxBytes, rules } : null;
 }
 
+/** Null for an entry this version of the app can't use, e.g. a model that runs nowhere it knows. */
+function parseImageModel(raw: unknown): CatalogImageModel | null {
+	if (!isObject(raw)) return null;
+
+	const id = text(raw.id);
+	const label = text(raw.label);
+	const promptType = raw.promptType;
+	const providers = list(raw.providers, (item): item is ImageModelProvider =>
+		Object.values<unknown>(ImageModelProvider).includes(item)
+	);
+	if (!id || !label || !providers || (promptType !== "TAG" && promptType !== "SEMANTIC")) return null;
+
+	return {
+		id,
+		label,
+		providers,
+		generation: flag(raw.generation) ?? false,
+		editing: flag(raw.editing) ?? false,
+		promptType,
+		loraArchitecture: text(raw.loraArchitecture),
+		maxInputImages: positive(raw.maxInputImages),
+		openRouterModelId: text(raw.openRouterModelId),
+		deprecationDate: text(raw.deprecationDate),
+		replacementModel: text(raw.replacementModel)
+	};
+}
+
+function parseImages(raw: unknown): ModelCatalog["images"] | null {
+	if (!isObject(raw) || !Array.isArray(raw.models)) return null;
+
+	const models = raw.models.map(parseImageModel).filter((model) => model !== null);
+	const rawDefaults = isObject(raw.defaults) ? raw.defaults : {};
+	const defaultModel = (capability: "generation" | "editing"): string | undefined => {
+		const candidates = models.filter((model) => model[capability] && !isDeprecated(model));
+		return (candidates.find((model) => model.id === rawDefaults[capability]) ?? candidates[0])?.id;
+	};
+	const generation = defaultModel("generation");
+	const editing = defaultModel("editing");
+	return generation && editing ? { models, defaults: { generation, editing } } : null;
+}
+
+function parseLoras(raw: unknown): ModelCatalog["loras"] | null {
+	if (!isObject(raw) || !Array.isArray(raw.baseModels)) return null;
+
+	const baseModels = raw.baseModels
+		.map((entry): CatalogLoraBaseModel | null => {
+			const name = isObject(entry) && text(entry.name);
+			const architecture = isObject(entry) && text(entry.architecture);
+			return name && architecture ? { name, architecture } : null;
+		})
+		.filter((baseModel) => baseModel !== null);
+	return { baseModels };
+}
+
 /**
  * Reads a catalog from the backend or from the cache, which a newer or older version of either may have written: fields
  * this version doesn't know are ignored, entries it can't use are skipped, and a part that is missing or unusable is taken
@@ -134,6 +196,8 @@ export function parseModelCatalog(raw: unknown): ModelCatalog | null {
 	return {
 		chat,
 		messages: parseMessageLimits(raw.messages) ?? BUNDLED_MODEL_CATALOG.messages,
-		attachments: parseAttachmentLimits(raw.attachments) ?? BUNDLED_MODEL_CATALOG.attachments
+		attachments: parseAttachmentLimits(raw.attachments) ?? BUNDLED_MODEL_CATALOG.attachments,
+		images: parseImages(raw.images) ?? BUNDLED_MODEL_CATALOG.images,
+		loras: parseLoras(raw.loras) ?? BUNDLED_MODEL_CATALOG.loras
 	};
 }

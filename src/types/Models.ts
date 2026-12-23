@@ -7,14 +7,7 @@ import {
 	type ReasoningEffort
 } from "../backend-contract/reasoning-effort";
 import { IMAGE_MODELS } from "../constants/ImageModels";
-
-export {
-	ImageModelId,
-	ImageModelProvider,
-	ImagePromptType,
-	type ImageModelDefinition,
-	type LoraArchitecture
-} from "./ImageModels";
+import { isDeprecated } from "../utils/deprecation";
 
 export type { ReasoningEffort };
 export { isReasoningEffort, REASONING_EFFORTS };
@@ -125,9 +118,7 @@ export function modelSupportsTemperature(_model: string | null | undefined): boo
 }
 
 export function isChatModelDeprecated(model: Pick<ChatModelDefinition, "deprecationDate">): boolean {
-	if (!model.deprecationDate) return false;
-	const deprecatedAt = Date.parse(model.deprecationDate);
-	return Number.isFinite(deprecatedAt) && Date.now() >= deprecatedAt;
+	return isDeprecated(model);
 }
 
 export function getAccessibleChatModels(access: ChatModelAccess): ChatModelDefinition[] {

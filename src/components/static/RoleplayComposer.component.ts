@@ -1517,7 +1517,12 @@ onAppEvent("premium-endpoint-preference-changed", () => {
 });
 
 onAppEvent("model-catalog-updated", () => {
-	populateRoleplayModelOptions(takeHeldModelPick(SETTINGS_STORAGE_KEYS.ROLEPLAY_SUGGESTION_MODEL));
+	const heldPick = takeHeldModelPick(SETTINGS_STORAGE_KEYS.ROLEPLAY_SUGGESTION_MODEL);
+	populateRoleplayModelOptions(heldPick);
+	// Saved by the settings, in case its stand-in was saved with another setting in the meantime.
+	if (heldPick && ensuredRoleplaySuggestionModelSelect.value) {
+		ensuredRoleplaySuggestionModelSelect.dispatchEvent(new Event("change", { bubbles: true }));
+	}
 });
 
 onAppEvent("sync-data-pulled", () => {
@@ -1528,6 +1533,7 @@ onAppEvent("sync-data-pulled", () => {
 
 onAppEvent("settings-loaded-from-storage", () => {
 	loadActionState();
+	takeHeldModelPick(SETTINGS_STORAGE_KEYS.ROLEPLAY_SUGGESTION_MODEL);
 	populateRoleplayModelOptions();
 	renderActions();
 	updateSelectedActionsSummary();
