@@ -116,6 +116,14 @@ describe("reading a catalog", () => {
 		expect(catalog?.chat.defaults.openRouter).toBe(NEW_MODEL.id);
 	});
 
+	it.each(["messages", "attachments"])("uses the bundled %s when that part is missing or unusable", (part) => {
+		for (const value of [undefined, null, {}, { rules: [], characterLimits: "none" }]) {
+			const catalog = parseModelCatalog(catalogResponse((raw) => (raw[part] = value)));
+
+			expect(catalog?.[part as keyof ModelCatalog]).toEqual(BUNDLED_MODEL_CATALOG[part as keyof ModelCatalog]);
+		}
+	});
+
 	it("rejects a catalog without a usable model", () => {
 		expect(parseModelCatalog(null)).toBeNull();
 		expect(parseModelCatalog({})).toBeNull();
@@ -223,6 +231,47 @@ describe("applying a fetched catalog", () => {
 
 		expect(models.getValidChatModel("openai/gpt-5.5", ownKeys)).toBe(NEW_MODEL.id);
 		expect(models.formatOriginModelLabel("openai/gpt-5.5")).toContain("GPT-5.5");
+	});
+});
+
+describe("applying fetched limits", () => {
+	it("uses the message limits the backend enforces", async () => {
+		const { service } = await startApp();
+		const { getPremiumMessageCharacterLimit } = await import("../../src/utils/payloadLimits");
+		respondWith(catalogResponse((catalog) => (catalog.messages.characterLimits = { pro: 8000 })));
+		await service.refreshModelCatalog();
+
+		expect(getPremiumMessageCharacterLimit("pro", true)).toBe(8000);
+		expect(getPremiumMessageCharacterLimit("max", true)).toBeNull();
+	});
+
+	it("accepts the file types, sizes and counts the backend accepts", async () => {
+		const { service } = await startApp();
+		const attachments = await import("../../src/utils/attachments");
+		const csv = new File(["a,b"], "table.csv", { type: "text/csv" });
+		const longText = new File(["x".repeat(20)], "notes.txt", { type: "text/plain" });
+		expect(attachments.validateAttachmentFile(csv).ok).toBe(false);
+		expect(attachments.validateAttachmentFile(longText).ok).toBe(true);
+
+		respondWith(
+			catalogResponse((catalog) => {
+				catalog.attachments = {
+					maxFiles: 2,
+					maxBytes: 100,
+					rules: [
+						{ label: "TXT", extensions: [".txt"], mimeTypes: ["text/plain"], maxBytes: 10 },
+						{ label: "CSV", extensions: [".csv"], mimeTypes: ["text/csv"], maxBytes: 100 }
+					]
+				};
+			})
+		);
+		await service.refreshModelCatalog();
+
+		expect(attachments.validateAttachmentFile(csv).ok).toBe(true);
+		expect(attachments.validateAttachmentFile(longText)).toMatchObject({ ok: false, reason: "too-large" });
+		expect(attachments.getAttachmentValidationSummary([csv, csv, csv]).tooMany).toBe(true);
+		expect(attachments.SUPPORTED_ACCEPT_ATTRIBUTE).toBe(".txt,.csv,text/plain,text/csv");
+		expect(attachments.SUPPORTED_TYPES_LABEL).toBe("TXT and CSV files");
 	});
 });
 

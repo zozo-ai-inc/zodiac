@@ -52,10 +52,32 @@ export interface CatalogChatDefaults {
     openRouterUtility: string;
 }
 
+export interface CatalogMessageLimits {
+    // Per plan, in characters (Unicode code points), on the premium endpoint. A plan without an entry has no limit.
+    characterLimits: { [plan in "pro" | "pro_plus" | "max"]?: number };
+}
+
+export interface CatalogAttachmentRule {
+    label: string;
+    // With the leading dot, lowercase.
+    extensions: string[];
+    // Accepted with these extensions; a file without a known type is accepted by its extension.
+    mimeTypes: string[];
+    maxBytes: number;
+}
+
+export interface CatalogAttachmentLimits {
+    maxFiles: number;
+    maxBytes: number;
+    rules: CatalogAttachmentRule[];
+}
+
 export interface ModelCatalog {
     chat: {
         // In offer order: the first one available to a user replaces a saved pick that has no replacementModel.
         models: CatalogChatModel[];
         defaults: CatalogChatDefaults;
     };
+    messages: CatalogMessageLimits;
+    attachments: CatalogAttachmentLimits;
 }

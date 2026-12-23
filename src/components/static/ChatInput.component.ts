@@ -1374,6 +1374,11 @@ window.addEventListener("subscription-updated", (event: any) => {
 
 window.addEventListener("premium-endpoint-preference-changed", refreshMessageLimitFromPreference);
 window.addEventListener("settings-loaded-from-storage", refreshMessageLimitFromPreference);
+window.addEventListener("model-catalog-updated", () => {
+	attachmentsInput.accept = SUPPORTED_ACCEPT_ATTRIBUTE;
+	// A lowered limit only marks a draft that is now too long; it doesn't cut it.
+	updateMessageLimitIndicator();
+});
 
 // Listen for attach-image-from-chat event (from Edit/Attach buttons in messages)
 window.addEventListener("attach-image-from-chat", (event: any) => {

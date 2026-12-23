@@ -1,11 +1,9 @@
+import { BUNDLED_MODEL_CATALOG } from "../backend-contract/bundled-model-catalog";
+import type { CatalogAttachmentRule, ModelCatalog } from "../backend-contract/model-catalog";
+
 export type AttachmentValidationFailureReason = "unsupported" | "mime-mismatch" | "too-large" | "absolute-too-large";
 
-export interface AttachmentPolicy {
-	extensions: string[];
-	mimeTypes: string[];
-	maxBytes: number;
-	label: string;
-}
+export type AttachmentPolicy = CatalogAttachmentRule;
 
 export interface AttachmentValidationSuccess {
 	ok: true;
@@ -27,31 +25,27 @@ export type AttachmentValidationResult = AttachmentValidationSuccess | Attachmen
 const KIB = 1024;
 const MIB = 1024 * 1024;
 
-const TEXT_FILE_BYTES = 512 * KIB;
-const PDF_FILE_BYTES = 1 * MIB;
-const IMAGE_FILE_BYTES = 5 * MIB;
+// Set by the backend, which enforces the same rules; all of these are replaced when a newer catalog is applied.
+export let MAX_ATTACHMENTS = 0;
+/** No file may exceed this, whatever its type allows. */
+export let MAX_ATTACHMENT_BYTES = 0;
+export let SUPPORTED_ACCEPT_ATTRIBUTE = "";
+export let SUPPORTED_TYPES_LABEL = "";
+let policyByExtension = new Map<string, AttachmentPolicy>();
 
-const ATTACHMENT_POLICIES: AttachmentPolicy[] = [
-	{ extensions: ["txt"], mimeTypes: ["text/plain"], maxBytes: TEXT_FILE_BYTES, label: "TXT" },
-	{ extensions: ["md"], mimeTypes: ["text/markdown", "text/plain"], maxBytes: TEXT_FILE_BYTES, label: "Markdown" },
-	{ extensions: ["json"], mimeTypes: ["application/json"], maxBytes: TEXT_FILE_BYTES, label: "JSON" },
-	{ extensions: ["pdf"], mimeTypes: ["application/pdf"], maxBytes: PDF_FILE_BYTES, label: "PDF" },
-	{ extensions: ["jpg", "jpeg"], mimeTypes: ["image/jpeg"], maxBytes: IMAGE_FILE_BYTES, label: "JPEG" },
-	{ extensions: ["png"], mimeTypes: ["image/png"], maxBytes: IMAGE_FILE_BYTES, label: "PNG" }
-];
+const typesLabelFormatter = new Intl.ListFormat("en", { type: "conjunction" });
 
-const POLICY_BY_EXTENSION = new Map<string, AttachmentPolicy>();
-for (const policy of ATTACHMENT_POLICIES) {
-	for (const extension of policy.extensions) {
-		POLICY_BY_EXTENSION.set(extension, policy);
-	}
+export function applyAttachmentLimits({ maxFiles, maxBytes, rules }: ModelCatalog["attachments"]): void {
+	MAX_ATTACHMENTS = maxFiles;
+	MAX_ATTACHMENT_BYTES = maxBytes;
+	SUPPORTED_ACCEPT_ATTRIBUTE = [
+		...new Set([...rules.flatMap((rule) => rule.extensions), ...rules.flatMap((rule) => rule.mimeTypes)])
+	].join(",");
+	SUPPORTED_TYPES_LABEL = `${typesLabelFormatter.format(rules.map((rule) => rule.label))} files`;
+	policyByExtension = new Map(rules.flatMap((rule) => rule.extensions.map((extension) => [extension, rule])));
 }
 
-export const SUPPORTED_ACCEPT_ATTRIBUTE =
-	".txt,.md,.json,.pdf,.jpg,.jpeg,.png,text/plain,text/markdown,application/json,application/pdf,image/jpeg,image/png";
-export const SUPPORTED_TYPES_LABEL = "TXT, Markdown, JSON, PDF, JPEG, and PNG files";
-export const MAX_ATTACHMENTS = 5;
-export const MAX_ATTACHMENT_BYTES = 10 * MIB; // 10MB absolute backstop
+applyAttachmentLimits(BUNDLED_MODEL_CATALOG.attachments);
 
 export function isSupportedFileType(file: File): boolean {
 	return validateAttachmentFile(file).ok;
@@ -68,7 +62,7 @@ export function validateAttachmentFile(file: File): AttachmentValidationResult {
 		};
 	}
 
-	const policy = POLICY_BY_EXTENSION.get(extension);
+	const policy = policyByExtension.get(`.${extension}`);
 	if (!policy) {
 		return {
 			ok: false,
@@ -95,7 +89,7 @@ export function validateAttachmentFile(file: File): AttachmentValidationResult {
 			reason: "absolute-too-large",
 			extension,
 			maxBytes: MAX_ATTACHMENT_BYTES,
-			message: `${displayName} exceeds the 10 MB attachment cap.`
+			message: `${displayName} exceeds the ${formatBytes(MAX_ATTACHMENT_BYTES)} attachment cap.`
 		};
 	}
 

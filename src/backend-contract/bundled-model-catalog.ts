@@ -4,7 +4,7 @@
 import type { ModelCatalog } from "./model-catalog";
 
 // A cached catalog older than this moment gives way to the bundled one.
-export const BUNDLED_MODEL_CATALOG_SYNCED_AT = "2026-12-23T22:12:25.442Z";
+export const BUNDLED_MODEL_CATALOG_SYNCED_AT = "2026-12-23T22:18:09.487Z";
 
 export const BUNDLED_MODEL_CATALOG: ModelCatalog = {
 	"chat": {
@@ -1692,5 +1692,80 @@ export const BUNDLED_MODEL_CATALOG: ModelCatalog = {
 			"geminiUtility": "gemini-3.1-flash-lite",
 			"openRouterUtility": "z-ai/glm-5"
 		}
+	},
+	"messages": {
+		"characterLimits": {
+			"pro": 5000,
+			"pro_plus": 15000,
+			"max": 15000
+		}
+	},
+	"attachments": {
+		"maxFiles": 5,
+		"maxBytes": 10485760,
+		"rules": [
+			{
+				"label": "TXT",
+				"extensions": [
+					".txt"
+				],
+				"mimeTypes": [
+					"text/plain"
+				],
+				"maxBytes": 524288
+			},
+			{
+				"label": "Markdown",
+				"extensions": [
+					".md"
+				],
+				"mimeTypes": [
+					"text/markdown",
+					"text/plain"
+				],
+				"maxBytes": 524288
+			},
+			{
+				"label": "JSON",
+				"extensions": [
+					".json"
+				],
+				"mimeTypes": [
+					"application/json"
+				],
+				"maxBytes": 524288
+			},
+			{
+				"label": "PDF",
+				"extensions": [
+					".pdf"
+				],
+				"mimeTypes": [
+					"application/pdf"
+				],
+				"maxBytes": 1048576
+			},
+			{
+				"label": "JPEG",
+				"extensions": [
+					".jpg",
+					".jpeg"
+				],
+				"mimeTypes": [
+					"image/jpeg"
+				],
+				"maxBytes": 5242880
+			},
+			{
+				"label": "PNG",
+				"extensions": [
+					".png"
+				],
+				"mimeTypes": [
+					"image/png"
+				],
+				"maxBytes": 5242880
+			}
+		]
 	}
 };

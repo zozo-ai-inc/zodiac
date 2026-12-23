@@ -4,8 +4,7 @@ import {
 	countMessageCharacters,
 	getMessagePayloadLimitState,
 	getPremiumMessageCharacterLimit,
-	PRO_MESSAGE_CHARACTER_LIMIT,
-	PRO_PLUS_MESSAGE_CHARACTER_LIMIT,
+	MESSAGE_CHARACTER_LIMITS,
 	truncateToCharacterLimit
 } from "../../src/utils/payloadLimits";
 
@@ -19,9 +18,10 @@ describe("payload limits", () => {
 	});
 
 	it("returns premium endpoint character limits by paid tier", () => {
-		expect(getPremiumMessageCharacterLimit("pro", true)).toBe(PRO_MESSAGE_CHARACTER_LIMIT);
-		expect(getPremiumMessageCharacterLimit("pro_plus", true)).toBe(PRO_PLUS_MESSAGE_CHARACTER_LIMIT);
-		expect(getPremiumMessageCharacterLimit("max", true)).toBe(PRO_PLUS_MESSAGE_CHARACTER_LIMIT);
+		expect(MESSAGE_CHARACTER_LIMITS.pro).toBeGreaterThan(0);
+		expect(getPremiumMessageCharacterLimit("pro", true)).toBe(MESSAGE_CHARACTER_LIMITS.pro);
+		expect(getPremiumMessageCharacterLimit("pro_plus", true)).toBe(MESSAGE_CHARACTER_LIMITS.pro_plus);
+		expect(getPremiumMessageCharacterLimit("max", true)).toBe(MESSAGE_CHARACTER_LIMITS.max);
 	});
 
 	it("counts unicode code points instead of UTF-16 code units", () => {
@@ -30,27 +30,27 @@ describe("payload limits", () => {
 	});
 
 	it("marks messages near and over the active limit", () => {
-		expect(getMessagePayloadLimitState("x".repeat(3999), PRO_MESSAGE_CHARACTER_LIMIT)).toMatchObject({
+		expect(getMessagePayloadLimitState("x".repeat(3999), 5000)).toMatchObject({
 			isNearLimit: false,
 			isOverLimit: false,
 			remaining: 1001
 		});
-		expect(getMessagePayloadLimitState("x".repeat(4000), PRO_MESSAGE_CHARACTER_LIMIT)).toMatchObject({
+		expect(getMessagePayloadLimitState("x".repeat(4000), 5000)).toMatchObject({
 			isNearLimit: true,
 			isOverLimit: false,
 			remaining: 1000
 		});
-		expect(getMessagePayloadLimitState("x".repeat(5001), PRO_MESSAGE_CHARACTER_LIMIT)).toMatchObject({
+		expect(getMessagePayloadLimitState("x".repeat(5001), 5000)).toMatchObject({
 			isNearLimit: true,
 			isOverLimit: true,
 			remaining: 0
 		});
-		expect(getMessagePayloadLimitState("x".repeat(13999), PRO_PLUS_MESSAGE_CHARACTER_LIMIT)).toMatchObject({
+		expect(getMessagePayloadLimitState("x".repeat(13999), 15000)).toMatchObject({
 			isNearLimit: false,
 			isOverLimit: false,
 			remaining: 1001
 		});
-		expect(getMessagePayloadLimitState("x".repeat(14000), PRO_PLUS_MESSAGE_CHARACTER_LIMIT)).toMatchObject({
+		expect(getMessagePayloadLimitState("x".repeat(14000), 15000)).toMatchObject({
 			isNearLimit: true,
 			isOverLimit: false,
 			remaining: 1000

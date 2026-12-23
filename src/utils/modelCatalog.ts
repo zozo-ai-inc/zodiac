@@ -1,5 +1,5 @@
 import { BUNDLED_MODEL_CATALOG } from "../backend-contract/bundled-model-catalog";
-import type { CatalogChatModel, ModelCatalog } from "../backend-contract/model-catalog";
+import type { CatalogAttachmentRule, CatalogChatModel, ModelCatalog } from "../backend-contract/model-catalog";
 import { isReasoningEffort } from "../backend-contract/reasoning-effort";
 
 type JsonObject = Record<string, unknown>;
@@ -16,8 +16,8 @@ function flag(value: unknown): boolean | undefined {
 	return typeof value === "boolean" ? value : undefined;
 }
 
-function count(value: unknown): number | undefined {
-	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+function positive(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
 function list<T>(value: unknown, isItem: (item: unknown) => item is T): T[] | undefined {
@@ -58,7 +58,7 @@ function parseChatModel(raw: unknown): CatalogChatModel | null {
 		outputModalities: list(raw.outputModalities, (item) => item === "text" || item === "image"),
 		consumesImageCredits: flag(raw.consumesImageCredits),
 		roleplaySuggestions: flag(raw.roleplaySuggestions),
-		roleplaySuggestionThinkingCap: count(raw.roleplaySuggestionThinkingCap),
+		roleplaySuggestionThinkingCap: positive(raw.roleplaySuggestionThinkingCap),
 		deprecationDate: text(raw.deprecationDate),
 		replacementModel: text(raw.replacementModel)
 	};
@@ -95,13 +95,45 @@ function parseChat(raw: unknown): ModelCatalog["chat"] | null {
 	};
 }
 
+function parseMessageLimits(raw: unknown): ModelCatalog["messages"] | null {
+	if (!isObject(raw) || !isObject(raw.characterLimits)) return null;
+
+	const { pro, pro_plus, max } = raw.characterLimits;
+	return { characterLimits: { pro: positive(pro), pro_plus: positive(pro_plus), max: positive(max) } };
+}
+
+function parseAttachmentRule(raw: unknown): CatalogAttachmentRule | null {
+	if (!isObject(raw)) return null;
+
+	const label = text(raw.label);
+	const extensions = list(raw.extensions, (item): item is string => typeof item === "string" && item.startsWith("."));
+	const mimeTypes = list(raw.mimeTypes, (item) => typeof item === "string");
+	const maxBytes = positive(raw.maxBytes);
+	return label && extensions && mimeTypes && maxBytes ? { label, extensions, mimeTypes, maxBytes } : null;
+}
+
+function parseAttachmentLimits(raw: unknown): ModelCatalog["attachments"] | null {
+	if (!isObject(raw) || !Array.isArray(raw.rules)) return null;
+
+	const maxFiles = positive(raw.maxFiles);
+	const maxBytes = positive(raw.maxBytes);
+	const rules = raw.rules.map(parseAttachmentRule).filter((rule) => rule !== null);
+	return maxFiles && maxBytes && rules.length > 0 ? { maxFiles, maxBytes, rules } : null;
+}
+
 /**
  * Reads a catalog from the backend or from the cache, which a newer or older version of either may have written: fields
- * this version doesn't know are ignored and entries it can't use are skipped. Null when no usable catalog is left.
+ * this version doesn't know are ignored, entries it can't use are skipped, and a part that is missing or unusable is taken
+ * from the bundled catalog. Null when no usable chat model is left.
  */
 export function parseModelCatalog(raw: unknown): ModelCatalog | null {
 	if (!isObject(raw)) return null;
 
 	const chat = parseChat(raw.chat);
-	return chat && { chat };
+	if (!chat) return null;
+	return {
+		chat,
+		messages: parseMessageLimits(raw.messages) ?? BUNDLED_MODEL_CATALOG.messages,
+		attachments: parseAttachmentLimits(raw.attachments) ?? BUNDLED_MODEL_CATALOG.attachments
+	};
 }

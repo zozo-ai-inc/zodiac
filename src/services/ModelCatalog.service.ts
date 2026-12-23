@@ -2,8 +2,10 @@ import { BUNDLED_MODEL_CATALOG_SYNCED_AT } from "../backend-contract/bundled-mod
 import type { ModelCatalog } from "../backend-contract/model-catalog";
 import { dispatchEmptyAppEvent } from "../events";
 import { applyChatCatalog } from "../types/Models";
+import { applyAttachmentLimits } from "../utils/attachments";
 import { markCatalogFresh } from "../utils/heldModelPicks";
 import { parseModelCatalog } from "../utils/modelCatalog";
+import { applyMessageLimits } from "../utils/payloadLimits";
 
 // The models and limits the app offers come from the backend, so that they can change without an app release. The app
 // never waits for them: it starts on the last catalog it fetched, or on the one bundled with this release, and applies a
@@ -26,6 +28,8 @@ let lastFetchedAt = 0;
 
 function applyModelCatalog(catalog: ModelCatalog): void {
 	applyChatCatalog(catalog.chat);
+	applyMessageLimits(catalog.messages);
+	applyAttachmentLimits(catalog.attachments);
 }
 
 /** Must run before the components load, since they read the catalog as they are created. */
