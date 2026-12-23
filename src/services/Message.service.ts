@@ -21,7 +21,7 @@ import type { Message, GeneratedImage, MessageDebugInfo, MessageDebugMode } from
 import type { Chat, DbChat } from "../types/Chat";
 import type { DbPersonality } from "../types/Personality";
 import {
-	ChatModel,
+	DEFAULT_GEMINI_UTILITY_MODEL,
 	DEFAULT_OPENROUTER_TITLE_MODEL,
 	getChatModelDefinition,
 	getValidChatModel,
@@ -1157,7 +1157,7 @@ async function createChatIfAbsent(ai: GoogleGenAI, msg: string): Promise<DbChat>
 	if (currentChat) return currentChat;
 
 	const response = await ai.models.generateContent({
-		model: ChatModel.FLASH_LITE,
+		model: DEFAULT_GEMINI_UTILITY_MODEL,
 		config: {
 			systemInstruction: CHAT_TITLE_SYSTEM_INSTRUCTION,
 			maxOutputTokens: 100,
@@ -1237,7 +1237,7 @@ async function createChatIfAbsentPremium(userMessage: string): Promise<DbChat> {
 	if (currentChat) return currentChat;
 
 	const payloadSettings: PremiumEndpoint.RequestSettings = {
-		model: ChatModel.FLASH_LITE,
+		model: DEFAULT_GEMINI_UTILITY_MODEL,
 		streamResponses: false,
 		generate: true,
 		generatePurpose: "chat_title",

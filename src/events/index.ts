@@ -8,7 +8,6 @@
 import type { Session } from "@supabase/supabase-js";
 import type { SubscriptionTier, UserSubscription, ImageGenerationRecord } from "../types/Supabase";
 import type { User } from "../types/User";
-import type { ChatModel } from "../types/Models";
 import type { DbChat } from "../types/Chat";
 
 // ================================================================================
@@ -120,7 +119,7 @@ export interface GroupChatTypingChangedDetail {
 // --- Model & Settings Events ---
 
 export interface ChatModelChangedDetail {
-	model: ChatModel | string;
+	model: string;
 }
 
 export interface ThinkingToggledDetail {

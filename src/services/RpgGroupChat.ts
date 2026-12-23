@@ -12,7 +12,7 @@ import hljs from "highlight.js";
 import type { Message } from "../types/Message";
 import type { DbChat } from "../types/Chat";
 import {
-	ChatModel,
+	DEFAULT_GEMINI_CHAT_MODEL,
 	getPremiumEndpointChatModel,
 	getPreferredNarratorLocalModel,
 	isOpenRouterModel,
@@ -1480,7 +1480,7 @@ async function generateNarratorMessage(args: NarratorGenerationArgs): Promise<Na
 	).trim();
 
 	const narratorModel = isPremiumEndpointPreferred
-		? (getPremiumEndpointChatModel(ChatModel.FLASH) ?? ChatModel.FLASH)
+		? (getPremiumEndpointChatModel(DEFAULT_GEMINI_CHAT_MODEL) ?? DEFAULT_GEMINI_CHAT_MODEL)
 		: getPreferredNarratorLocalModel({
 				geminiApiKey: settings.geminiApiKey || settings.apiKey,
 				openRouterApiKey: settings.openRouterApiKey
