@@ -2,6 +2,7 @@ import type { GenerateContentResponse } from "@google/genai";
 import type { Response as OpenRouterResponse, StreamingChoice } from "../types/OpenRouterTypes";
 import type { GeneratedImage, Message } from "../types/Message";
 import type {
+	PremiumEndpointFallback,
 	PremiumEndpointProcessArgs,
 	PremiumEndpointProcessResult
 } from "../types/PremiumEndpointResponseProcessor";
@@ -294,9 +295,7 @@ export async function processPremiumEndpointSse(args: {
 			}
 			if (eventName === "fallback") {
 				wasFallbackMode = true;
-				let fallbackMeta:
-					| { mode?: "continue" | "restart"; requestId?: string; reason?: string; hasJsonSchema?: boolean }
-					| undefined;
+				let fallbackMeta: PremiumEndpointFallback | undefined;
 				if (data) {
 					try {
 						fallbackMeta = JSON.parse(data);

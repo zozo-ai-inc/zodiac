@@ -4,7 +4,7 @@
 import type { ModelCatalog } from "./model-catalog";
 
 // A cached catalog older than this moment gives way to the bundled one.
-export const BUNDLED_MODEL_CATALOG_SYNCED_AT = "2026-12-23T22:22:50.118Z";
+export const BUNDLED_MODEL_CATALOG_SYNCED_AT = "2026-12-23T22:29:36.234Z";
 
 export const BUNDLED_MODEL_CATALOG: ModelCatalog = {
 	"chat": {

@@ -1,14 +1,12 @@
 import type { GeneratedImage, Message } from "./Message";
+import type { PremiumEndpoint } from "./PremiumEndpoint";
+
+export type PremiumEndpointFallback = Partial<PremiumEndpoint.StreamEvents["fallback"]> & { hasJsonSchema?: boolean };
 
 export type PremiumEndpointAbortMode = "throw" | "return";
 
 export type PremiumEndpointCallbacks = {
-	onFallbackStart?: (args?: {
-		mode?: "continue" | "restart";
-		requestId?: string;
-		reason?: string;
-		hasJsonSchema?: boolean;
-	}) => void;
+	onFallbackStart?: (args?: PremiumEndpointFallback) => void;
 	onRequestId?: (requestId: string) => void;
 	onText?: (args: { delta: string; text: string }) => void | Promise<void>;
 	onThinking?: (args: { delta: string; thinking: string }) => void | Promise<void>;

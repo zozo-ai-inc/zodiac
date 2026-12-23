@@ -1265,14 +1265,18 @@ async function requestWithPremiumEndpoint(
 	const response = await fetch(PRO_REQUEST_ENDPOINT, {
 		method: "POST",
 		headers: { ...(await supabaseService.getAuthHeaders()), "Content-Type": "application/json" },
-		body: JSON.stringify({ message: userPrompt, settings: payloadSettings, history: [] })
+		body: JSON.stringify({
+			message: userPrompt,
+			settings: payloadSettings,
+			history: []
+		} satisfies PremiumEndpoint.Request)
 	});
 
 	if (!response.ok) {
 		throw new Error(`Suggestion request failed (${response.status})`);
 	}
 
-	const json = await response.json();
+	const json = (await response.json()) as PremiumEndpoint.Response;
 	return String(json?.text || "");
 }
 
