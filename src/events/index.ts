@@ -9,6 +9,7 @@ import type { Session } from "@supabase/supabase-js";
 import type { SubscriptionTier, UserSubscription, ImageGenerationRecord } from "../types/Supabase";
 import type { User } from "../types/User";
 import type { DbChat } from "../types/Chat";
+import type { SettingsState } from "../types/Settings";
 
 // ================================================================================
 // EVENT DETAIL TYPES
@@ -117,6 +118,13 @@ export interface GroupChatTypingChangedDetail {
 }
 
 // --- Model & Settings Events ---
+
+/** Says which keys of a state store changed. Listeners read the values from the store. */
+export interface StateChangedDetail<S> {
+	changed: ReadonlyArray<keyof S>;
+}
+
+export type SettingsChangedDetail = StateChangedDetail<SettingsState>;
 
 export interface ChatModelChangedDetail {
 	model: string;
@@ -291,6 +299,7 @@ export const EventNames = {
 	EDIT_MODEL_CHANGED: "edit-model-changed",
 	PREMIUM_ENDPOINT_PREFERENCE_CHANGED: "premium-endpoint-preference-changed",
 	IMAGE_PREMIUM_ENDPOINT_PREFERENCE_CHANGED: "image-premium-endpoint-preference-changed",
+	SETTINGS_CHANGED: "settings-changed",
 	SETTINGS_LOADED_FROM_STORAGE: "settings-loaded-from-storage",
 	API_KEYS_CHANGED: "api-keys-changed",
 	OPEN_SETTINGS: "open-settings",
@@ -373,6 +382,7 @@ export interface AppEventMap {
 	[EventNames.EDIT_MODEL_CHANGED]: EditModelChangedDetail;
 	[EventNames.PREMIUM_ENDPOINT_PREFERENCE_CHANGED]: PremiumEndpointPreferenceChangedDetail;
 	[EventNames.IMAGE_PREMIUM_ENDPOINT_PREFERENCE_CHANGED]: ImagePremiumEndpointPreferenceChangedDetail;
+	[EventNames.SETTINGS_CHANGED]: SettingsChangedDetail;
 	[EventNames.SETTINGS_LOADED_FROM_STORAGE]: SettingsLoadedFromStorageDetail;
 	[EventNames.API_KEYS_CHANGED]: ApiKeysChangedDetail;
 	[EventNames.OPEN_SETTINGS]: OpenSettingsDetail;
