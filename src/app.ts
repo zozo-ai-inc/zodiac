@@ -5,6 +5,7 @@ import * as overlayService from "./services/Overlay.service";
 import * as chatsService from "./services/Chats.service";
 import * as onboardingService from "./services/Onboarding.service";
 import * as syncService from "./services/Sync.service";
+import * as modelCatalogService from "./services/ModelCatalog.service";
 import * as toastService from "./services/Toast.service";
 
 //load all component code
@@ -27,6 +28,9 @@ export async function initializeApp(options: { deferOnboarding?: boolean } = {})
 
 		// Initialize cloud sync (attaches Dexie hooks + online/offline listeners)
 		syncService.initialize();
+
+		// Fetches the current models and limits in the background
+		modelCatalogService.initialize();
 
 		//event listeners
 		const hideOverlayButton = document.querySelector("#btn-hide-overlay");

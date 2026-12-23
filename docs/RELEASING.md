@@ -44,6 +44,7 @@ The hard approval rules are also in `AGENTS.md`, which agents load every session
 - Create `release/vX.Y.Z` from `main`, then use the draft entries as scope candidates for two distinct deliverables: concise user-facing in-app copy and more technical GitHub release notes.
 - Update the user-facing changelog in [src/index.html](../src/index.html) under the `#whats-new` section.
 - Update the version string in [src/constants/App.ts](../src/constants/App.ts) so the badge and changelog header display the new version.
+- Run `npm run sync-backend-contract` with an up-to-date `production` checkout of zozo-edge beside this repo, so the release bundles the models the backend offers today. The app fetches the current ones either way; the bundled copy is for people who can't reach the backend.
 - Open the `release/*` pull request into `main` with `skip-changelog`, present the exact in-app changelog and version changes to the user, and wait for the user to merge it manually.
 - After the user merges it, wait for Release Drafter's final `main` update before replacing its generated PR titles with the prepared GitHub release notes.
 - Open the `main` pull request into `production`, report its checks, and wait for the user to merge it manually. After that merge, verify the Cloudflare deployment, record the exact deployed production commit SHA, and pin the draft target to that SHA.
