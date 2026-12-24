@@ -84,7 +84,7 @@ export async function serveCloudStorage(page: Page, isOffline: (path: string) =>
 		if (pathname.startsWith("/rest/v1/user_subscriptions")) {
 			return await answer({
 				user_id: USER.id,
-				status: "active",
+				status: backend.state.plan === "active" ? "active" : "canceled",
 				plan_id: "pro",
 				stripe_account: "zozoai-prod",
 				current_period_end: "2099-12-31T00:00:00.000Z",

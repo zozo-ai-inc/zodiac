@@ -52,9 +52,13 @@ const decryptPersona = async (key: CryptoKey, row: EncryptedRow): Promise<DbPers
 
 /**
  * Reads all personas, with changes on top that wait to be uploaded unless the cloud has a newer version. `failed` counts
- * the ones that could not be decrypted.
+ * the ones that could not be decrypted, and `deletedIds` are the ones that are gone.
  */
-export async function readAllPersonas(): Promise<{ personas: DbPersonality[]; failed: number }> {
+export async function readAllPersonas(): Promise<{
+	personas: DbPersonality[];
+	deletedIds: string[];
+	failed: number;
+}> {
 	const { userId, key } = await getAccess();
 	const rows = await fetchPersonaRows(userId);
 	const personas = new Map<string, DbPersonality>();
@@ -73,7 +77,8 @@ export async function readAllPersonas(): Promise<{ personas: DbPersonality[]; fa
 		const changed = await decryptPersona(key, pending);
 		if (!current || !isNewer(current, changed)) personas.set(pending.entityId, changed);
 	}
-	return { personas: [...personas.values()], failed };
+	const deletedIds = rows.filter((row) => row.deleted && !personas.has(row.id)).map((row) => row.id);
+	return { personas: [...personas.values()], deletedIds, failed };
 }
 
 export const isNewer = (a: DbPersonality, b: DbPersonality) =>

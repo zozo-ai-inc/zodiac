@@ -107,6 +107,16 @@ describe("turning Cloud Storage on again", () => {
 		expect(await devicePersonas(device)).toEqual([]);
 	});
 
+	it("merges a chat whose date an old import stored as text", async () => {
+		const device = await openCloudDevice();
+		await device.move.moveToDevice();
+		await device.db.chats.update(CHAT, { lastModified: "2030-01-01T00:00:00.000Z" as any, title: "Imported" });
+
+		expect(await device.move.turnOnAgain(PASSWORD)).toEqual({ ok: true });
+
+		expect(await cloudTitles(device)).toEqual(["Imported"]);
+	});
+
 	it("leaves everything on the device and the cloud off when it fails halfway", async () => {
 		const device = await openCloudDevice();
 		await device.move.moveToDevice();
@@ -128,6 +138,88 @@ describe("turning Cloud Storage on again", () => {
 		expect(await device.move.turnOnAgain("wrong password")).toMatchObject({ ok: false });
 		expect(await device.move.turnOnAgain(PASSWORD)).toEqual({ ok: true });
 		expect(await cloudTitles(device)).toEqual(["Made while off", "Original"]);
+	});
+});
+
+describe("when something else changes the account during a move", () => {
+	const NEW_PASSWORD = "another good password";
+	const leaveChatOnDevice = (device: Device) =>
+		device.localChats.putChats([chat(NEW_CHAT, "Left here", 5000, message("Only copy", 1))]);
+	/** As another device would: nothing encrypted with the old key is left, or could be read again. */
+	const setUpAgainElsewhere = async () => {
+		const other = await openDevice();
+		expect(await other.move.deleteCloudData()).toEqual({ ok: true });
+		const left = await other.localChats.listChats();
+		for (const { id } of left) await other.localChats.deleteChat(id);
+		expect(await other.move.moveToCloud(NEW_PASSWORD)).toEqual({ ok: true });
+	};
+
+	it("keeps a library that was left on the device when the cloud has a new password", async () => {
+		const device = await openCloudDevice();
+		await setUpAgainElsewhere();
+		await leaveChatOnDevice(device);
+
+		const result = await device.move.moveLeftToCloud();
+
+		expect(await deviceTitles(device), "nobody could decrypt what was uploaded with the old password").toEqual([
+			"Left here"
+		]);
+		expect(result.ok).toBe(false);
+	});
+
+	it("keeps the device's library when the cloud gets a new password while it is turned on again", async () => {
+		const device = await openCloudDevice();
+		await device.move.moveToDevice();
+		backend.state.failRequest = ({ table }) => {
+			if (table === "save_synced_chat" || table === "user_synced_personas") {
+				Object.assign(backend.rowsOf("user_sync_preferences")[0], {
+					created_at: "2030-01-01T00:00:00.000Z",
+					encryption_salt: "\\x01"
+				});
+			}
+			return null;
+		};
+
+		const result = await device.move.turnOnAgain(PASSWORD);
+
+		expect(await deviceTitles(device)).toEqual(["Original"]);
+		expect(await devicePersonas(device)).toEqual(["Ada"]);
+		expect(result.ok).toBe(false);
+	});
+
+	it("leaves the device alone in a tab that did not notice the library moved back", async () => {
+		const otherTab = await openCloudDevice();
+		const device = await openDevice();
+		expect(await device.move.moveToDevice()).toEqual({ ok: true });
+
+		await otherTab.move.countLeftOnDevice().catch(() => undefined);
+		expect(await devicePersonas(device), "they are the library now, not copies of the cloud's").toEqual(["Ada"]);
+		const result = await otherTab.move.moveLeftToCloud();
+
+		expect(result.ok).toBe(false);
+		expect(await deviceTitles(device)).toEqual(["Original"]);
+		expect(await devicePersonas(device)).toEqual(["Ada"]);
+	});
+
+	it("does not turn the cloud off when it was turned on by another device", async () => {
+		const device = await openCloudDevice();
+		await device.move.moveToDevice();
+		backend.rowsOf("user_sync_preferences")[0].sync_enabled = true;
+		let edit: Promise<unknown> | null = null;
+		backend.state.failRequest = ({ table, operation }) => {
+			// The move fails at its last step, because the device's library changed.
+			if (table === "user_sync_preferences" && operation === "update") {
+				edit ??= Promise.resolve(device.db.chats.update(CHAT, { title: "Edited meanwhile" }));
+			}
+			return null;
+		};
+
+		const result = await device.move.turnOnAgain(PASSWORD);
+		await edit;
+
+		expect(result.ok).toBe(false);
+		expect(await deviceTitles(device)).toEqual(["Edited meanwhile"]);
+		expect(backend.rowsOf("user_sync_preferences")[0].sync_enabled).toBe(true);
 	});
 });
 
@@ -220,6 +312,87 @@ describe("a device that kept the library of v1.8.19", () => {
 });
 
 describe("moving back to this device", () => {
+	it("keeps the copy when the cloud cannot be read any more once it is off", async () => {
+		const device = await openCloudDevice();
+		backend.state.plan = "grace period";
+
+		await device.move.moveToDevice();
+
+		expect(await deviceTitles(device), "it may be the only copy that can still be read").toEqual(["Original"]);
+		expect(await devicePersonas(device)).toEqual(["Ada"]);
+	});
+
+	it("does not delete the cloud's library when nothing of it could be read", async () => {
+		const device = await openCloudDevice();
+		backend.state.plan = "ended";
+
+		const result = await device.move.downloadAndDelete();
+
+		expect(backend.state.purgeCount).toBe(0);
+		expect(result).toMatchObject({ ok: false, message: expect.stringContaining("nothing was deleted") });
+	});
+
+	it.each(["moveToDevice", "downloadAndDelete"] as const)(
+		"reports it when this browser is full while saving a persona (%s)",
+		async (move) => {
+			const device = await openCloudDevice();
+			vi.spyOn(device.db.personalities, "put").mockRejectedValue(new Error("QuotaExceededError"));
+
+			const result = await device.move[move]();
+
+			expect(result).toMatchObject({ ok: false, message: expect.stringMatching(/^1 persona/) });
+			expect(backend.state.purgeCount).toBe(0);
+			expect(device.account.getCloudStatus(), "exports would stay refused").toBe("ready");
+			expect(device.account.isCloudStorageOpen()).toBe(true);
+			if (move === "moveToDevice") expect(await deviceTitles(device), "no unencrypted rest").toEqual([]);
+		}
+	);
+
+	it.each([
+		{ problem: "the connection is lost right after the cloud was turned off", isApplied: true },
+		{ problem: "the answer to turning the cloud off is lost", isApplied: false }
+	])("leaves the library on this device when $problem", async ({ isApplied }) => {
+		const device = await openCloudDevice();
+		const { messages } = await device.cloudChats.loadMessages(CHAT);
+		let isOffline = false;
+		let change: Promise<unknown> | null = null;
+		backend.state.failRequest = ({ table, operation }) => {
+			if (isOffline) return { message: "network request failed" };
+			if (table !== "user_sync_preferences" || operation !== "update") return null;
+			isOffline = true;
+			// A reply finishes at the worst moment, so there would be something left to copy.
+			const edit = [{ id: messages[1].id, change: setText("Finished meanwhile") }];
+			change = device.storage.changeChat(CHAT, { edit }, messages).catch(() => undefined);
+			if (isApplied) return null;
+			backend.rowsOf("user_sync_preferences")[0].sync_enabled = false;
+			return { message: "network request failed" };
+		};
+
+		await device.move.moveToDevice();
+		await change;
+
+		expect(backend.rowsOf("user_sync_preferences")[0].sync_enabled).toBe(false);
+		expect(await deviceTitles(device), "the account says it is here, so it must be").toEqual(["Original"]);
+		expect(await devicePersonas(device)).toEqual(["Ada"]);
+	});
+
+	it("leaves chats that were already on this device as they were when it fails", async () => {
+		const device = await openCloudDevice();
+		await device.localChats.putChats([chat(CHAT, "Here since before", 500, message("Hello from here", 1))]);
+		await device.db.personalities.put(makePersona({ id: PERSONA, name: "Ada before", lastModified: 500 }));
+		await device.cloudChats.createChat(chat(NEW_CHAT, "Cannot be read", 5000, message("New", 1)));
+		backend.state.failRequest = ({ table, filters }) =>
+			table === "user_synced_chat_messages" && filters.chat_id === NEW_CHAT
+				? { message: "network request failed" }
+				: null;
+
+		expect((await device.move.moveToDevice()).ok).toBe(false);
+
+		expect(await deviceTitles(device)).toEqual(["Here since before"]);
+		expect(texts((await device.localChats.getChat(CHAT))!.content)).toEqual(["Hello from here"]);
+		expect(await devicePersonas(device)).toEqual(["Ada before"]);
+	});
+
 	it("is refused before anything is copied when this browser clearly has no room", async () => {
 		const device = await openCloudDevice();
 		const estimate = async () => ({ quota: 100, usage: 50 });

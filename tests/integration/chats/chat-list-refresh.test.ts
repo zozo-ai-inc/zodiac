@@ -160,6 +160,22 @@ describe("chat list refresh", () => {
 		expect(document.querySelector<HTMLInputElement>("input[name='currentChat']:checked")?.id).toBe("chatchat-b");
 	});
 
+	it("lets a deleted chat be used again once it is back", async () => {
+		cloud.current = createFakeStorage();
+		const { db: testDb, chatsService } = await loadServices();
+		db = testDb;
+		const chat = makeChat({ id: "chat-a", title: "Alpha", content: [] });
+		await chatsService.addChatRecord(chat);
+		await chatsService.deleteChat("chat-a");
+		// Merging two libraries removes nothing, so a chat deleted in one of them returns.
+		cloud.current.chats.set("chat-a", chat);
+		await chatsService.reload();
+
+		await chatsService.editChat("chat-a", "Renamed");
+
+		expect(cloud.current.chats.get("chat-a")?.title).toBe("Renamed");
+	});
+
 	it("keeps the cloud chat list when reading it from the cloud fails", async () => {
 		cloud.current = createFakeStorage();
 		const { storage, chats } = cloud.current;

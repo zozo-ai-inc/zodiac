@@ -9,16 +9,20 @@ import { dispatchAppEvent } from "../events";
 import type { DbChat } from "../types/Chat";
 import type { DbPersonality } from "../types/Personality";
 import { mergeChats } from "../utils/mergeChats";
+import { runExclusively } from "../utils/exclusive";
 import { base64Size } from "../utils/messageContent";
 import {
-	fetchCloudPreferences,
+	type CloudPreferences,
 	fetchCloudQuota,
 	formatBytes,
 	getCachedCloudPreferences,
 	isCloudStorageOpen,
 	isCloudQuotaExceededError,
+	isSameSetup,
+	readCloudPreferences,
 	setCachedCloudPreferences,
 	setCloudStatus,
+	setMovingLibrary,
 	setUploadingLibrary
 } from "./CloudAccount.service";
 import * as cloudChats from "./CloudChats.service";
@@ -39,8 +43,57 @@ const ENCRYPTION_OVERHEAD_BYTES = 28;
 /** How often a library that keeps changing is copied again before giving up. */
 const MAX_COPY_ROUNDS = 10;
 
+const MOVE_LOCK = "zodiac-library-move";
 const WRONG_PASSWORD = "Incorrect password. Please try again.";
 const STILL_ON_DEVICE = "Cloud Storage is off, and all your data is still on this device.";
+
+/**
+ * Runs one move at a time, also across the user's tabs, during which nothing else changes where the app looks for the
+ * library. A move that fails in a way it does not expect has not deleted anything, since that comes last.
+ */
+async function runMove(task: () => Promise<MoveResult>): Promise<MoveResult> {
+	return await runExclusively(MOVE_LOCK, async () => {
+		setMovingLibrary(true);
+		try {
+			return await task();
+		} catch (error) {
+			console.error("Moving the library failed:", error);
+			setCloudStatus(isCloudStorageOpen() ? "ready" : "idle");
+			return { ok: false, message: "Something went wrong. Nothing was deleted. Please try again." };
+		} finally {
+			setMovingLibrary(false);
+		}
+	});
+}
+
+class AccountChangedError extends Error {}
+
+/**
+ * Throws unless the library is still in the cloud and encrypted with the key in memory. Another tab or device can have
+ * moved it or set it up again since, and then what is on this device may be the only copy that can be read.
+ */
+async function assertStillInCloud(): Promise<void> {
+	const known = getCachedCloudPreferences();
+	const current = await readCloudPreferences();
+	if (!isCloudStorageOpen() || !known || !current?.isOn || !isSameSetup(known, current)) {
+		throw new AccountChangedError();
+	}
+}
+
+/** Says in the account where its library is. Throws when that did not work, or the account was set up again since. */
+async function setEnabled(prefs: CloudPreferences, isEnabled: boolean): Promise<void> {
+	const user = await getCurrentUser();
+	if (!user) throw new Error("Not signed in");
+	const { data, error } = await supabase
+		.from("user_sync_preferences")
+		.update({ sync_enabled: isEnabled })
+		.eq("user_id", user.id)
+		.eq("created_at", prefs.createdAt)
+		.select("user_id")
+		.maybeSingle();
+	if (error) throw error;
+	if (!data) throw new AccountChangedError();
+}
 
 // ── To the cloud ────────────────────────────────────────────────────────────
 
@@ -86,6 +139,9 @@ async function uploadDeviceLibrary(commit?: () => Promise<void>, onDelete?: () =
 function describeUploadFailure(error: unknown): string {
 	if (isCloudQuotaExceededError(error)) return "Your cloud storage filled up before everything was uploaded.";
 	if (error instanceof LibraryChangedError) return "Your chats or personas changed while they were being uploaded.";
+	if (error instanceof AccountChangedError) {
+		return "Cloud Storage was changed on another device or in another tab. Reload the page to see how it is now.";
+	}
 	return "Some of your data couldn't be uploaded.";
 }
 
@@ -159,7 +215,9 @@ async function undoSetup(userId: string, createdAt: string): Promise<void> {
  * The account's preferences row says that its library is on the device until everything has uploaded, so a move that
  * stops halfway, even because the tab was closed, leaves the user where they were.
  */
-export async function moveToCloud(password: string): Promise<MoveResult> {
+export const moveToCloud = (password: string): Promise<MoveResult> => runMove(() => setUp(password));
+
+async function setUp(password: string): Promise<MoveResult> {
 	const fail = (message: string): MoveResult => {
 		setCloudStatus("error", message);
 		return { ok: false, message };
@@ -175,7 +233,7 @@ export async function moveToCloud(password: string): Promise<MoveResult> {
 		userId = user.id;
 		setCloudStatus("busy");
 
-		const existing = await fetchCloudPreferences({ throwOnError: true });
+		const existing = await readCloudPreferences();
 		if (existing?.encryptionSalt) {
 			// A new key would make the data already in the cloud unreadable.
 			return fail(
@@ -239,6 +297,7 @@ export async function moveToCloud(password: string): Promise<MoveResult> {
 			() =>
 				setCachedCloudPreferences({
 					isOn: true,
+					createdAt,
 					encryptionSalt: salt,
 					keyVerification: verification.ciphertext,
 					keyVerificationIv: verification.iv
@@ -257,22 +316,14 @@ export async function moveToCloud(password: string): Promise<MoveResult> {
 	return { ok: true };
 }
 
-async function setEnabled(isEnabled: boolean): Promise<void> {
-	const user = await getCurrentUser();
-	if (!user) throw new Error("Not signed in");
-	const { error } = await supabase
-		.from("user_sync_preferences")
-		.update({ sync_enabled: isEnabled })
-		.eq("user_id", user.id);
-	if (error) throw error;
-}
-
 /**
  * Moves this device's library to an account that already has an encrypted one, and merges the two. When that fails, the
  * cloud stays off. What was uploaded until then stays there, since the next attempt continues with it.
  */
-export async function turnOnAgain(password: string): Promise<MoveResult> {
-	const prefs = await fetchCloudPreferences();
+export const turnOnAgain = (password: string): Promise<MoveResult> => runMove(() => mergeIntoCloud(password));
+
+async function mergeIntoCloud(password: string): Promise<MoveResult> {
+	const prefs = await readCloudPreferences().catch(() => null);
 	if (!prefs?.encryptionSalt || !prefs.keyVerification || !prefs.keyVerificationIv) {
 		return { ok: false, message: "Couldn't reach Cloud Storage. Please try again." };
 	}
@@ -288,7 +339,7 @@ export async function turnOnAgain(password: string): Promise<MoveResult> {
 		crypto.cacheKey(key);
 		await uploadDeviceLibrary(
 			async () => {
-				await setEnabled(true);
+				await setEnabled(prefs, true);
 				isEnabled = true;
 			},
 			() => setCachedCloudPreferences({ ...prefs, isOn: true })
@@ -296,9 +347,13 @@ export async function turnOnAgain(password: string): Promise<MoveResult> {
 	} catch (error) {
 		console.error("Turning Cloud Storage on again failed:", error);
 		closeCloudLibrary();
-		// If this fails too, the next start asks to unlock and then offers to move what is still here.
-		if (isEnabled) await setEnabled(false).catch((undo) => console.error("Could not turn it off again", undo));
-		const message = `${describeUploadFailure(error)} ${STILL_ON_DEVICE} Please try again.`;
+		// Unless another device had turned it on already. If this fails too, the next start asks to unlock and then
+		// offers to move what is still here.
+		if (isEnabled && !prefs.isOn) {
+			await setEnabled(prefs, false).catch((undo) => console.error("Could not turn it off again", undo));
+		}
+		const outcome = prefs.isOn ? "All your data is still on this device." : STILL_ON_DEVICE;
+		const message = `${describeUploadFailure(error)} ${outcome} Please try again.`;
 		setCloudStatus("error", message);
 		return { ok: false, message };
 	} finally {
@@ -320,35 +375,40 @@ export async function turnOnAgain(password: string): Promise<MoveResult> {
  * counted. Versions up to v1.8.19 copied those to the device, unencrypted.
  */
 export async function countLeftOnDevice(): Promise<{ chats: number; personas: number }> {
-	const local = await db.personalities.toArray();
-	if (local.length > 0) {
-		const known = new Map((await cloudPersonas.listPersonas()).map((persona) => [persona.id, persona]));
-		const isCopy = (persona: DbPersonality) =>
-			known.has(persona.id) && !cloudPersonas.isNewer(persona, known.get(persona.id)!);
-		await db.personalities.bulkDelete(local.filter(isCopy).map((persona) => persona.id));
-	}
-	return { chats: await db.chats.count(), personas: await db.personalities.count() };
+	return await runExclusively(MOVE_LOCK, async () => {
+		const local = await db.personalities.toArray();
+		if (local.length > 0) {
+			await assertStillInCloud();
+			const known = new Map((await cloudPersonas.listPersonas()).map((persona) => [persona.id, persona]));
+			const isCopy = (persona: DbPersonality) =>
+				known.has(persona.id) && !cloudPersonas.isNewer(persona, known.get(persona.id)!);
+			await db.personalities.bulkDelete(local.filter(isCopy).map((persona) => persona.id));
+		}
+		return { chats: await db.chats.count(), personas: await db.personalities.count() };
+	});
 }
 
 /** Moves what countLeftOnDevice() found. When that fails, all of it stays on this device. */
-export async function moveLeftToCloud(): Promise<MoveResult> {
-	setCloudStatus("busy");
-	setUploadingLibrary(true);
-	try {
-		await uploadDeviceLibrary();
-		return { ok: true };
-	} catch (error) {
-		console.error("Moving the rest of the library failed:", error);
-		return {
-			ok: false,
-			message: `${describeUploadFailure(error)} Nothing was deleted from this device. Please try again.`
-		};
-	} finally {
-		setUploadingLibrary(false);
-		setCloudStatus("ready");
-		dispatchAppEvent("library-moved", { enabled: true });
-	}
-}
+export const moveLeftToCloud = (): Promise<MoveResult> =>
+	runMove(async () => {
+		setCloudStatus("busy");
+		setUploadingLibrary(true);
+		try {
+			await assertStillInCloud();
+			await uploadDeviceLibrary(assertStillInCloud);
+			return { ok: true };
+		} catch (error) {
+			console.error("Moving the rest of the library failed:", error);
+			return {
+				ok: false,
+				message: `${describeUploadFailure(error)} Nothing was deleted from this device. Please try again.`
+			};
+		} finally {
+			setUploadingLibrary(false);
+			setCloudStatus("ready");
+			dispatchAppEvent("library-moved", { enabled: true });
+		}
+	});
 
 // ── Back to this device ─────────────────────────────────────────────────────
 
@@ -367,22 +427,30 @@ interface CloudCopy {
 	 * the cloud's library would not bring it back.
 	 */
 	update(): Promise<string | null>;
-	/** Deletes what was not on this device before. */
+	/** Whether nothing was changed in this tab since the last update. */
+	isCurrent(): boolean;
+	/** Leaves this device as it was before. */
 	discard(): Promise<void>;
 }
 
 function createCloudCopy(): CloudCopy {
 	const newChatIds = new Set<string>();
 	const newPersonaIds = new Set<string>();
+	/** Chats and personas this device already had, as they were. */
+	const replacedChats = new Map<string, DbChat>();
+	const replacedPersonas = new Map<string, DbPersonality>();
 	/** The version of each chat and persona that was handled, so whatever changes in the meantime is copied again. */
 	const handled = new Map<string, string>();
 	/** Chats that could not be saved, with their titles where those could be read. */
 	const failedChats = new Map<string, string>();
+	const failedPersonaIds = new Set<string>();
+	let copiedChangeCount = -1;
 
 	const saveChat = async (chat: DbChat) => {
 		const existing = newChatIds.has(chat.id) ? undefined : await localChats.readChat(chat.id);
-		await localChats.putChats([existing ? mergeChats(existing, chat) : chat]);
 		if (!existing) newChatIds.add(chat.id);
+		else if (!replacedChats.has(chat.id)) replacedChats.set(chat.id, existing);
+		await localChats.putChats([existing ? mergeChats(existing, chat) : chat]);
 	};
 	const savePersona = async (persona: DbPersonality) => {
 		const existing = newPersonaIds.has(persona.id) ? undefined : await db.personalities.get(persona.id);
@@ -390,19 +458,19 @@ function createCloudCopy(): CloudCopy {
 		const now = Date.now();
 		const dateAdded = typeof persona.dateAdded === "number" ? persona.dateAdded : now;
 		const lastModified = typeof persona.lastModified === "number" ? persona.lastModified : dateAdded;
-		await db.personalities.put({ ...persona, dateAdded, lastModified });
 		if (!existing) newPersonaIds.add(persona.id);
+		else if (!replacedPersonas.has(persona.id)) replacedPersonas.set(persona.id, existing);
+		await db.personalities.put({ ...persona, dateAdded, lastModified });
 	};
 
-	/** Copies what changed since the last round. Returns which chats exist, or null when the list cannot be read. */
-	const copyChats = async (): Promise<{ ids: string[]; hasChanged: boolean } | null> => {
+	/** Copies what changed since the last round. Returns null when the list cannot be read. */
+	const copyChats = async (): Promise<{ count: number; deletedIds: string[]; hasChanged: boolean } | null> => {
 		const rows = await cloudChats.fetchChatRows().catch((error) => {
 			console.error("Failed to read the cloud's chats", error);
 			return null;
 		});
 		if (!rows) return null;
-		const present = rows.filter((row) => !row.deleted);
-		const changed = present.filter((row) => handled.get(row.id) !== row.iv);
+		const changed = rows.filter((row) => !row.deleted && handled.get(row.id) !== row.iv);
 		for (const row of changed) {
 			handled.set(row.id, row.iv);
 			failedChats.delete(row.id);
@@ -416,11 +484,17 @@ function createCloudCopy(): CloudCopy {
 				failedChats.set(row.id, title);
 			}
 		}
-		return { ids: present.map((row) => row.id), hasChanged: changed.length > 0 };
+		const deletedIds = rows.filter((row) => row.deleted).map((row) => row.id);
+		return { count: rows.length, deletedIds, hasChanged: changed.length > 0 };
 	};
 
-	/** The same for personas. `failed` counts the ones that cannot be read. */
-	const copyPersonas = async (): Promise<{ ids: string[]; hasChanged: boolean; failed: number } | null> => {
+	/** The same for personas. `unreadable` counts the ones that cannot be decrypted. */
+	const copyPersonas = async (): Promise<{
+		count: number;
+		deletedIds: string[];
+		hasChanged: boolean;
+		unreadable: number;
+	} | null> => {
 		const read = await cloudPersonas.readAllPersonas().catch((error) => {
 			console.error("Failed to read the cloud's personas", error);
 			return null;
@@ -429,9 +503,18 @@ function createCloudCopy(): CloudCopy {
 		const changed = read.personas.filter((persona) => handled.get(persona.id) !== JSON.stringify(persona));
 		for (const persona of changed) {
 			handled.set(persona.id, JSON.stringify(persona));
-			await savePersona(persona);
+			failedPersonaIds.delete(persona.id);
+			await savePersona(persona).catch((error) => {
+				console.error(`Failed to save persona ${persona.id} to this device`, error);
+				failedPersonaIds.add(persona.id);
+			});
 		}
-		return { ids: read.personas.map(({ id }) => id), hasChanged: changed.length > 0, failed: read.failed };
+		return {
+			count: read.personas.length + read.deletedIds.length + read.failed,
+			deletedIds: read.deletedIds,
+			hasChanged: changed.length > 0,
+			unreadable: read.failed
+		};
 	};
 
 	return {
@@ -444,36 +527,50 @@ function createCloudCopy(): CloudCopy {
 				const personas = await copyPersonas();
 				if (!personas) return "Your personas";
 				if (chats.hasChanged || personas.hasChanged) continue;
+				if (chats.count === 0 && personas.count === 0 && (await isLibraryHidden())) return "Your library";
 
-				// Deleted in the cloud after they were copied.
-				for (const id of newChatIds) if (!chats.ids.includes(id)) await localChats.deleteChat(id);
-				for (const id of newPersonaIds) if (!personas.ids.includes(id)) await db.personalities.delete(id);
+				// Deleted after they were copied. Anything else that is missing from the lists stays: an account that
+				// may not read its library any more gets empty lists instead of an error.
+				for (const id of chats.deletedIds) if (newChatIds.has(id)) await localChats.deleteChat(id);
+				for (const id of personas.deletedIds) if (newPersonaIds.has(id)) await db.personalities.delete(id);
 				if (getChangeCount() !== changeCount) continue;
 
+				copiedChangeCount = changeCount;
 				const unsaved: string[] = [];
 				if (failedChats.size > 0) {
 					unsaved.push(describeItems("chat", failedChats.size, [...failedChats.values()].filter(Boolean)));
 				}
-				if (personas.failed > 0) unsaved.push(describeItems("persona", personas.failed));
+				const failedPersonas = failedPersonaIds.size + personas.unreadable;
+				if (failedPersonas > 0) unsaved.push(describeItems("persona", failedPersonas));
 				return unsaved.length > 0 ? unsaved.join(" and ") : null;
 			}
 			return "Your library, which kept changing,";
 		},
+		isCurrent: () => getChangeCount() === copiedChangeCount,
 		async discard() {
 			for (const id of newChatIds) await localChats.deleteChat(id);
 			await db.personalities.bulkDelete([...newPersonaIds]);
+			await localChats.putChats([...replacedChats.values()]);
+			await db.personalities.bulkPut([...replacedPersonas.values()]);
 		}
 	};
 }
 
+/** Whether an empty list means that the library may not be read, and not that there is nothing in it. */
+async function isLibraryHidden(): Promise<boolean> {
+	if (await cloudSettings.readSettings().catch(() => null)) return false;
+	return (await fetchCloudQuota())?.usedBytes !== 0;
+}
+
 async function copySettings(): Promise<string | null> {
-	const settings = await cloudSettings.readSettings().catch((error) => {
-		console.error("Failed to read the cloud's settings", error);
-		return undefined;
-	});
-	if (settings === undefined) return "Your settings";
-	for (const [key, value] of Object.entries(settings ?? {})) localStorage.setItem(key, value);
-	return null;
+	try {
+		const settings = await cloudSettings.readSettings();
+		for (const [key, value] of Object.entries(settings ?? {})) localStorage.setItem(key, value);
+		return null;
+	} catch (error) {
+		console.error("Failed to save the cloud's settings", error);
+		return "Your settings";
+	}
 }
 
 /** Why this browser cannot hold the cloud's library, or null when it might. Media can only take more space here. */
@@ -487,73 +584,108 @@ async function describeMissingSpace(): Promise<string | null> {
 
 /**
  * Moves the library back to this device and turns Cloud Storage off for the account. The encrypted copy stays in the cloud
- * until the user deletes it, because a browser can lose what it stores.
+ * until the user deletes it, because a browser can lose what it stores. Only for an account with a plan: without one the
+ * cloud can no longer be read once it is off, and downloadAndDelete() is the way out.
  */
-export async function moveToDevice(): Promise<MoveResult> {
-	if (!isCloudStorageOpen()) return { ok: false, message: "Unlock Cloud Storage first." };
-	const missingSpace = await describeMissingSpace();
-	if (missingSpace) return { ok: false, message: missingSpace };
+export const moveToDevice = (): Promise<MoveResult> =>
+	runMove(async () => {
+		const prefs = getCachedCloudPreferences();
+		if (!isCloudStorageOpen() || !prefs) return { ok: false, message: "Unlock Cloud Storage first." };
+		const missingSpace = await describeMissingSpace();
+		if (missingSpace) return { ok: false, message: missingSpace };
 
-	setCloudStatus("busy");
-	const copy = createCloudCopy();
-	const isMissing = (what: string) =>
-		`${what} couldn't be saved to this device, so Cloud Storage is still on. Please try again.`;
-	const run = async (): Promise<string | null> => {
+		setCloudStatus("busy");
+		const copy = createCloudCopy();
+		/** Otherwise an unencrypted part of the library would stay behind, and look like something still to be moved. */
+		const stayInCloud = async (message: string): Promise<MoveResult> => {
+			await copy.discard().catch((error) => console.error("Could not delete an incomplete copy", error));
+			setCloudStatus("ready");
+			return { ok: false, message };
+		};
+		const describeMissing = (what: string) =>
+			`${what} couldn't be saved to this device, so Cloud Storage is still on. Please try again.`;
+
 		const unsaved = (await copy.update()) ?? (await copySettings());
-		if (unsaved) return isMissing(unsaved);
+		if (unsaved) return await stayInCloud(describeMissing(unsaved));
+
 		try {
-			await setEnabled(false);
+			await setEnabled(prefs, false);
 		} catch (error) {
 			console.error("Failed to turn Cloud Storage off:", error);
-			return "Couldn't turn off Cloud Storage. Your library is still in the cloud. Please try again.";
+			const current = await readCloudPreferences().catch(() => undefined);
+			if (current?.isOn && isSameSetup(prefs, current)) {
+				return await stayInCloud(
+					"Couldn't turn off Cloud Storage. Your library is still in the cloud. Please try again."
+				);
+			}
+			if (!current || !isSameSetup(prefs, current)) {
+				// It may be off, or set up again elsewhere. Then the copy here is the one the user has.
+				setCloudStatus("ready");
+				return {
+					ok: false,
+					message:
+						"Couldn't confirm that Cloud Storage was turned off. Your library was saved to this device. Reload the page when you are online."
+				};
+			}
+			// It is off, and only the answer was lost.
 		}
-		// Whatever was saved while the account was updated.
-		const unsavedSince = await copy.update();
-		if (!unsavedSince) return null;
-		await setEnabled(true).catch((error) => console.error("Could not turn Cloud Storage on again", error));
-		return isMissing(unsavedSince);
-	};
-	const message = await run();
-	if (message) {
-		// Otherwise an unencrypted part of the library would stay behind, and look like something still to be moved.
-		await copy.discard().catch((error) => console.error("Could not delete an incomplete copy", error));
-		setCloudStatus("ready");
-		return { ok: false, message };
-	}
 
-	// At once, so the next change is saved on this device.
-	setCachedCloudPreferences({ ...getCachedCloudPreferences()!, isOn: false });
-	closeCloudLibrary();
-	// They are part of the copy now.
-	await pendingSaves.clear();
-	setCloudStatus("idle");
-	dispatchAppEvent("cloud-settings-applied", {});
-	dispatchAppEvent("library-moved", { enabled: false });
-	return { ok: true };
-}
+		// Something may have been saved to the cloud while the account was updated.
+		let isComplete = copy.isCurrent();
+		if (!isComplete) {
+			const unsavedSince = await copy.update();
+			isComplete = unsavedSince === null;
+			if (unsavedSince) {
+				const isOnAgain = await setEnabled(prefs, true).then(
+					() => true,
+					(error) => {
+						console.error("Could not turn Cloud Storage on again", error);
+						return false;
+					}
+				);
+				if (isOnAgain) return await stayInCloud(describeMissing(unsavedSince));
+				// The account says that the library is here, so it is. That last change is still in the encrypted copy.
+			}
+		}
+
+		// At once, so the next change is saved on this device.
+		setCachedCloudPreferences({ ...prefs, isOn: false });
+		closeCloudLibrary();
+		// They are part of the copy now.
+		if (isComplete) await pendingSaves.clear();
+		setCloudStatus("idle");
+		dispatchAppEvent("cloud-settings-applied", {});
+		dispatchAppEvent("library-moved", { enabled: false });
+		return { ok: true };
+	});
 
 /**
  * For an account whose subscription ended: saves the library to this device and deletes it from the cloud. What could be
  * saved of an incomplete copy stays, because the cloud's is deleted soon.
  */
-export async function downloadAndDelete(): Promise<MoveResult> {
-	const unsaved = (await createCloudCopy().update()) ?? (await copySettings());
-	if (unsaved) {
-		return {
-			ok: false,
-			message: `${unsaved} couldn't be saved to this device, so nothing was deleted from the cloud. Please try again.`
-		};
-	}
-	const deleted = await deleteCloudData();
-	if (deleted.ok) dispatchAppEvent("cloud-settings-applied", {});
-	return deleted;
-}
+export const downloadAndDelete = (): Promise<MoveResult> =>
+	runMove(async () => {
+		const copy = createCloudCopy();
+		let unsaved = (await copy.update()) ?? (await copySettings());
+		if (!unsaved && !copy.isCurrent()) unsaved = await copy.update();
+		if (unsaved) {
+			return {
+				ok: false,
+				message: `${unsaved} couldn't be saved to this device, so nothing was deleted from the cloud. Please try again.`
+			};
+		}
+		const deleted = await deleteFromCloud();
+		if (deleted.ok) dispatchAppEvent("cloud-settings-applied", {});
+		return deleted;
+	});
 
 /**
  * Deletes everything the account has in the cloud, and its password. Whatever is on this device stays. Also for someone
  * who forgot their password, so it works while the cloud is locked.
  */
-export async function deleteCloudData(): Promise<MoveResult> {
+export const deleteCloudData = (): Promise<MoveResult> => runMove(deleteFromCloud);
+
+async function deleteFromCloud(): Promise<MoveResult> {
 	if (!(await purgeCloudData().catch(() => false))) {
 		return { ok: false, message: "Couldn't delete your cloud data. Please try again." };
 	}

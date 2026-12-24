@@ -10,7 +10,6 @@ import type { DbChat } from "../types/Chat";
 import type { ImportOutcome, LibraryStorage } from "../types/LibraryStorage";
 import {
 	fetchCloudPreferences,
-	getCachedCloudPreferences,
 	getCloudStatus,
 	isCloudStorageOn,
 	isCloudStorageOpen,
@@ -149,9 +148,13 @@ export const cloudStorage: LibraryStorage = {
 
 // ── Opening and closing ─────────────────────────────────────────────────────
 
-/** Opens the library with the user's encryption password. Returns whether it was the right one. */
+/**
+ * Opens the library with the user's encryption password. Returns false when it is the wrong one, or when the library is
+ * not in the cloud any more, which isCloudStorageOn() then says too.
+ */
 export async function unlock(password: string, options: { skipRetry?: boolean } = {}): Promise<boolean> {
-	const prefs = getCachedCloudPreferences() ?? (await fetchCloudPreferences());
+	// Another tab or device may have moved the library since this one asked for the password.
+	const prefs = await fetchCloudPreferences();
 	if (!prefs?.isOn || !prefs.encryptionSalt || !prefs.keyVerification || !prefs.keyVerificationIv) {
 		return false;
 	}

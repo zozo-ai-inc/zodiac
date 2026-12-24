@@ -1479,7 +1479,13 @@ function setupCloudStorageSetup(): void {
 						if (await cloudSettings.applySyncedSettingsToLocalStorage()) {
 							dispatchAppEvent("cloud-settings-applied", {});
 						}
-						await reloadLibrary();
+						try {
+							await reloadLibrary();
+						} catch (error) {
+							console.error("Could not load the library during onboarding", error);
+							showCloudStorageStatus("Your chats couldn't be loaded. Please try again.", "error");
+							return;
+						}
 
 						showCloudStorageStatus("Cloud Storage unlocked.", "success");
 						await routeToSettingsOrSummary();

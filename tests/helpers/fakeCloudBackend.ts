@@ -47,6 +47,8 @@ export function createFakeCloudBackend() {
 		quotaBytes: 5 * 1024 ** 3,
 		requests: [] as FakeRequest[],
 		purgeCount: 0,
+		/** Without a plan the library can only be read, and only while it is on and the grace period lasts. */
+		plan: "active" as "active" | "grace period" | "ended",
 		/** Return an error to make a request fail, as the database or the network would. */
 		failRequest: (_request: FakeRequest): { message: string } | null => null,
 		failDownload: false
@@ -57,6 +59,10 @@ export function createFakeCloudBackend() {
 		return state.tables.get(table)!;
 	};
 	const findChat = (id: unknown) => rowsOf("user_synced_chats").find((row) => row.id === id);
+	const canRead = (): boolean =>
+		state.plan === "active" ||
+		(state.plan === "grace period" && !!rowsOf("user_sync_preferences")[0]?.sync_enabled);
+
 	const usedBytes = (): number => {
 		let total = 0;
 		for (const table of DATA_TABLES) {
@@ -108,7 +114,9 @@ export function createFakeCloudBackend() {
 				const error = write(table, request.operation, structuredClone(request.rows));
 				return error ? { data: null, error } : { data: rowsOf(table).slice(-request.rows.length), error: null };
 			}
-			const matched = rowsOf(table).filter(matches);
+			// Row level security leaves rows out, it does not fail.
+			const isHidden = DATA_TABLES.some((name) => name === table) && !canRead();
+			const matched = isHidden ? [] : rowsOf(table).filter(matches);
 			if (request.operation === "update") {
 				for (const row of matched) Object.assign(row, request.rows[0]);
 				return { data: matched, error: null };
@@ -205,6 +213,9 @@ export function createFakeCloudBackend() {
 		state.requests.push(request);
 		const failure = state.failRequest(request);
 		if (failure) return { data: null, error: failure };
+		if (state.plan !== "active") {
+			return { data: null, error: { message: "Cloud sync is not available on this plan" } };
+		}
 
 		const before = structuredClone(state.tables);
 		const usedBefore = usedBytes();

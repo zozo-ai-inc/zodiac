@@ -13,6 +13,7 @@ import * as cloudAccount from "../../services/CloudAccount.service";
 import * as mediaMigration from "../../services/CloudMediaMigration.service";
 import * as cloudSettings from "../../services/CloudSettings.service";
 import * as cloudStorage from "../../services/CloudStorage.service";
+import { getStorage } from "../../services/Storage.service";
 import * as libraryMove from "../../services/LibraryMove.service";
 import { reloadLibrary, reloadLoras } from "../../services/LibraryReload.service";
 import * as chatsService from "../../services/Chats.service";
@@ -358,7 +359,17 @@ btnCloudConfirm?.addEventListener(
 
 				try {
 					if (!(await cloudStorage.unlock(password))) {
-						showError("Incorrect password. Please try again.");
+						if (cloudAccount.isCloudStorageOn()) {
+							showError("Incorrect password. Please try again.");
+							return;
+						}
+						hideModal(cloudModal);
+						await showLibrary();
+						info({
+							title: "Your library moved",
+							text: "Your chats and personas are not in Cloud Storage any more, so there is nothing to unlock."
+						});
+						settleCloudStartup();
 						return;
 					}
 					hideModal(cloudModal);
@@ -493,7 +504,7 @@ function updateSettingsUI(): void {
 	btnCloudDelete?.classList.toggle("hidden", !isOn && !hasOldCopy);
 	cloudUpgradeHint?.classList.toggle("hidden", isPaid);
 
-	const left = isOpen ? describeLeftOnDevice() : "";
+	const left = isOpen && isPaid ? describeLeftOnDevice() : "";
 	cloudLeftOnDevice?.classList.toggle("hidden", !left);
 	if (cloudLeftOnDeviceLabel)
 		cloudLeftOnDeviceLabel.textContent = `Not in Cloud Storage yet: ${left} on this device.`;
@@ -569,7 +580,11 @@ btnCloudMoveToCloud?.addEventListener(
 	() =>
 		void (async () => {
 			const prefs = await cloudAccount.fetchCloudPreferences();
-			if (prefs?.encryptionSalt) showEnableModal();
+			if (prefs?.isOn) {
+				// Another device turned it on since. What is on this one can be moved after unlocking.
+				await showLibrary();
+				showUnlockModal();
+			} else if (prefs?.encryptionSalt) showEnableModal();
 			else showSetupModal();
 		})()
 );
@@ -599,6 +614,11 @@ btnCloudMoveToDevice?.addEventListener(
 	"click",
 	() =>
 		void (async () => {
+			// Without a plan, the cloud cannot be read any more once it is off.
+			if (!isPaid) {
+				showFinalDownloadModal();
+				return;
+			}
 			const shouldMove = await confirmDialog(
 				"Your chats and personas are saved in this browser without encryption, and Cloud Storage is turned off on all your devices. The encrypted copy stays in the cloud until you delete it.",
 				{ okText: "Move to this device" }
@@ -703,7 +723,13 @@ onAppEvent(
 			isPaid = tier === "pro" || tier === "pro_plus" || tier === "max";
 
 			try {
+				const shown = getStorage().kind;
 				const prefs = await cloudAccount.fetchCloudPreferences();
+				// Another tab or device moved the library since this page last looked.
+				if (getStorage().kind !== shown) {
+					await chatsService.reload();
+					await personalityService.reloadFromDb();
+				}
 				cloudStorageSection?.classList.remove("hidden");
 				updateSettingsUI();
 				if (prefs?.isOn) {

@@ -162,3 +162,71 @@ test("signing out leaves the cloud library and goes back to this device's", asyn
 	await addChat(page, "Made after signing out");
 	await expect(chatList(page)).toHaveText(["Made after signing out"]);
 });
+
+test("a tab that still asks for the password notices that the library moved back", async ({ page }) => {
+	const backend = await openApp(page);
+	await addChat(page, "Back on this device");
+	await moveToCloud(page);
+	await page.reload();
+	await expect(page.locator("#cloud-storage-modal")).toBeVisible();
+	// The other tab moves it back while this one waits.
+	const content = [{ id: crypto.randomUUID(), position: 1, role: "user", content: [{ type: "text", text: "Hi" }] }];
+	await page.evaluate(async (messages) => {
+		const { deviceStorage } = await window.importModule<any>("/services/DeviceStorage.service.ts");
+		const id = crypto.randomUUID();
+		await deviceStorage.createChat({ id, title: "Back on this device", timestamp: 1, content: messages });
+	}, content);
+	backend.rowsOf("user_sync_preferences")[0].sync_enabled = false;
+
+	await page.locator("#cloud-storage-password").fill(PASSWORD);
+	await page.locator("#btn-cloud-storage-confirm").click();
+
+	await expect(page.locator("#cloud-storage-modal"), "there is nothing to unlock any more").toBeHidden();
+	await expect(page.locator("#dialog"), "it must not offer to move the library away again").toBeHidden();
+	await expect(chatList(page)).toHaveText(["Back on this device"]);
+	expect(await countOnDevice(page)).toBe(2);
+});
+
+test("after the subscription ended, moving back is the final download", async ({ page }) => {
+	const backend = await openApp(page);
+	await addChat(page, "Paid for");
+	await moveToCloud(page);
+	// It ends while the app is open and unlocked.
+	backend.state.plan = "grace period";
+	await page.evaluate(() =>
+		window.dispatchEvent(new CustomEvent("subscription-updated", { detail: { tier: "free" } }))
+	);
+	await openDataManagement(page);
+	await page.locator("#btn-cloud-storage-move-to-device").click();
+
+	await expect(page.locator("#cloud-storage-modal-title")).toHaveText("Final download from Cloud Storage");
+	await page.locator("#cloud-storage-password").fill(PASSWORD);
+	await page.locator("#btn-cloud-storage-confirm").click();
+
+	await expect(page.locator("#cloud-storage-modal")).toBeHidden();
+	await closeSettings(page);
+	await expectChatOpens(page, "Paid for");
+	expect(backend.state.purgeCount).toBe(1);
+});
+
+test("onboarding says so when an unlocked library cannot be loaded", async ({ page }) => {
+	const backend = await openApp(page);
+	await addChat(page, "In the cloud");
+	await moveToCloud(page);
+	await page.addInitScript(() => localStorage.removeItem("onboardingCompleted"));
+	await page.reload();
+	await page.locator("#onboarding-btn-easy").click();
+	await page.locator("#onboarding-btn-theme-continue").click();
+	await page.locator("#onboarding-btn-continue-with-account").click();
+	await page.locator("#onboarding-cloud-storage-password").fill(PASSWORD);
+	backend.state.failRequest = ({ table }) => (table === "user_synced_chats" ? { message: "unavailable" } : null);
+
+	await page.locator("#onboarding-btn-cloud-storage-continue").click();
+
+	const status = page.locator("#onboarding-cloud-storage-status");
+	await expect(status, "it must not look as if it was still unlocking").toHaveClass(/status-error/);
+	await expect(status).toContainText("couldn't be loaded");
+	backend.state.failRequest = () => null;
+	await page.locator("#onboarding-btn-cloud-storage-continue").click();
+	await expect(page.locator("#onboarding-cloud-storage-setup")).toBeHidden();
+});

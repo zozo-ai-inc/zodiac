@@ -22,7 +22,16 @@ export const MESSAGES_MOVED = "This chat was updated by a newer version. Refresh
 
 const isConverted = (row: ChatRow) => !Array.isArray(row.content);
 
-const toDetails = ({ content: _content, ...details }: ChatRow): ChatDetails & { id: string } => details;
+/** Imports of older versions stored the date of the last change as text. */
+function toDate(value: unknown): Date | undefined {
+	const date = value ? new Date(value as string | number | Date) : undefined;
+	return date && !Number.isNaN(date.getTime()) ? date : undefined;
+}
+
+const toDetails = ({ content: _content, lastModified, ...details }: ChatRow): ChatDetails & { id: string } => ({
+	...details,
+	lastModified: toDate(lastModified)
+});
 
 const toMessage = ({ chatId: _chatId, ...message }: MessageRow): ChatMessage => message;
 

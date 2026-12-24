@@ -16,6 +16,8 @@ import type { SubscriptionTier, UserSubscription } from "../types/Supabase";
 
 export interface CloudPreferences {
 	isOn: boolean;
+	/** Tells one setup of an account from the next: deleting the cloud data deletes this with it. */
+	createdAt: string;
 	encryptionSalt: Uint8Array | null;
 	keyVerification: Uint8Array | null;
 	keyVerificationIv: Uint8Array | null;
@@ -35,6 +37,7 @@ let cachedPreferences: CloudPreferences | null = null;
  * app until that has finished, so anything written meanwhile lands on this device, where a failed move leaves it.
  */
 let isUploadingLibrary = false;
+let isMovingLibrary = false;
 
 const PROMPT_SEEN_KEY = "zodiac-sync-prompt-seen";
 const QUOTA_TOAST_DEDUP_MS = 30_000;
@@ -64,44 +67,56 @@ export function markCloudPromptSeen(): void {
 
 // ── Preferences ────────────────────────────────────────────────────────────
 
-/**
- * Fetch whether the user's library is in the cloud, and what is needed to unlock it.
- * Returns null if no row exists (they never set it up).
- */
-export async function fetchCloudPreferences(
-	options: { throwOnError?: boolean } = {}
-): Promise<CloudPreferences | null> {
+/** Reads where the account says the library is, and what is needed to unlock it. Null when it was never in the cloud. */
+export async function readCloudPreferences(): Promise<CloudPreferences | null> {
 	const user = await getCurrentUser();
 	if (!user) return null;
 
 	const { data, error } = await supabase
 		.from("user_sync_preferences")
-		.select("sync_enabled, encryption_salt, key_verification, key_verification_iv")
+		.select("sync_enabled, created_at, encryption_salt, key_verification, key_verification_iv")
 		.eq("user_id", user.id)
 		.maybeSingle();
-
-	if (error && options.throwOnError) {
-		throw new Error("Unable to check whether Cloud Storage is on. Reconnect and try importing again.");
-	}
-	if (error) {
-		// Knowing nothing new is no reason to look for the library somewhere else.
-		console.error("Could not check whether Cloud Storage is on", error);
-		return cachedPreferences;
-	}
-	if (!data) {
-		cachedPreferences = null;
-		return null;
-	}
-
-	const prefs: CloudPreferences = {
+	if (error) throw new Error(`Failed to read the account's preferences: ${error.message}`);
+	if (!data) return null;
+	return {
 		isOn: data.sync_enabled,
+		createdAt: data.created_at,
 		encryptionSalt: data.encryption_salt ? crypto.fromHex(data.encryption_salt) : null,
 		keyVerification: data.key_verification ? crypto.fromHex(data.key_verification) : null,
 		keyVerificationIv: data.key_verification_iv ? crypto.fromHex(data.key_verification_iv) : null
 	};
-	cachedPreferences = prefs;
+}
+
+/**
+ * Reads the account's preferences and goes by them from now on. While a move is running it decides that itself. When
+ * they cannot be read, the app goes on with what it knew: that is no reason to look for the library somewhere else.
+ */
+export async function fetchCloudPreferences(
+	options: { throwOnError?: boolean } = {}
+): Promise<CloudPreferences | null> {
+	let prefs: CloudPreferences | null;
+	try {
+		prefs = await readCloudPreferences();
+	} catch (error) {
+		console.error("Could not check whether Cloud Storage is on", error);
+		if (options.throwOnError) {
+			throw new Error("Unable to check whether Cloud Storage is on. Reconnect and try importing again.", {
+				cause: error
+			});
+		}
+		return cachedPreferences;
+	}
+	if (!isMovingLibrary) {
+		// Set up again on another device, so the key in memory can neither read nor write anything there.
+		if (cachedPreferences && !isSameSetup(cachedPreferences, prefs)) crypto.clearCachedKey();
+		cachedPreferences = prefs;
+	}
 	return prefs;
 }
+
+export const isSameSetup = (a: CloudPreferences, b: CloudPreferences | null): boolean =>
+	a.createdAt === b?.createdAt && String(a.encryptionSalt) === String(b.encryptionSalt);
 
 /**
  * Get cached preferences (avoids network call if already fetched).
@@ -128,6 +143,10 @@ export function isCloudStorageOn(): boolean {
 
 export function setCachedCloudPreferences(prefs: CloudPreferences | null): void {
 	cachedPreferences = prefs;
+}
+
+export function setMovingLibrary(value: boolean): void {
+	isMovingLibrary = value;
 }
 
 export function setUploadingLibrary(value: boolean): void {

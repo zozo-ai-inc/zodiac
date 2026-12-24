@@ -393,6 +393,8 @@ export async function initialize(): Promise<void> {
 export async function reload(): Promise<void> {
 	await initialize();
 	loadedMessages.clear();
+	// Merging two libraries removes nothing, so a deleted chat can be back.
+	for (const id of knownChats.keys()) deletedChatIds.delete(id);
 	if (!currentChatIdState) return;
 	if (knownChats.has(currentChatIdState)) await loadChat(currentChatIdState);
 	else newChat();
