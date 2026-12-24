@@ -1,28 +1,33 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { db } from "../../../src/services/Db.service";
+import * as cloudChats from "../../../src/services/CloudChats.service";
+import * as localChats from "../../../src/services/LocalChats.service";
 import { exportChat } from "../../../src/services/Chats.service";
 import * as blobStore from "../../../src/services/BlobStore.service";
 import * as syncService from "../../../src/services/Sync.service";
 import * as toastService from "../../../src/services/Toast.service";
 import type { DbChat } from "../../../src/types/Chat";
-import type { Message } from "../../../src/types/Message";
-import { deserializeTakeoutChat, parseImportText, planTakeoutImport } from "../../../src/utils/takeout";
+import type { ChatMessage } from "../../../src/types/ChatMessage";
+import { messageFiles, messageImages, messageText, toFilePart } from "../../../src/utils/messageContent";
+import { parseImportText, planTakeoutImport } from "../../../src/utils/takeout";
 import { makeChat } from "../../fixtures/chats";
 import { makeTextFile } from "../../fixtures/files";
-import { makeUserMessage } from "../../fixtures/messages";
+import { makeModelMessage, makeUserMessage } from "../../fixtures/messages";
+import { useCloneableFiles } from "../../helpers/cloneableFiles";
 
-// Only the network edge is faked: materializeMessagesForPortableExport stays real, so these tests
-// follow the same blob-to-bytes path the app takes.
+// Only the network edge is faked: reading a synced message's media stays real, so these tests follow the same
+// blob-to-bytes path the app takes.
+vi.mock("../../../src/services/CloudChats.service", async (importOriginal) => ({
+	...(await importOriginal<typeof cloudChats>()),
+	getChat: vi.fn(),
+	loadCompleteMessages: vi.fn()
+}));
 vi.mock("../../../src/services/Sync.service", async (importOriginal) => ({
 	...(await importOriginal<typeof syncService>()),
 	isOnlineSyncEnabled: vi.fn(),
 	isSyncActive: vi.fn(),
 	getSyncStatus: vi.fn(),
-	getPendingSyncOperationCount: vi.fn(),
-	isChatSnapshotFullyHydrated: vi.fn(),
-	fetchSyncedChatMetadata: vi.fn(),
-	fetchAllSyncedChatMessages: vi.fn()
+	getPendingSyncOperationCount: vi.fn()
 }));
 vi.mock("../../../src/services/BlobStore.service", async (importOriginal) => ({
 	...(await importOriginal<typeof blobStore>()),
@@ -36,15 +41,22 @@ vi.mock("../../../src/components/dynamic/message", () => ({ messageElement: vi.f
 
 const blobRef = (blobId: string) => ({ __blob: true as const, blobId, mimeType: "image/png", size: 4, iv: "00" });
 
-/** The shape deserializeMessage gives a synced message: empty placeholders that only hold blob refs. */
-function makeSyncedMessage(): Message {
-	const placeholder = new File([], "photo.png", { type: "image/png" });
-	(placeholder as File & { _blobRef?: unknown })._blobRef = blobRef("attachment-blob");
-	return {
-		role: "model",
-		parts: [{ text: "here", attachments: [placeholder] }],
-		generatedImages: [{ mimeType: "image/png", base64: "", _blobRef: blobRef("image-blob") }]
-	} as Message;
+/** A synced message, whose media is in encrypted storage. */
+function makeSyncedMessage(): ChatMessage {
+	return makeModelMessage("", {
+		content: [
+			{ type: "text", text: "here" },
+			{
+				type: "file",
+				name: "photo.png",
+				mimeType: "image/png",
+				size: 4,
+				lastModified: 1,
+				data: blobRef("attachment-blob")
+			},
+			{ type: "image", mimeType: "image/png", data: blobRef("image-blob") }
+		]
+	});
 }
 
 function enableCloudSync(chatId: string): void {
@@ -52,9 +64,8 @@ function enableCloudSync(chatId: string): void {
 	vi.mocked(syncService.isSyncActive).mockReturnValue(true);
 	vi.mocked(syncService.getSyncStatus).mockReturnValue("synced");
 	vi.mocked(syncService.getPendingSyncOperationCount).mockReturnValue(0);
-	vi.mocked(syncService.isChatSnapshotFullyHydrated).mockReturnValue(true);
-	vi.mocked(syncService.fetchSyncedChatMetadata).mockResolvedValue(makeChat({ id: chatId, content: [] }));
-	vi.mocked(syncService.fetchAllSyncedChatMessages).mockResolvedValue([makeSyncedMessage()]);
+	vi.mocked(cloudChats.getChat).mockResolvedValue(makeChat({ id: chatId, content: [] }));
+	vi.mocked(cloudChats.loadCompleteMessages).mockImplementation(() => cloudChats.loadMedia([makeSyncedMessage()]));
 	vi.mocked(blobStore.downloadDecryptedBlob).mockResolvedValue({
 		data: new Uint8Array([137, 80, 78, 71]),
 		mimeType: "image/png"
@@ -68,15 +79,24 @@ async function exportedText(chatId: string): Promise<string> {
 	return await (createObjectURL.mock.calls[0][0] as Blob).text();
 }
 
-// jsdom Files do not survive Node's structuredClone, so this stops at the deserializer rather than
-// planTakeoutImport. The real-browser path is covered by tests/e2e/settings/data-takeout.spec.ts.
 async function restore(text: string): Promise<DbChat> {
 	const parsed = await parseImportText(text, "chat_export.json");
 	expect(parsed.kind).toBe("unified");
-	return deserializeTakeoutChat(parsed.payload.chats![0]);
+	const plan = planTakeoutImport({
+		payload: parsed.payload,
+		existingChats: [],
+		existingPersonas: [],
+		resolution: "copy"
+	});
+	return plan.chats[0];
 }
 
 describe("exportChat", () => {
+	beforeAll(useCloneableFiles);
+	afterAll(() => {
+		vi.unstubAllGlobals();
+	});
+
 	beforeEach(() => {
 		URL.createObjectURL = vi.fn(() => "blob:chat-export");
 		URL.revokeObjectURL = vi.fn();
@@ -90,21 +110,20 @@ describe("exportChat", () => {
 	it("writes local attachment bytes into the file so a deleted chat can be restored from it", async () => {
 		vi.mocked(syncService.isOnlineSyncEnabled).mockReturnValue(false);
 		const attachment = makeTextFile("hello from the attachment", "note.txt");
-		// Read through a spy for the same reason: fake-indexeddb would flatten the File.
-		vi.spyOn(db.chats, "get").mockResolvedValue(
+		await localChats.putChats([
 			makeChat({
 				id: "local-chat",
 				content: [
-					makeUserMessage("see attached", { parts: [{ text: "see attached", attachments: [attachment] }] })
+					makeUserMessage("", { content: [{ type: "text", text: "see attached" }, toFilePart(attachment)] })
 				]
-			}) as never
-		);
+			})
+		]);
 
 		const restored = await restore(await exportedText("local-chat"));
 
-		const [file] = Array.from(restored.content[0].parts[0].attachments ?? []);
-		expect(file?.name).toBe("note.txt");
-		expect(await file?.text()).toBe("hello from the attachment");
+		const [file] = messageFiles(restored.content[0]);
+		expect(file.name).toBe("note.txt");
+		expect(await (file.data as Blob).text()).toBe("hello from the attachment");
 	});
 
 	it("writes cloud media bytes into the file instead of blob references", async () => {
@@ -114,14 +133,13 @@ describe("exportChat", () => {
 
 		expect(text).not.toContain("-blob");
 		const [message] = (await restore(text)).content;
-		const [file] = Array.from(message.parts[0].attachments ?? []);
-		expect(file?.size).toBe(4);
-		expect(message.generatedImages?.[0].base64).toBe("iVBORw==");
+		expect((messageFiles(message)[0].data as Blob).size).toBe(4);
+		expect(messageImages(message)[0].data).toBe("iVBORw==");
 	});
 
 	it("leaves the chat id out of the file so importing always creates a new chat", async () => {
 		vi.mocked(syncService.isOnlineSyncEnabled).mockReturnValue(false);
-		vi.spyOn(db.chats, "get").mockResolvedValue(makeChat({ id: "exported-chat" }) as never);
+		await localChats.putChats([makeChat({ id: "exported-chat" })]);
 
 		const text = await exportedText("exported-chat");
 
@@ -145,9 +163,8 @@ describe("exportChat", () => {
 		const text = await exportedText("lost-blob-chat");
 
 		const [message] = (await restore(text)).content;
-		expect(message.parts[0].text).toBe("here");
-		expect(message.parts[0].attachments ?? []).toHaveLength(0);
-		expect(message.generatedImages ?? []).toHaveLength(0);
+		expect(messageText(message)).toBe("here");
+		expect(message.content).toHaveLength(1);
 		expect(toastService.warn).toHaveBeenCalledWith(expect.objectContaining({ title: "Chat exported" }));
 		expect(toastService.warn).toHaveBeenCalledWith(
 			expect.objectContaining({ text: expect.stringMatching(/2 attachments or images/) })
@@ -176,7 +193,7 @@ describe("exportChat", () => {
 
 	it("refuses to export a cloud chat whose message history came back incomplete", async () => {
 		enableCloudSync("partial-chat");
-		vi.mocked(syncService.isChatSnapshotFullyHydrated).mockReturnValue(false);
+		vi.mocked(cloudChats.loadCompleteMessages).mockRejectedValue(new Error("Not all messages could be read."));
 
 		await exportChat("partial-chat");
 

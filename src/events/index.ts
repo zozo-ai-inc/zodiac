@@ -229,6 +229,11 @@ export interface SyncSetupCompleteDetail {
 	enabled: boolean;
 }
 
+/** What another device changed took the place of what this one showed. */
+export interface SyncedChatChangedDetail {
+	chatId: string;
+}
+
 export interface SyncDataPulledDetail {
 	// No detail payload
 }
@@ -305,6 +310,8 @@ export const EventNames = {
 	SYNC_QUOTA_UPDATED: "sync-quota-updated",
 	SYNC_SETUP_COMPLETE: "sync-setup-complete",
 	SYNC_DATA_PULLED: "sync-data-pulled",
+	SYNCED_CHAT_CHANGED: "synced-chat-changed",
+	SYNCED_PERSONAS_CHANGED: "synced-personas-changed",
 	SYNC_STARTUP_SETTLED: "sync-startup-settled"
 } as const;
 
@@ -382,6 +389,8 @@ export interface AppEventMap {
 	[EventNames.SYNC_QUOTA_UPDATED]: SyncQuotaUpdatedDetail;
 	[EventNames.SYNC_SETUP_COMPLETE]: SyncSetupCompleteDetail;
 	[EventNames.SYNC_DATA_PULLED]: SyncDataPulledDetail;
+	[EventNames.SYNCED_CHAT_CHANGED]: SyncedChatChangedDetail;
+	[EventNames.SYNCED_PERSONAS_CHANGED]: Record<string, never>;
 	[EventNames.SYNC_STARTUP_SETTLED]: SyncStartupSettledDetail;
 }
 

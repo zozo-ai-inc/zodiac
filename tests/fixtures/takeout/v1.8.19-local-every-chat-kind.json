@@ -1,0 +1,850 @@
+{
+  "format": "zozo-chat-takeout",
+  "schemaVersion": 1,
+  "appVersion": "1.8.19",
+  "exportedAt": "2026-12-24T00:48:00.810Z",
+  "source": "local",
+  "manifest": {
+    "categories": [
+      "chats",
+      "media",
+      "personas",
+      "settings"
+    ],
+    "omittedCategories": [
+      "themes",
+      "loras",
+      "pins",
+      "roleplay",
+      "apiKeys"
+    ],
+    "counts": {
+      "chats": 5,
+      "messages": 33,
+      "personas": 2,
+      "attachments": 2,
+      "generatedImages": 3,
+      "settings": 15,
+      "themes": 0,
+      "loras": 0,
+      "pins": 0,
+      "roleplay": 0,
+      "apiKeys": 0
+    },
+    "mediaBytes": 375,
+    "apiKeysIncluded": false
+  },
+  "payload": {
+    "chats": [
+      {
+        "id": "224bdd7a-63e5-4312-8aab-3e5444209bb4",
+        "title": "Picture chat",
+        "timestamp": 1798073280756,
+        "content": [
+          {
+            "role": "model",
+            "personalityid": "10000000-0000-4000-8000-00000000000a",
+            "hidden": true,
+            "parts": [
+              {
+                "text": "__personality_marker__|10000000-0000-4000-8000-00000000000a|2026-12-24T00:48:00.760Z"
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "debugInfo": {
+              "mode": "normal",
+              "premiumEndpointEnabled": false,
+              "chatSettings": {
+                "model": "anthropic/claude-sonnet-5",
+                "maxOutputTokens": 1000,
+                "temperature": 0.6,
+                "streamResponses": false,
+                "thinkingEnabled": true,
+                "reasoningEffort": "high"
+              },
+              "modeSettings": {
+                "requestModel": "anthropic/claude-sonnet-5"
+              }
+            },
+            "parts": [
+              {
+                "text": "First, hello"
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "personalityid": "10000000-0000-4000-8000-00000000000a",
+            "groundingContent": "",
+            "originModel": "anthropic/claude-sonnet-5",
+            "parts": [
+              {
+                "text": "Hello."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "debugInfo": {
+              "mode": "image_generation",
+              "premiumEndpointEnabled": false,
+              "chatSettings": {
+                "model": "anthropic/claude-sonnet-5",
+                "maxOutputTokens": 1000,
+                "temperature": 0.6,
+                "streamResponses": false,
+                "thinkingEnabled": true,
+                "reasoningEffort": "high"
+              },
+              "modeSettings": {
+                "requestModel": "gemini-2.5-flash-image",
+                "imageModel": "gemini-2.5-flash-image"
+              }
+            },
+            "parts": [
+              {
+                "text": "Draw a clock"
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "personalityid": "10000000-0000-4000-8000-00000000000a",
+            "originModel": "gemini-2.5-flash-image",
+            "parts": [
+              {
+                "text": "Here's the image you requested~",
+                "thoughtSignature": "skip_thought_signature_validator"
+              }
+            ],
+            "generatedImages": [
+              {
+                "mimeType": "image/png",
+                "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+                "thoughtSignature": "skip_thought_signature_validator"
+              }
+            ]
+          }
+        ],
+        "lastModified": "2026-12-24T00:48:00.780Z"
+      },
+      {
+        "id": "3717ae66-42a2-41f4-b19f-d0bc9f62abad",
+        "title": "Group: Ada, Bo",
+        "timestamp": 1798073279922,
+        "groupChat": {
+          "mode": "dynamic",
+          "participantIds": [
+            "10000000-0000-4000-8000-00000000000a",
+            "10000000-0000-4000-8000-00000000000b"
+          ],
+          "dynamic": {
+            "maxMessageGuardById": {
+              "10000000-0000-4000-8000-00000000000a": 3,
+              "10000000-0000-4000-8000-00000000000b": 3
+            },
+            "allowPings": true
+          }
+        },
+        "content": [
+          {
+            "role": "user",
+            "debugInfo": {
+              "mode": "normal",
+              "premiumEndpointEnabled": false,
+              "chatSettings": {
+                "model": "anthropic/claude-sonnet-5",
+                "maxOutputTokens": 1000,
+                "temperature": 0.6,
+                "streamResponses": false,
+                "thinkingEnabled": true,
+                "reasoningEffort": "high"
+              },
+              "modeSettings": {
+                "requestModel": "anthropic/claude-sonnet-5"
+              }
+            },
+            "parts": [
+              {
+                "text": "Hey @<10000000-0000-4000-8000-00000000000a>"
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "personalityid": "10000000-0000-4000-8000-00000000000a",
+            "thinking": "Pinged.",
+            "originModel": "anthropic/claude-sonnet-5",
+            "debugInfo": {
+              "mode": "normal",
+              "premiumEndpointEnabled": false,
+              "chatSettings": {
+                "model": "anthropic/claude-sonnet-5",
+                "maxOutputTokens": 1000,
+                "temperature": 0.6,
+                "streamResponses": false,
+                "thinkingEnabled": true,
+                "reasoningEffort": "high"
+              },
+              "modeSettings": {
+                "requestModel": "anthropic/claude-sonnet-5"
+              }
+            },
+            "parts": [
+              {
+                "text": "You called?"
+              }
+            ]
+          }
+        ],
+        "lastModified": "2026-12-24T00:47:59.946Z"
+      },
+      {
+        "id": "576cb258-16ca-41d8-a0b3-2990db28d24e",
+        "title": "Group: Ada, Bo",
+        "timestamp": 1798073279772,
+        "groupChat": {
+          "mode": "rpg",
+          "participantIds": [
+            "10000000-0000-4000-8000-00000000000a",
+            "10000000-0000-4000-8000-00000000000b"
+          ],
+          "rpg": {
+            "turnOrder": [
+              "user",
+              "10000000-0000-4000-8000-00000000000a",
+              "10000000-0000-4000-8000-00000000000b"
+            ],
+            "scenarioPrompt": "A storm at sea",
+            "narratorEnabled": true
+          }
+        },
+        "content": [
+          {
+            "role": "model",
+            "personalityid": "__narrator__",
+            "roundIndex": 1,
+            "originModel": "gemini-3.5-flash",
+            "debugInfo": {
+              "mode": "normal",
+              "premiumEndpointEnabled": false,
+              "chatSettings": {
+                "model": "anthropic/claude-sonnet-5",
+                "maxOutputTokens": 1000,
+                "temperature": 0.6,
+                "streamResponses": false,
+                "thinkingEnabled": true,
+                "reasoningEffort": "high"
+              },
+              "modeSettings": {
+                "requestModel": "anthropic/claude-sonnet-5"
+              }
+            },
+            "parts": [
+              {
+                "text": "Thunder rolls over the deck."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "roundIndex": 1,
+            "debugInfo": {
+              "mode": "normal",
+              "premiumEndpointEnabled": false,
+              "chatSettings": {
+                "model": "anthropic/claude-sonnet-5",
+                "maxOutputTokens": 1000,
+                "temperature": 0.6,
+                "streamResponses": false,
+                "thinkingEnabled": true,
+                "reasoningEffort": "high"
+              },
+              "modeSettings": {
+                "requestModel": "anthropic/claude-sonnet-5"
+              }
+            },
+            "parts": [
+              {
+                "text": "Hold on!"
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "personalityid": "10000000-0000-4000-8000-00000000000a",
+            "thinking": "My turn.",
+            "roundIndex": 1,
+            "originModel": "anthropic/claude-sonnet-5",
+            "debugInfo": {
+              "mode": "normal",
+              "premiumEndpointEnabled": false,
+              "chatSettings": {
+                "model": "anthropic/claude-sonnet-5",
+                "maxOutputTokens": 1000,
+                "temperature": 0.6,
+                "streamResponses": false,
+                "thinkingEnabled": true,
+                "reasoningEffort": "high"
+              },
+              "modeSettings": {
+                "requestModel": "anthropic/claude-sonnet-5"
+              }
+            },
+            "parts": [
+              {
+                "text": "We should fix the clock."
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "personalityid": "10000000-0000-4000-8000-00000000000b",
+            "hidden": true,
+            "roundIndex": 1,
+            "parts": [
+              {
+                "text": "__ai_skip_turn__"
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "personalityid": "__narrator__",
+            "roundIndex": 1,
+            "originModel": "gemini-3.5-flash",
+            "debugInfo": {
+              "mode": "normal",
+              "premiumEndpointEnabled": false,
+              "chatSettings": {
+                "model": "anthropic/claude-sonnet-5",
+                "maxOutputTokens": 1000,
+                "temperature": 0.6,
+                "streamResponses": false,
+                "thinkingEnabled": true,
+                "reasoningEffort": "high"
+              },
+              "modeSettings": {
+                "requestModel": "anthropic/claude-sonnet-5"
+              }
+            },
+            "parts": [
+              {
+                "text": "The mast creaks."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "hidden": true,
+            "roundIndex": 2,
+            "parts": [
+              {
+                "text": "__user_skip_turn__"
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "personalityid": "10000000-0000-4000-8000-00000000000a",
+            "thinking": "My turn.",
+            "roundIndex": 2,
+            "originModel": "anthropic/claude-sonnet-5",
+            "debugInfo": {
+              "mode": "normal",
+              "premiumEndpointEnabled": false,
+              "chatSettings": {
+                "model": "anthropic/claude-sonnet-5",
+                "maxOutputTokens": 1000,
+                "temperature": 0.6,
+                "streamResponses": false,
+                "thinkingEnabled": true,
+                "reasoningEffort": "high"
+              },
+              "modeSettings": {
+                "requestModel": "anthropic/claude-sonnet-5"
+              }
+            },
+            "parts": [
+              {
+                "text": "Tick."
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "personalityid": "10000000-0000-4000-8000-00000000000b",
+            "thinking": "My turn.",
+            "roundIndex": 2,
+            "originModel": "anthropic/claude-sonnet-5",
+            "debugInfo": {
+              "mode": "normal",
+              "premiumEndpointEnabled": false,
+              "chatSettings": {
+                "model": "anthropic/claude-sonnet-5",
+                "maxOutputTokens": 1000,
+                "temperature": 0.6,
+                "streamResponses": false,
+                "thinkingEnabled": true,
+                "reasoningEffort": "high"
+              },
+              "modeSettings": {
+                "requestModel": "anthropic/claude-sonnet-5"
+              }
+            },
+            "parts": [
+              {
+                "text": "Aye!"
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "personalityid": "__narrator__",
+            "roundIndex": 2,
+            "originModel": "gemini-3.5-flash",
+            "debugInfo": {
+              "mode": "normal",
+              "premiumEndpointEnabled": false,
+              "chatSettings": {
+                "model": "anthropic/claude-sonnet-5",
+                "maxOutputTokens": 1000,
+                "temperature": 0.6,
+                "streamResponses": false,
+                "thinkingEnabled": true,
+                "reasoningEffort": "high"
+              },
+              "modeSettings": {
+                "requestModel": "anthropic/claude-sonnet-5"
+              }
+            },
+            "parts": [
+              {
+                "text": "Dawn breaks."
+              }
+            ]
+          }
+        ],
+        "lastModified": "2026-12-24T00:47:59.900Z"
+      },
+      {
+        "id": "82ea0380-b531-4b59-aa90-2e378cf4bb3e",
+        "title": "Gemini chat",
+        "timestamp": 1798073279688,
+        "content": [
+          {
+            "role": "model",
+            "personalityid": "10000000-0000-4000-8000-00000000000a",
+            "hidden": true,
+            "parts": [
+              {
+                "text": "__personality_marker__|10000000-0000-4000-8000-00000000000a|2026-12-24T00:47:59.693Z"
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "debugInfo": {
+              "mode": "normal",
+              "premiumEndpointEnabled": false,
+              "chatSettings": {
+                "model": "gemini-3.1-flash-lite",
+                "maxOutputTokens": 1000,
+                "temperature": 0.6,
+                "streamResponses": true,
+                "thinkingEnabled": true,
+                "reasoningEffort": "high"
+              },
+              "modeSettings": {
+                "requestModel": "gemini-3.1-flash-lite"
+              }
+            },
+            "parts": [
+              {
+                "text": "Tell me about clocks"
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "personalityid": "10000000-0000-4000-8000-00000000000a",
+            "groundingContent": "<div class='carousel'><a href='https://example.test'>clocks</a></div>",
+            "thinking": "Thinking about clocks.",
+            "originModel": "gemini-3.1-flash-lite",
+            "parts": [
+              {
+                "text": "Thinking about clocks.",
+                "thought": true
+              },
+              {
+                "text": "Clocks ",
+                "thoughtSignature": "R2VtaW5pU2ln"
+              },
+              {
+                "text": "tick.",
+                "thoughtSignature": "R2VtaW5pU2ln"
+              },
+              {
+                "inlineData": {
+                  "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+                  "mimeType": "image/png"
+                },
+                "thought": true
+              }
+            ],
+            "generatedImages": [
+              {
+                "mimeType": "image/png",
+                "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+                "thoughtSignature": "SW1hZ2VTaWc="
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "debugInfo": {
+              "mode": "normal",
+              "premiumEndpointEnabled": false,
+              "chatSettings": {
+                "model": "gemini-3.1-flash-lite",
+                "maxOutputTokens": 1000,
+                "temperature": 0.6,
+                "streamResponses": false,
+                "thinkingEnabled": true,
+                "reasoningEffort": "high"
+              },
+              "modeSettings": {
+                "requestModel": "gemini-3.1-flash-lite"
+              }
+            },
+            "parts": [
+              {
+                "text": "Really?"
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "personalityid": "10000000-0000-4000-8000-00000000000a",
+            "groundingContent": "",
+            "thinking": "Only thought.",
+            "originModel": "gemini-3.1-flash-lite",
+            "parts": [
+              {
+                "text": "Only thought.",
+                "thought": true
+              },
+              {
+                "text": "Yes.",
+                "thoughtSignature": "U2Vjb25k"
+              }
+            ]
+          }
+        ],
+        "lastModified": "2026-12-24T00:47:59.761Z"
+      },
+      {
+        "id": "da30657d-9879-4521-ba71-010ae0cc6f8f",
+        "title": "Openrouter chat",
+        "timestamp": 1798073278952,
+        "content": [
+          {
+            "role": "model",
+            "personalityid": "10000000-0000-4000-8000-00000000000a",
+            "hidden": true,
+            "parts": [
+              {
+                "text": "__personality_marker__|10000000-0000-4000-8000-00000000000a|2026-12-24T00:47:58.963Z"
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "debugInfo": {
+              "mode": "normal",
+              "premiumEndpointEnabled": false,
+              "chatSettings": {
+                "model": "anthropic/claude-sonnet-5",
+                "maxOutputTokens": 1000,
+                "temperature": 0.6,
+                "streamResponses": true,
+                "thinkingEnabled": true,
+                "reasoningEffort": "high"
+              },
+              "modeSettings": {
+                "requestModel": "anthropic/claude-sonnet-5"
+              }
+            },
+            "parts": [
+              {
+                "text": "Good evening, Ada"
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "personalityid": "10000000-0000-4000-8000-00000000000a",
+            "groundingContent": "",
+            "thinking": "They greeted me.",
+            "originModel": "anthropic/claude-sonnet-5",
+            "parts": [
+              {
+                "text": "They greeted me.",
+                "thought": true,
+                "reasoningDetail": {
+                  "type": "reasoning.text",
+                  "format": "anthropic-claude-v1",
+                  "index": 0,
+                  "signature": "claude-sig"
+                }
+              },
+              {
+                "text": "Good evening.\n\n```js\nlet a = 1;\n```"
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "debugInfo": {
+              "mode": "normal",
+              "premiumEndpointEnabled": false,
+              "chatSettings": {
+                "model": "anthropic/claude-sonnet-5",
+                "maxOutputTokens": 1000,
+                "temperature": 0.6,
+                "streamResponses": true,
+                "thinkingEnabled": true,
+                "reasoningEffort": "high"
+              },
+              "modeSettings": {
+                "requestModel": "anthropic/claude-sonnet-5"
+              }
+            },
+            "parts": [
+              {
+                "text": "Look at this",
+                "attachments": [
+                  {
+                    "__takeoutAttachment": true,
+                    "name": "notes.txt",
+                    "mimeType": "text/plain",
+                    "size": 17,
+                    "lastModified": 1700000000000,
+                    "base64": "VGhlIGxhbXAgaXMgYmx1ZS4="
+                  },
+                  {
+                    "__takeoutAttachment": true,
+                    "name": "lamp.png",
+                    "mimeType": "image/png",
+                    "size": 70,
+                    "lastModified": 1700000001000,
+                    "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "personalityid": "10000000-0000-4000-8000-00000000000a",
+            "groundingContent": "",
+            "thinking": "Image.",
+            "originModel": "anthropic/claude-sonnet-5",
+            "parts": [
+              {
+                "text": "Image.",
+                "thought": true
+              },
+              {
+                "text": "A blue lamp."
+              }
+            ],
+            "generatedImages": [
+              {
+                "mimeType": "image/png",
+                "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "personalityid": "10000000-0000-4000-8000-00000000000b",
+            "hidden": true,
+            "parts": [
+              {
+                "text": "__personality_marker__|10000000-0000-4000-8000-00000000000b|2026-12-24T00:47:59.187Z"
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "debugInfo": {
+              "mode": "normal",
+              "premiumEndpointEnabled": false,
+              "chatSettings": {
+                "model": "anthropic/claude-sonnet-5",
+                "maxOutputTokens": 1000,
+                "temperature": 0.6,
+                "streamResponses": true,
+                "thinkingEnabled": true,
+                "reasoningEffort": "high"
+              },
+              "modeSettings": {
+                "requestModel": "anthropic/claude-sonnet-5"
+              }
+            },
+            "parts": [
+              {
+                "text": "And you, Bo?"
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "personalityid": "10000000-0000-4000-8000-00000000000b",
+            "groundingContent": "",
+            "originModel": "anthropic/claude-sonnet-5",
+            "parts": [
+              {
+                "text": "Ahoy!"
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "debugInfo": {
+              "mode": "normal",
+              "premiumEndpointEnabled": false,
+              "chatSettings": {
+                "model": "anthropic/claude-sonnet-5",
+                "maxOutputTokens": 1000,
+                "temperature": 0.6,
+                "streamResponses": true,
+                "thinkingEnabled": true,
+                "reasoningEffort": "high"
+              },
+              "modeSettings": {
+                "requestModel": "anthropic/claude-sonnet-5"
+              }
+            },
+            "parts": [
+              {
+                "text": "This one fails"
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "personalityid": "10000000-0000-4000-8000-00000000000b",
+            "originModel": "anthropic/claude-sonnet-5",
+            "parts": [
+              {
+                "text": "Error: Unable to get a response from the AI. Please try again by regenerating the response."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "debugInfo": {
+              "mode": "normal",
+              "premiumEndpointEnabled": false,
+              "chatSettings": {
+                "model": "anthropic/claude-sonnet-5",
+                "maxOutputTokens": 1000,
+                "temperature": 0.6,
+                "streamResponses": true,
+                "thinkingEnabled": true,
+                "reasoningEffort": "high"
+              },
+              "modeSettings": {
+                "requestModel": "anthropic/claude-sonnet-5"
+              }
+            },
+            "parts": [
+              {
+                "text": "This one is stopped"
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "personalityid": "10000000-0000-4000-8000-00000000000b",
+            "groundingContent": "",
+            "interrupted": true,
+            "originModel": "anthropic/claude-sonnet-5",
+            "parts": [
+              {
+                "text": "I was about to say"
+              }
+            ]
+          }
+        ],
+        "lastModified": "2026-12-24T00:47:59.664Z"
+      }
+    ],
+    "personas": [
+      {
+        "name": "Ada",
+        "image": "",
+        "description": "A clockmaker",
+        "prompt": "Speaks precisely.",
+        "aggressiveness": 1,
+        "sensuality": 1,
+        "independence": 0,
+        "nsfw": false,
+        "internetEnabled": false,
+        "roleplayEnabled": true,
+        "toneExamples": [
+          "I measure twice.",
+          "Hm."
+        ],
+        "tags": [],
+        "category": "character",
+        "dateAdded": 1798073278906,
+        "lastModified": 1798073278906,
+        "id": "10000000-0000-4000-8000-00000000000a"
+      },
+      {
+        "name": "Bo",
+        "image": "",
+        "description": "A sailor",
+        "prompt": "Loud.",
+        "aggressiveness": 1,
+        "sensuality": 1,
+        "independence": 0,
+        "nsfw": false,
+        "internetEnabled": false,
+        "roleplayEnabled": true,
+        "toneExamples": [],
+        "tags": [],
+        "category": "character",
+        "dateAdded": 1798073278916,
+        "lastModified": 1798073278916,
+        "id": "10000000-0000-4000-8000-00000000000b"
+      }
+    ],
+    "settings": {
+      "maxTokens": "1000",
+      "TEMPERATURE": "60",
+      "model": "anthropic/claude-sonnet-5",
+      "imageModel": "gemini-2.5-flash-image",
+      "imageEditModel": "qwen",
+      "autoscroll": "true",
+      "streamResponses": "false",
+      "enableThinking": "true",
+      "rpgGroupChatsProgressAutomatically": "true",
+      "allowPersonaPinging": "true",
+      "dynamicGroupChatPingOnly": "true",
+      "fullWidthChat": "false",
+      "uiScale": "1",
+      "preferPremiumEndpoint": "false",
+      "preferPremiumImageEndpoint": "false"
+    }
+  },
+  "integrity": {
+    "algorithm": "SHA-256",
+    "digest": "737bc189266a74cb1d8800a14b6502aa143b2873ac3652c2583d69ee4f8b6a1e"
+  }
+}

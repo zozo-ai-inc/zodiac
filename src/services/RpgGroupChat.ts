@@ -5,21 +5,16 @@
  * This is an internal module used by Message.service.ts - not a standalone service.
  */
 
-import type { Content, GenerateContentConfig, GenerateContentResponse } from "@google/genai";
-import { GoogleGenAI } from "@google/genai";
 import hljs from "highlight.js";
 
-import type { Message } from "../types/Message";
+import type { ChatMessage, ReasoningPart } from "../types/ChatMessage";
 import type { DbChat } from "../types/Chat";
+import type { GenerateReply, GenerateRequest } from "../types/Generate";
 import {
 	DEFAULT_GEMINI_CHAT_MODEL,
 	getPremiumEndpointChatModel,
-	getPreferredNarratorLocalModel,
-	isOpenRouterModel,
-	modelSupportsTemperature,
-	requiresThoughtSignaturesInHistory
+	getPreferredNarratorLocalModel
 } from "../types/Models";
-import type { PremiumEndpoint } from "../types/PremiumEndpoint";
 import type {
 	GroupChatParticipantPersona,
 	RpgContext,
@@ -27,74 +22,58 @@ import type {
 	NarratorMode,
 	GroupTurnDecision
 } from "../types/GroupChat";
-import type { TextAndThinking } from "../types/Message";
 
 import * as settingsService from "./Settings.service";
+import { generate, providerForModel, replySettings } from "./Generate.service";
 import * as personalityService from "./Personality.service";
 import * as chatsService from "./Chats.service";
 import * as helpers from "../utils/helpers";
-import { PRO_REQUEST_ENDPOINT, getAuthHeaders, getUserProfile } from "./Supabase.service";
+import { getUserProfile } from "./Supabase.service";
 import { parseMarkdownToHtml } from "./Parser.service";
-import { messageElement } from "../components/dynamic/message";
 
 import {
-	isGeminiBlockedFinishReason,
-	throwGeminiBlocked,
-	processGeminiLocalSdkStream,
-	processGeminiLocalSdkResponse
-} from "./GeminiResponseProcessor.service";
-import { processPremiumEndpointSse } from "./PremiumEndpointResponseProcessor.service";
-import {
-	buildOpenRouterRequest,
-	buildOpenRouterRequestMessages,
-	requestOpenRouterCompletion
-} from "./OpenRouter.service";
-
-import { NARRATOR_PERSONALITY_ID, isPersonalityMarker, isLegacyPersonalityIntro } from "../utils/personalityMarkers";
+	NARRATOR_PERSONALITY_ID,
+	createSkipTurnMarker,
+	getMarkedPersonalityId,
+	isAiSkipTurnMarker,
+	isLegacyPersonalityIntro,
+	isSkipTurnMarker,
+	isUserSkipTurnMarker
+} from "../utils/personalityMarkers";
+import { ensureThinkingUi } from "../utils/chatHistoryBuilder";
+import type { NewMessage } from "../utils/messageContent";
+import { findMessageElement } from "../utils/messageElements";
+import { createMessageId } from "../utils/messageIds";
 
 import {
 	buildGroupChatRosterSystemPrompt,
 	buildSpeakerToneExamplesSystemPrompt,
-	stripLeadingSpeakerPrefix,
-	maybePrefixSpeaker
+	stripLeadingSpeakerPrefix
 } from "../utils/chatHistory";
 
-import {
-	processAttachmentsToParts,
-	processGeneratedImagesToParts,
-	extractTextAndThinkingFromResponse
-} from "../utils/chatHistoryBuilder";
-
-import { throwAbortError } from "../utils/abort";
-import { resolveThoughtSignature } from "../utils/blobResolver";
+import { buildGroupChatHistory } from "../utils/groupChatHistory";
 import { dispatchAppEvent } from "../events";
 
 import {
 	startGeneration,
 	endGeneration,
 	endGenerationIfCurrent,
+	finalizeResponseElement,
 	insertMessage,
-	persistMessagesToChat,
-	appendRequestSlugToStoredMessage,
-	getChatForWrite,
-	createModelPlaceholderMessage,
+	getSystemPromptText,
 	createModelErrorMessage,
+	createUserMessage,
 	buildMessageDebugInfo,
 	buildUserMessageDebugInfo,
-	showGeminiProhibitedContentToast,
-	generateThinkingConfig,
-	ensureThinkingUiOnMessageElement,
-	SKIP_THOUGHT_SIGNATURE_VALIDATOR
+	noteRequests,
+	showGeminiBlockedToast
 } from "./Message.service";
 
 // ================================================================================
 // CONSTANTS
 // ================================================================================
 
-export const USER_SKIP_TURN_MARKER_TEXT = "__user_skip_turn__";
-const AI_SKIP_TURN_MARKER_TEXT = "__ai_skip_turn__";
-
-const GROUP_TURN_DECISION_SCHEMA: any = {
+const GROUP_TURN_DECISION_SCHEMA = {
 	type: "object",
 	additionalProperties: false,
 	properties: {
@@ -138,7 +117,7 @@ export async function sendGroupChatRpg(args: RpgInputArgs): Promise<HTMLElement 
 		}
 
 		// Refresh working chat
-		const workingChat = await getChatForWrite(ctx.chatId);
+		const workingChat = await chatsService.getChatWithMessages(ctx.chatId);
 		if (!workingChat) {
 			endGeneration(ctx.chatId);
 			return;
@@ -184,7 +163,7 @@ export async function sendGroupChatRpg(args: RpgInputArgs): Promise<HTMLElement 
 
 			executedAiTurns += 1;
 
-			const updatedChat = await getChatForWrite(ctx.chatId);
+			const updatedChat = await chatsService.getChatWithMessages(ctx.chatId);
 			if (!updatedChat) {
 				endGeneration(ctx.chatId);
 				return userElm;
@@ -226,18 +205,16 @@ export async function sendGroupChatRpg(args: RpgInputArgs): Promise<HTMLElement 
 
 async function buildRpgContext(args: RpgInputArgs): Promise<RpgContext | null> {
 	const settings = settingsService.getSettings();
-	const shouldEnforceThoughtSignaturesInHistory = requiresThoughtSignaturesInHistory(settings.model);
 
-	let workingChat = args.targetChatId
-		? await getChatForWrite(args.targetChatId)
-		: await chatsService.getCurrentChat();
+	const targetChatId = args.targetChatId ?? chatsService.getCurrentChatId();
+	let workingChat = targetChatId ? await chatsService.getChatWithMessages(targetChatId) : undefined;
 	if (!workingChat) {
 		console.error("Group chat send called without an active chat");
 		return null;
 	}
 
-	const groupChat = (workingChat as any).groupChat as any;
-	const rpg = groupChat?.rpg as any;
+	const groupChat = workingChat.groupChat;
+	const rpg = groupChat?.rpg;
 	const turnOrder: string[] = Array.isArray(rpg?.turnOrder) ? rpg.turnOrder : [];
 	const scenarioPrompt: string = (rpg?.scenarioPrompt ?? "").toString();
 	const narratorEnabled: boolean = !!rpg?.narratorEnabled;
@@ -276,11 +253,8 @@ async function buildRpgContext(args: RpgInputArgs): Promise<RpgContext | null> {
 			isPremiumEndpointPreferred: args.isPremiumEndpointPreferred,
 			skipTurn: !!args.skipTurn,
 			settings,
-			shouldEnforceThoughtSignaturesInHistory,
 			workingChat,
 			currentRoundIndex,
-			rootUserMessageIndex: undefined,
-			rootUserMessageRef: undefined,
 			turnOrder,
 			scenarioPrompt,
 			narratorEnabled,
@@ -302,46 +276,18 @@ function isViewingChat(chatId: string): boolean {
 	return chatsService.getCurrentChatId() === chatId;
 }
 
-async function appendRequestSlugToChatMessage(args: {
-	chatId: string;
-	messageIndex?: number;
-	requestSlug?: string;
-}): Promise<void> {
-	if (typeof args.messageIndex !== "number" || !args.requestSlug) return;
-	await appendRequestSlugToStoredMessage({
-		chatId: args.chatId,
-		messageIndex: args.messageIndex,
-		requestSlug: args.requestSlug
-	});
+/** Saves an AI or narrator message, and notes its request on the user message that started the turn. */
+async function saveReply(ctx: RpgContext, message: NewMessage, requestSlug?: string): Promise<ChatMessage> {
+	const edit = ctx.rootUserMessage && requestSlug ? noteRequests(ctx.rootUserMessage.id, [requestSlug]) : [];
+	const [saved] = await chatsService.appendMessages(ctx.chatId, [message], { edit });
+	return saved;
 }
 
-async function replacePlaceholderWithPersistedMessage(args: {
-	chatId: string;
-	messageIndex: number;
-	message: Message;
-	placeholderElm?: HTMLElement;
-}): Promise<void> {
-	if (!isViewingChat(args.chatId)) return;
-
-	const connectedTarget = args.placeholderElm?.isConnected
-		? args.placeholderElm
-		: document.querySelector<HTMLElement>(`[data-chat-index="${args.messageIndex}"]`);
-
-	const newElm = await messageElement(args.message, args.messageIndex);
-	if (connectedTarget) {
-		connectedTarget.replaceWith(newElm);
-	} else {
-		await insertMessage(args.message, args.messageIndex);
-	}
-
+/** Shows a turn's message as it was saved. */
+async function showSavedTurn(ctx: RpgContext, message: ChatMessage, placeholderElm?: HTMLElement): Promise<void> {
+	if (!isViewingChat(ctx.chatId)) return;
+	await finalizeResponseElement({ chatId: ctx.chatId, responseElement: placeholderElm, message });
 	hljs.highlightAll();
-	helpers.messageContainerScrollToBottom(true);
-}
-
-function appendRequestSlugToMessageRef(message: Message | undefined, requestSlug?: string): void {
-	if (!message?.debugInfo || !requestSlug) return;
-	message.debugInfo.requestSlug = message.debugInfo.requestSlug || requestSlug;
-	message.debugInfo.requestSlugs = Array.from(new Set([...(message.debugInfo.requestSlugs ?? []), requestSlug]));
 }
 
 function calculateCurrentRoundIndex(chat: DbChat, effectiveOrder: string[]): number {
@@ -354,15 +300,15 @@ function calculateCurrentRoundIndex(chat: DbChat, effectiveOrder: string[]): num
 
 	const anyNonNarratorTurnInMaxRound = chatContent.some((m) => {
 		if (!m || m.roundIndex !== maxRoundIndex) return false;
-		if (isPersonalityMarker(m)) return false;
+		if (getMarkedPersonalityId(m)) return false;
 		if (isLegacyPersonalityIntro(m)) return false;
 
-		if (isUserSkipTurnMarker(m as Message)) return true;
+		if (isUserSkipTurnMarker(m)) return true;
 
 		if (m.hidden) return false;
 
 		if (m.role === "user") return true;
-		if (m.role === "model" && m.personalityid === NARRATOR_PERSONALITY_ID) return false;
+		if (m.role === "assistant" && m.personalityid === NARRATOR_PERSONALITY_ID) return false;
 		return typeof m.personalityid === "string";
 	});
 
@@ -372,15 +318,10 @@ function calculateCurrentRoundIndex(chat: DbChat, effectiveOrder: string[]): num
 		for (let i = chatContent.length - 1; i >= 0; i--) {
 			const candidate = chatContent[i];
 			if (!candidate || candidate.roundIndex !== maxRoundIndex) continue;
-			if (isPersonalityMarker(candidate)) continue;
+			if (getMarkedPersonalityId(candidate)) continue;
 			if (isLegacyPersonalityIntro(candidate)) continue;
-			if (candidate.role === "model" && candidate.personalityid === NARRATOR_PERSONALITY_ID) continue;
-			if (
-				candidate.hidden &&
-				!isUserSkipTurnMarker(candidate as Message) &&
-				!isAiSkipTurnMarker(candidate as Message)
-			)
-				continue;
+			if (candidate.role === "assistant" && candidate.personalityid === NARRATOR_PERSONALITY_ID) continue;
+			if (candidate.hidden && !isUserSkipTurnMarker(candidate) && !isAiSkipTurnMarker(candidate)) continue;
 			return candidate;
 		}
 		return undefined;
@@ -388,7 +329,7 @@ function calculateCurrentRoundIndex(chat: DbChat, effectiveOrder: string[]): num
 
 	if (!lastTurnMessageInMaxRound) return maxRoundIndex;
 
-	const lastSpeakerId = isUserSkipTurnMarker(lastTurnMessageInMaxRound as Message)
+	const lastSpeakerId = isUserSkipTurnMarker(lastTurnMessageInMaxRound)
 		? "user"
 		: lastTurnMessageInMaxRound.role === "user"
 			? "user"
@@ -427,30 +368,17 @@ function buildEffectiveTurnOrder(args: { participants: string[]; turnOrder: stri
 }
 
 async function persistSkipTurnMarkerIfNeeded(chat: DbChat, currentRoundIndex: number): Promise<DbChat | null> {
-	const chatContent = chat?.content ?? [];
-	const hasSkipMarkerForRound = chatContent.some((m: Message) => {
-		if (!m || m.role !== "user" || !m.hidden || m.roundIndex !== currentRoundIndex) return false;
-		const parts = Array.isArray(m.parts) ? m.parts : [];
-		return parts.some((p: any) => (p?.text ?? "").toString() === USER_SKIP_TURN_MARKER_TEXT);
-	});
+	const isSkipped = chat.content.some(
+		(message) => message.roundIndex === currentRoundIndex && isUserSkipTurnMarker(message)
+	);
+	if (isSkipped) return chat;
 
-	if (!hasSkipMarkerForRound) {
-		const skipMarker: Message = {
-			role: "user",
-			hidden: true,
-			roundIndex: currentRoundIndex,
-			parts: [{ text: USER_SKIP_TURN_MARKER_TEXT }]
-		};
-		const persisted = await persistMessagesToChat(chat.id, [skipMarker]);
-		if (!persisted) return null;
-		if (isViewingChat(chat.id)) {
-			await insertMessage(skipMarker, persisted.startIndex);
-			helpers.messageContainerScrollToBottom(true);
-		}
-		return (await getChatForWrite(chat.id)) ?? null;
+	const [skipMarker] = await chatsService.appendMessages(chat.id, [createSkipTurnMarker(currentRoundIndex)]);
+	if (isViewingChat(chat.id)) {
+		await insertMessage(skipMarker);
+		helpers.messageContainerScrollToBottom(true);
 	}
-
-	return chat;
+	return (await chatsService.getChatWithMessages(chat.id)) ?? null;
 }
 
 async function getUserDisplayName(): Promise<string> {
@@ -566,9 +494,9 @@ function calculateLastSpeakerIndex(ctx: RpgContext, effectiveOrder: string[]): n
 
 	const currentRoundHasAnyTurnMessages = content.some((m) => {
 		if (!m || m.roundIndex !== ctx.currentRoundIndex) return false;
-		if (isPersonalityMarker(m)) return false;
+		if (getMarkedPersonalityId(m)) return false;
 		if (isLegacyPersonalityIntro(m)) return false;
-		if (isAnySkipTurnMarker(m as Message)) return true;
+		if (isSkipTurnMarker(m)) return true;
 		if (m.hidden) return false;
 		if (m.role === "user") return true;
 		return typeof m.personalityid === "string" && m.personalityid !== NARRATOR_PERSONALITY_ID;
@@ -580,23 +508,18 @@ function calculateLastSpeakerIndex(ctx: RpgContext, effectiveOrder: string[]): n
 		for (let i = content.length - 1; i >= 0; i--) {
 			const candidate = content[i];
 			if (!candidate || candidate.roundIndex !== ctx.currentRoundIndex) continue;
-			if (isPersonalityMarker(candidate)) continue;
+			if (getMarkedPersonalityId(candidate)) continue;
 			if (isLegacyPersonalityIntro(candidate)) continue;
-			if (candidate.role === "model" && candidate.personalityid === NARRATOR_PERSONALITY_ID) continue;
-			if (
-				candidate.hidden &&
-				!isUserSkipTurnMarker(candidate as Message) &&
-				!isAiSkipTurnMarker(candidate as Message)
-			)
-				continue;
+			if (candidate.role === "assistant" && candidate.personalityid === NARRATOR_PERSONALITY_ID) continue;
+			if (candidate.hidden && !isUserSkipTurnMarker(candidate) && !isAiSkipTurnMarker(candidate)) continue;
 			return candidate;
 		}
 		return undefined;
 	})();
 
 	if (lastTurnMessageInRound) {
-		const lastSpeakerId = isAnySkipTurnMarker(lastTurnMessageInRound as Message)
-			? isUserSkipTurnMarker(lastTurnMessageInRound as Message)
+		const lastSpeakerId = isSkipTurnMarker(lastTurnMessageInRound)
+			? isUserSkipTurnMarker(lastTurnMessageInRound)
 				? "user"
 				: lastTurnMessageInRound.personalityid
 			: lastTurnMessageInRound.role === "user"
@@ -609,61 +532,17 @@ function calculateLastSpeakerIndex(ctx: RpgContext, effectiveOrder: string[]): n
 	return -1;
 }
 
-function isUserSkipTurnMarker(message: Message): boolean {
-	if (!message || message.role !== "user" || !message.hidden) return false;
-	const parts = Array.isArray(message.parts) ? message.parts : [];
-	return parts.some((part: any) => (part?.text ?? "").toString() === USER_SKIP_TURN_MARKER_TEXT);
-}
-
-function isAiSkipTurnMarker(message: Message): boolean {
-	if (!message || message.role !== "model" || !message.hidden) return false;
-	const parts = Array.isArray(message.parts) ? message.parts : [];
-	return parts.some((part: any) => (part?.text ?? "").toString() === AI_SKIP_TURN_MARKER_TEXT);
-}
-
-function isAnySkipTurnMarker(message: Message): boolean {
-	return isUserSkipTurnMarker(message) || isAiSkipTurnMarker(message);
-}
-
 function hasAiTurnInRound(chat: DbChat, roundIndex: number): boolean {
 	const content = chat?.content ?? [];
 	return content.some((m) => {
 		if (!m || m.roundIndex !== roundIndex) return false;
-		if (isPersonalityMarker(m)) return false;
+		if (getMarkedPersonalityId(m)) return false;
 		if (isLegacyPersonalityIntro(m)) return false;
-		if (m.role !== "model") return false;
+		if (m.role !== "assistant") return false;
 		if (m.personalityid === NARRATOR_PERSONALITY_ID) return false;
-		if (isAiSkipTurnMarker(m as Message)) return true;
+		if (isAiSkipTurnMarker(m)) return true;
 		return !m.hidden;
 	});
-}
-
-async function persistAiSkipTurnMarker(args: {
-	chatId: string;
-	personaId: string;
-	currentRoundIndex: number;
-}): Promise<void> {
-	const chat = await getChatForWrite(args.chatId);
-	const chatContent = chat?.content ?? [];
-
-	const hasSkipMarkerForRound = chatContent.some((m: Message) => {
-		if (!m || m.role !== "model" || !m.hidden || m.roundIndex !== args.currentRoundIndex) return false;
-		if (m.personalityid !== args.personaId) return false;
-		const parts = Array.isArray(m.parts) ? m.parts : [];
-		return parts.some((p: any) => (p?.text ?? "").toString() === AI_SKIP_TURN_MARKER_TEXT);
-	});
-
-	if (hasSkipMarkerForRound) return;
-
-	const skipMarker: Message = {
-		role: "model",
-		personalityid: args.personaId,
-		hidden: true,
-		roundIndex: args.currentRoundIndex,
-		parts: [{ text: AI_SKIP_TURN_MARKER_TEXT }]
-	};
-
-	await persistMessagesToChat(args.chatId, [skipMarker]);
 }
 
 async function buildParticipantMeta(participantIds: string[]): Promise<ParticipantMeta[]> {
@@ -684,25 +563,18 @@ async function buildParticipantMeta(participantIds: string[]): Promise<Participa
 // ================================================================================
 
 async function insertUserMessage(ctx: RpgContext): Promise<HTMLElement | undefined> {
-	const userMessage: Message = {
-		role: "user",
-		parts: [{ text: ctx.msg, attachments: ctx.attachmentFiles }],
-		roundIndex: ctx.currentRoundIndex,
-		debugInfo: buildUserMessageDebugInfo({
-			settings: ctx.settings,
-			isPremiumEndpointPreferred: ctx.isPremiumEndpointPreferred,
-			isImagePremiumEndpointPreferred: false
-		})
-	};
+	const debugInfo = buildUserMessageDebugInfo({
+		settings: ctx.settings,
+		isPremiumEndpointPreferred: ctx.isPremiumEndpointPreferred,
+		isImagePremiumEndpointPreferred: false
+	});
+	const [userMessage] = await chatsService.appendMessages(ctx.chatId, [
+		{ ...createUserMessage(ctx.msg, ctx.attachmentFiles, debugInfo), roundIndex: ctx.currentRoundIndex }
+	]);
+	ctx.rootUserMessage = userMessage;
+	const userElm = isViewingChat(ctx.chatId) ? await insertMessage(userMessage) : undefined;
 
-	const persisted = await persistMessagesToChat(ctx.chatId, [userMessage]);
-	if (!persisted) return undefined;
-
-	ctx.rootUserMessageIndex = persisted.startIndex;
-	ctx.rootUserMessageRef = userMessage;
-	const userElm = isViewingChat(ctx.chatId) ? await insertMessage(userMessage, persisted.startIndex) : undefined;
-
-	const updatedChat = await getChatForWrite(ctx.chatId);
+	const updatedChat = await chatsService.getChatWithMessages(ctx.chatId);
 	if (!updatedChat) return undefined;
 	ctx.workingChat = updatedChat;
 
@@ -741,71 +613,62 @@ async function executeParticipantTurn(args: {
 		toneExamples: toneExamplesForSpeaker
 	});
 
-	const chatSnapshot = await getChatForWrite(ctx.chatId);
+	const chatSnapshot = await chatsService.getChatWithMessages(ctx.chatId);
 	if (!chatSnapshot) return { continueLoop: false };
 	ctx.workingChat = chatSnapshot;
 
-	const { history } = await constructGeminiChatHistoryForGroupChatRpg(chatSnapshot, {
+	const history = await buildGroupChatHistory(chatSnapshot, {
 		speakerNameById: ctx.speakerNameById,
-		userName: ctx.userName,
-		enforceThoughtSignatures: ctx.shouldEnforceThoughtSignaturesInHistory
+		userName: ctx.userName
 	});
 
 	const useIndependentAction = shouldTriggerIndependentAction(meta.independence);
 	const participantsLine = participantMeta.map((p) => `${p.name} (${p.id})`).join(", ");
 	const turnInstruction = buildTurnInstruction({ participantsLine, speakerName: meta.name, useIndependentAction });
 
-	const placeholderIndex = chatSnapshot.content.length;
-	const placeholderElm = isViewingChat(ctx.chatId)
-		? await insertMessage(
-				createModelPlaceholderMessage(meta.id, "", currentRoundIndex, settings.model),
-				placeholderIndex
-			)
-		: undefined;
+	// Saved only once it says something, under the id its element already has.
+	const messageId = createMessageId();
+	const placeholder: ChatMessage = {
+		id: messageId,
+		position: Infinity,
+		role: "assistant",
+		content: [],
+		personalityid: meta.id,
+		roundIndex: currentRoundIndex,
+		originModel: settings.model
+	};
+	const placeholderElm = isViewingChat(ctx.chatId) ? await insertMessage(placeholder) : undefined;
 	if (placeholderElm) {
 		helpers.messageContainerScrollToBottom(true);
 	}
 
-	let raw = "";
-	let turnThinking = "";
+	const provider = providerForModel(settings.model, ctx.isPremiumEndpointPreferred);
 	let requestSlug: string | undefined;
+	let reply: GenerateReply | undefined;
 
 	try {
-		if (ctx.isPremiumEndpointPreferred) {
-			const result = await executeTurnPremium({
-				ctx,
-				meta,
-				history,
-				turnInstruction,
-				speakerToneSystemPrompt,
-				placeholderElm,
-				onRawUpdate: (text) => {
-					raw = text;
-				},
-				onThinkingUpdate: (thinking) => {
-					turnThinking = thinking;
-				}
-			});
-			raw = result.text;
-			turnThinking = result.thinking;
-			requestSlug = result.requestSlug;
-		} else {
-			const result = await executeTurnLocalSdk({
-				ctx,
-				meta,
-				history,
-				turnInstruction,
-				speakerToneSystemPrompt,
-				placeholderElm,
-				onRawUpdate: (text) => {
-					raw = text;
-				},
-				onThinkingUpdate: (thinking) => {
-					turnThinking = thinking;
-				}
-			});
-			raw = result.text;
-			turnThinking = result.thinking;
+		reply = await generate({
+			...replySettings(settings),
+			provider,
+			purpose: "chat",
+			chatId: ctx.chatId,
+			system: (await getSystemPromptText("rpg")) + ctx.rosterSystemPrompt + speakerToneSystemPrompt,
+			history,
+			prompt: { text: turnInstruction },
+			responseSchema: { name: "group_turn_decision", schema: GROUP_TURN_DECISION_SCHEMA },
+			webSearch: ctx.isInternetSearchEnabled,
+			signal: currentAbortController.signal,
+			onRequestId: (requestId) => {
+				requestSlug = requestId;
+			},
+			onUpdate: async (partial) => {
+				reply = partial;
+				if (placeholderElm) await renderTurnPreview(placeholderElm, partial, meta.name);
+			}
+		});
+		if (reply.finishReason === "blocked") {
+			if (provider === "gemini") showGeminiBlockedToast(reply.blockReason);
+			throw new Error(reply.blockReason || "The reply was blocked.");
 		}
 	} catch (error: any) {
 		if (error?.name === "AbortError" || currentAbortController?.signal.aborted) {
@@ -813,421 +676,87 @@ async function executeParticipantTurn(args: {
 			return { continueLoop: false };
 		}
 
-		if (error?.name === "GeminiBlocked" || error?.finishReason) {
-			showGeminiProhibitedContentToast({ finishReason: error?.finishReason, detail: error?.message });
-		}
 		console.error("Group chat Round generation failed", error);
 
-		const modelMessage: Message = {
-			...createModelErrorMessage(meta.id),
-			thinking: turnThinking?.trim() ? turnThinking.trim() : undefined,
-			roundIndex: currentRoundIndex,
-			originModel: ctx.settings.model,
-			debugInfo: buildMessageDebugInfo({
-				settings: ctx.settings,
-				mode: "normal",
-				isPremiumEndpointPreferred: ctx.isPremiumEndpointPreferred,
-				isImagePremiumEndpointPreferred: false,
-				requestSlug
-			})
-		};
-		const persisted = await persistMessagesToChat(ctx.chatId, [modelMessage]);
-		if (!persisted) return { continueLoop: false };
-		await appendRequestSlugToChatMessage({
-			chatId: ctx.chatId,
-			messageIndex: ctx.rootUserMessageIndex,
+		const errorMessage = createModelErrorMessage(meta.id, ctx.settings.model);
+		const reasoning = reply?.reasoning.trim();
+		const saved = await saveReply(
+			ctx,
+			{
+				...errorMessage,
+				id: messageId,
+				content: [...(reasoning ? [reasoningPart(reasoning)] : []), ...errorMessage.content],
+				roundIndex: currentRoundIndex,
+				debugInfo: buildTurnDebugInfo(ctx, requestSlug)
+			},
 			requestSlug
-		});
-		appendRequestSlugToMessageRef(ctx.rootUserMessageRef, requestSlug);
-		await replacePlaceholderWithPersistedMessage({
-			chatId: ctx.chatId,
-			messageIndex: persisted.startIndex,
-			message: modelMessage,
-			placeholderElm
-		});
+		);
+		await showSavedTurn(ctx, saved, placeholderElm);
 		return { continueLoop: true };
 	}
 
-	const decision = await parseGroupTurnDecision(raw);
+	const decision = parseGroupTurnDecision(reply.text);
 
 	if (decision.kind === "skip") {
-		if (placeholderElm) {
-			const skipNotice = document.createElement("div");
-			skipNotice.className = "skip-notice";
-			// Carry over data attributes so DOM cleanup (e.g. regenerate) can
-			// identify and remove this notice by chat index, just like messages.
-			if (placeholderElm.dataset.chatIndex) {
-				skipNotice.dataset.chatIndex = placeholderElm.dataset.chatIndex;
-			}
-			if (placeholderElm.dataset.roundIndex) {
-				skipNotice.dataset.roundIndex = placeholderElm.dataset.roundIndex;
-			}
-			const safeName = helpers.getSanitized(meta.name || "Someone");
-			const reason = (decision.text ?? "").toString().trim();
-			const safeReasonSuffix = reason ? `: ${helpers.getSanitized(reason)}` : "";
-			skipNotice.innerHTML = `<span class="material-symbols-outlined">skip_next</span> ${safeName} skipped their turn${safeReasonSuffix}`;
-			placeholderElm.replaceWith(skipNotice);
-		}
+		// A hidden marker in the chat, so the turn order knows this participant has had their turn.
+		const saved = await saveReply(ctx, { ...createSkipTurnMarker(currentRoundIndex, meta.id), id: messageId });
+		await showSavedTurn(ctx, saved, placeholderElm);
 
-		// Persist a hidden marker so future turn calculation can advance.
-		// Without this, a skip isn't represented in chat history, so "Continue" can loop.
-		await persistAiSkipTurnMarker({ chatId: ctx.chatId, personaId: meta.id, currentRoundIndex });
+		const reason = (decision.text ?? "").trim();
+		if (reason) findMessageElement(messageId)?.append(`: ${reason}`);
 
 		return { continueLoop: true };
 	}
 
 	const finalText = stripLeadingSpeakerPrefix(decision.text || "", meta.name);
-	const modelMessage: Message = {
-		role: "model",
-		personalityid: meta.id,
-		parts: [{ text: finalText }],
-		thinking: turnThinking?.trim() ? turnThinking.trim() : undefined,
-		roundIndex: currentRoundIndex,
-		originModel: ctx.settings.model,
-		debugInfo: buildMessageDebugInfo({
-			settings: ctx.settings,
-			mode: "normal",
-			isPremiumEndpointPreferred: ctx.isPremiumEndpointPreferred,
-			isImagePremiumEndpointPreferred: false,
-			requestSlug
-		})
-	};
-	const persisted = await persistMessagesToChat(ctx.chatId, [modelMessage]);
-	if (!persisted) return { continueLoop: false };
-	await appendRequestSlugToChatMessage({ chatId: ctx.chatId, messageIndex: ctx.rootUserMessageIndex, requestSlug });
-	appendRequestSlugToMessageRef(ctx.rootUserMessageRef, requestSlug);
-	await replacePlaceholderWithPersistedMessage({
-		chatId: ctx.chatId,
-		messageIndex: persisted.startIndex,
-		message: modelMessage,
-		placeholderElm
-	});
+	const reasoning = reply.reasoning.trim();
+	const saved = await saveReply(
+		ctx,
+		{
+			id: messageId,
+			role: "assistant",
+			personalityid: meta.id,
+			content: [...(reasoning ? [reasoningPart(reasoning)] : []), { type: "text", text: finalText }],
+			roundIndex: currentRoundIndex,
+			originModel: ctx.settings.model,
+			debugInfo: buildTurnDebugInfo(ctx, requestSlug)
+		},
+		requestSlug
+	);
+	await showSavedTurn(ctx, saved, placeholderElm);
 	return { continueLoop: true };
 }
 
-// ================================================================================
-// TURN EXECUTION - PREMIUM ENDPOINT
-// ================================================================================
+const reasoningPart = (text: string): ReasoningPart => ({ type: "reasoning", text });
 
-async function executeTurnPremium(args: {
-	ctx: RpgContext;
-	meta: ParticipantMeta;
-	history: Content[];
-	turnInstruction: string;
-	speakerToneSystemPrompt: string;
-	placeholderElm: HTMLElement | undefined;
-	onRawUpdate: (text: string) => void;
-	onThinkingUpdate: (thinking: string) => void;
-}): Promise<{ text: string; thinking: string; requestSlug?: string }> {
-	const {
-		ctx,
-		meta,
-		history,
-		turnInstruction,
-		speakerToneSystemPrompt,
-		placeholderElm,
-		onRawUpdate,
-		onThinkingUpdate
-	} = args;
-	const { settings, rosterSystemPrompt, isInternetSearchEnabled, abortController } = ctx;
-
-	const payloadSettings: PremiumEndpoint.RequestSettings = {
-		model: settings.model,
-		streamResponses: settings.streamResponses,
-		generate: false,
-		maxOutputTokens: parseInt(settings.maxTokens),
-		temperature: parseInt(settings.temperature) / 100,
-		systemInstruction: {
-			parts: [
-				{
-					text:
-						((await settingsService.getSystemPrompt("rpg")).parts?.[0].text ?? "") +
-						rosterSystemPrompt +
-						speakerToneSystemPrompt
-				}
-			]
-		} as Content,
-		safetySettings: settings.safetySettings,
-		responseMimeType: "application/json",
-		responseJsonSchema: GROUP_TURN_DECISION_SCHEMA,
-		tools: isInternetSearchEnabled ? [{ googleSearch: {} }] : undefined,
-		thinkingConfig: generateThinkingConfig(settings.model, settings.enableThinking, settings)
-	} as any;
-
-	const endpoint = PRO_REQUEST_ENDPOINT;
-	const resp = await fetch(endpoint, {
-		method: "POST",
-		headers: { ...(await getAuthHeaders()), "Content-Type": "application/json" },
-		body: JSON.stringify({
-			message: turnInstruction,
-			settings: payloadSettings,
-			history,
-			chatId: ctx.chatId
-		} satisfies PremiumEndpoint.Request),
-		signal: abortController?.signal
+const buildTurnDebugInfo = (ctx: RpgContext, requestSlug?: string) =>
+	buildMessageDebugInfo({
+		settings: ctx.settings,
+		mode: "normal",
+		isPremiumEndpointPreferred: ctx.isPremiumEndpointPreferred,
+		isImagePremiumEndpointPreferred: false,
+		requestSlug
 	});
 
-	if (!resp.ok) throw new Error(`Edge function error: ${resp.status}`);
-
-	let raw = "";
-	let turnThinking = "";
-	let requestSlug: string | undefined;
-
-	if (settings.streamResponses) {
-		let thinkingContentElm: HTMLDivElement | null = null;
-		let isJsonSchemaFallback = false;
-		let lastRenderedPreviewText = "";
-
-		const result = await processPremiumEndpointSse({
-			res: resp,
-			process: {
-				signal: abortController?.signal ?? undefined,
-				abortMode: "throw",
-				includeThoughts: true,
-				useSkipThoughtSignature: false,
-				skipThoughtSignatureValidator: SKIP_THOUGHT_SIGNATURE_VALIDATOR,
-				throwOnBlocked: (finishReason) => isGeminiBlockedFinishReason(finishReason),
-				onBlocked: ({ finishReason, finishMessage }) => {
-					throwGeminiBlocked({ finishReason, finishMessage });
-				},
-				callbacks: {
-					onRequestId: (nextRequestSlug) => {
-						requestSlug = nextRequestSlug;
-					},
-					onFallbackStart: (args) => {
-						isJsonSchemaFallback = !!args?.hasJsonSchema;
-						raw = "";
-						lastRenderedPreviewText = "";
-					},
-					onText: async ({ text }) => {
-						raw = text;
-						onRawUpdate(raw);
-						if (!placeholderElm) return;
-
-						let preview: string | null;
-						if (isJsonSchemaFallback) {
-							preview = raw;
-						} else {
-							preview = extractGroupTurnDecisionTextPreview(raw);
-						}
-						if (preview === null) return;
-
-						const finalPreview = stripLeadingSpeakerPrefix(preview, meta.name);
-						if (finalPreview === lastRenderedPreviewText) return;
-						lastRenderedPreviewText = finalPreview;
-
-						placeholderElm.querySelector(".message-text")?.classList.remove("is-loading");
-						const contentElm = placeholderElm.querySelector<HTMLElement>(
-							".message-text .message-text-content"
-						);
-						if (contentElm) {
-							contentElm.innerHTML = await parseMarkdownToHtml(finalPreview);
-							helpers.messageContainerScrollToBottom();
-						}
-					},
-					onThinking: ({ thinking: thinkingSoFar }) => {
-						turnThinking = thinkingSoFar;
-						onThinkingUpdate(turnThinking);
-						if (!placeholderElm) return;
-						thinkingContentElm ??= ensureThinkingUiOnMessageElement(placeholderElm);
-						if (thinkingContentElm) thinkingContentElm.textContent = turnThinking;
-					}
-				}
-			}
-		});
-
-		raw = result.text;
-		turnThinking = result.thinking;
-		requestSlug = result.requestId;
-	} else {
-		const json = await resp.json();
-		requestSlug = json?.requestId;
-		const finishReason = json?.candidates?.[0]?.finishReason || json?.promptFeedback?.blockReason;
-		if (isGeminiBlockedFinishReason(finishReason)) {
-			const finishMessage = (json?.candidates?.[0] as any)?.finishMessage;
-			throwGeminiBlocked({ finishReason, finishMessage });
-		}
-		const extracted = extractTextAndThinkingFromResponse(json);
-		raw = extracted.text;
-		turnThinking = extracted.thinking;
+/** Shows what the participant is saying while their structured decision is still streaming in. */
+async function renderTurnPreview(
+	placeholderElm: HTMLElement,
+	reply: GenerateReply,
+	speakerName: string
+): Promise<void> {
+	if (reply.reasoning) {
+		const thinkingElm = ensureThinkingUi(placeholderElm);
+		if (thinkingElm) thinkingElm.textContent = reply.reasoning;
 	}
 
-	return { text: raw, thinking: turnThinking, requestSlug };
-}
-
-// ================================================================================
-// TURN EXECUTION - LOCAL SDK
-// ================================================================================
-
-async function executeTurnLocalSdk(args: {
-	ctx: RpgContext;
-	meta: ParticipantMeta;
-	history: Content[];
-	turnInstruction: string;
-	speakerToneSystemPrompt: string;
-	placeholderElm: HTMLElement | undefined;
-	onRawUpdate: (text: string) => void;
-	onThinkingUpdate: (thinking: string) => void;
-}): Promise<{ text: string; thinking: string }> {
-	const {
-		ctx,
-		meta,
-		history,
-		turnInstruction,
-		speakerToneSystemPrompt,
-		placeholderElm,
-		onRawUpdate,
-		onThinkingUpdate
-	} = args;
-	const { settings, rosterSystemPrompt, isInternetSearchEnabled, abortController } = ctx;
-
-	const config: GenerateContentConfig = {
-		maxOutputTokens: parseInt(settings.maxTokens),
-		temperature: modelSupportsTemperature(settings.model) ? parseInt(settings.temperature) / 100 : undefined,
-		systemInstruction: {
-			parts: [
-				{
-					text:
-						((await settingsService.getSystemPrompt("rpg")).parts?.[0].text ?? "") +
-						rosterSystemPrompt +
-						speakerToneSystemPrompt
-				}
-			]
-		} as Content,
-		safetySettings: settings.safetySettings,
-		responseMimeType: "application/json",
-		responseJsonSchema: GROUP_TURN_DECISION_SCHEMA,
-		tools: isInternetSearchEnabled ? [{ googleSearch: {} }] : undefined,
-		thinkingConfig: generateThinkingConfig(settings.model, settings.enableThinking, settings)
-	} as any;
-
-	let thinkingContentElm: HTMLDivElement | null = null;
-	let lastRenderedPreviewText = "";
-
-	const extracted = await runLocalSdkRpgTurn({
-		settings,
-		history,
-		config,
-		turnInstruction,
-		signal: abortController?.signal,
-		onThinking: (thinkingSoFar) => {
-			onThinkingUpdate(thinkingSoFar);
-			if (!placeholderElm) return;
-			thinkingContentElm ??= ensureThinkingUiOnMessageElement(placeholderElm);
-			if (thinkingContentElm) thinkingContentElm.textContent = thinkingSoFar;
-		},
-		onText: async (textSoFar) => {
-			onRawUpdate(textSoFar);
-			if (!placeholderElm) return;
-			const preview = extractGroupTurnDecisionTextPreview(textSoFar);
-			if (preview === null) return;
-
-			const finalPreview = stripLeadingSpeakerPrefix(preview, meta.name);
-			if (finalPreview === lastRenderedPreviewText) return;
-			lastRenderedPreviewText = finalPreview;
-
-			placeholderElm.querySelector(".message-text")?.classList.remove("is-loading");
-			const contentElm = placeholderElm.querySelector<HTMLElement>(".message-text .message-text-content");
-			if (contentElm) {
-				contentElm.innerHTML = await parseMarkdownToHtml(finalPreview);
-				helpers.messageContainerScrollToBottom();
-			}
-		}
-	});
-
-	return { text: extracted.text, thinking: extracted.thinking };
-}
-
-async function runLocalSdkRpgTurn(args: {
-	settings: ReturnType<typeof settingsService.getSettings>;
-	history: Content[];
-	config: GenerateContentConfig;
-	turnInstruction: string;
-	signal?: AbortSignal;
-	onThinking?: (thinkingSoFar: string) => void;
-	onText?: (textSoFar: string) => void | Promise<void>;
-}): Promise<TextAndThinking> {
-	const { settings, history, config, turnInstruction, signal, onThinking, onText } = args;
-
-	if (isOpenRouterModel(settings.model)) {
-		const systemInstructionText = (
-			(config.systemInstruction as Content | undefined)?.parts?.[0]?.text || ""
-		).toString();
-		return await requestOpenRouterCompletion({
-			apiKey: settings.openRouterApiKey,
-			request: buildOpenRouterRequest({
-				model: settings.model,
-				messages: await buildOpenRouterRequestMessages({
-					history,
-					systemInstructionText,
-					userText: turnInstruction
-				}),
-				stream: settings.streamResponses,
-				maxTokens: parseInt(settings.maxTokens),
-				temperature: parseInt(settings.temperature) / 100,
-				enableThinking: settings.enableThinking,
-				reasoningEffort: settings.reasoningEffort,
-				isInternetSearchEnabled: false,
-				responseFormat: {
-					type: "json_schema",
-					json_schema: {
-						name: "group_turn_decision",
-						strict: true,
-						schema: GROUP_TURN_DECISION_SCHEMA
-					}
-				}
-			}),
-			signal,
-			onThinking: onThinking ? ({ thinking }) => onThinking(thinking) : undefined,
-			onText: onText
-				? async ({ text }) => {
-						await onText(text);
-					}
-				: undefined
-		});
+	const preview = extractPartialJsonStringProperty(reply.text, "text");
+	if (preview === null) return;
+	placeholderElm.querySelector(".message-text")?.classList.remove("is-loading");
+	const contentElm = placeholderElm.querySelector<HTMLElement>(".message-text .message-text-content");
+	if (contentElm) {
+		contentElm.innerHTML = await parseMarkdownToHtml(stripLeadingSpeakerPrefix(preview, speakerName));
+		helpers.messageContainerScrollToBottom();
 	}
-
-	const ai = new GoogleGenAI({ apiKey: settings.geminiApiKey || settings.apiKey });
-	const chat = ai.chats.create({ model: settings.model, history, config });
-
-	if (settings.streamResponses) {
-		const result = await processGeminiLocalSdkStream({
-			stream: await chat.sendMessageStream({ message: [{ text: turnInstruction }] }),
-			process: {
-				includeThoughts: true,
-				useSkipThoughtSignature: false,
-				skipThoughtSignatureValidator: SKIP_THOUGHT_SIGNATURE_VALIDATOR,
-				signal,
-				abortMode: "throw",
-				throwOnBlocked: true,
-				callbacks: {
-					onThinking: ({ thinking }) => {
-						onThinking?.(thinking);
-					},
-					onText: async ({ text }) => {
-						await onText?.(text);
-					}
-				}
-			}
-		});
-
-		return { text: result.text, thinking: result.thinking };
-	}
-
-	const response = await chat.sendMessage({ message: [{ text: turnInstruction }] });
-	const result = await processGeminiLocalSdkResponse({
-		response,
-		process: {
-			includeThoughts: true,
-			useSkipThoughtSignature: false,
-			skipThoughtSignatureValidator: SKIP_THOUGHT_SIGNATURE_VALIDATOR,
-			signal,
-			abortMode: "throw",
-			throwOnBlocked: true
-		}
-	});
-
-	return { text: result.text, thinking: result.thinking };
 }
 
 // ================================================================================
@@ -1235,292 +764,98 @@ async function runLocalSdkRpgTurn(args: {
 // ================================================================================
 
 async function handleNarratorBeforeFirst(ctx: RpgContext): Promise<void> {
-	const visibleAtStart = (ctx.workingChat?.content ?? []).filter((m) => !m.hidden);
-	if (visibleAtStart.length === 0) {
-		const { history: beforeHistory } = await constructGeminiChatHistoryForGroupChatRpg(ctx.workingChat, {
-			speakerNameById: ctx.speakerNameById,
-			userName: ctx.userName,
-			enforceThoughtSignatures: false
-		});
-
-		const before = await generateNarratorMessage({
-			mode: "before_first",
-			history: beforeHistory,
-			scenarioPrompt: ctx.scenarioPrompt,
-			participantNames: ctx.allParticipantNames,
-			userName: ctx.userName,
-			rosterSystemPrompt: ctx.rosterSystemPrompt,
-			settings: ctx.settings,
-			isPremiumEndpointPreferred: ctx.isPremiumEndpointPreferred,
-			signal: ctx.abortController?.signal
-		});
-
-		if (before && !ctx.abortController?.signal.aborted) {
-			const narratorMessage: Message = {
-				role: "model",
-				personalityid: NARRATOR_PERSONALITY_ID,
-				parts: [{ text: before.text }],
-				roundIndex: ctx.currentRoundIndex,
-				originModel: before.originModel,
-				debugInfo: buildMessageDebugInfo({
-					settings: ctx.settings,
-					mode: "normal",
-					isPremiumEndpointPreferred: ctx.isPremiumEndpointPreferred,
-					isImagePremiumEndpointPreferred: false,
-					requestSlug: before.requestSlug
-				})
-			};
-
-			const persisted = await persistMessagesToChat(ctx.chatId, [narratorMessage]);
-			if (!persisted) return;
-			if (isViewingChat(ctx.chatId)) {
-				await insertMessage(narratorMessage, persisted.startIndex);
-				hljs.highlightAll();
-				helpers.messageContainerScrollToBottom(true);
-			}
-			await appendRequestSlugToChatMessage({
-				chatId: ctx.chatId,
-				messageIndex: ctx.rootUserMessageIndex,
-				requestSlug: before.requestSlug
-			});
-			appendRequestSlugToMessageRef(ctx.rootUserMessageRef, before.requestSlug);
-			const updatedChat = await getChatForWrite(ctx.chatId);
-			if (updatedChat) {
-				ctx.workingChat = updatedChat;
-			}
-		}
-	}
+	const isFirstTurn = ctx.workingChat.content.every((message) => message.hidden);
+	if (isFirstTurn) await narrate(ctx, "before_first");
 }
 
 async function handleNarratorInterjection(ctx: RpgContext): Promise<void> {
-	const chatForInterjection = await getChatForWrite(ctx.chatId);
-	if (!chatForInterjection) return;
-	ctx.workingChat = chatForInterjection;
-
-	const { history: interjectionHistory } = await constructGeminiChatHistoryForGroupChatRpg(chatForInterjection, {
-		speakerNameById: ctx.speakerNameById,
-		userName: ctx.userName,
-		enforceThoughtSignatures: false
-	});
-
-	const interjection = await generateNarratorMessage({
-		mode: "interjection",
-		history: interjectionHistory,
-		scenarioPrompt: ctx.scenarioPrompt,
-		participantNames: ctx.allParticipantNames,
-		userName: ctx.userName,
-		rosterSystemPrompt: ctx.rosterSystemPrompt,
-		settings: ctx.settings,
-		isPremiumEndpointPreferred: ctx.isPremiumEndpointPreferred,
-		signal: ctx.abortController?.signal
-	});
-
-	if (interjection && !ctx.abortController?.signal.aborted) {
-		const interjectionMessage: Message = {
-			role: "model",
-			personalityid: NARRATOR_PERSONALITY_ID,
-			parts: [{ text: interjection.text }],
-			roundIndex: ctx.currentRoundIndex,
-			originModel: interjection.originModel,
-			debugInfo: buildMessageDebugInfo({
-				settings: ctx.settings,
-				mode: "normal",
-				isPremiumEndpointPreferred: ctx.isPremiumEndpointPreferred,
-				isImagePremiumEndpointPreferred: false,
-				requestSlug: interjection.requestSlug
-			})
-		};
-
-		const persisted = await persistMessagesToChat(ctx.chatId, [interjectionMessage]);
-		if (!persisted) return;
-		if (isViewingChat(ctx.chatId)) {
-			await insertMessage(interjectionMessage, persisted.startIndex);
-			hljs.highlightAll();
-			helpers.messageContainerScrollToBottom(true);
-		}
-		await appendRequestSlugToChatMessage({
-			chatId: ctx.chatId,
-			messageIndex: ctx.rootUserMessageIndex,
-			requestSlug: interjection.requestSlug
-		});
-		appendRequestSlugToMessageRef(ctx.rootUserMessageRef, interjection.requestSlug);
-		const updatedChat = await getChatForWrite(ctx.chatId);
-		if (updatedChat) {
-			ctx.workingChat = updatedChat;
-		}
-	}
+	const chat = await chatsService.getChatWithMessages(ctx.chatId);
+	if (!chat) return;
+	ctx.workingChat = chat;
+	await narrate(ctx, "interjection");
 }
 
 async function handleNarratorAfterRound(ctx: RpgContext): Promise<void> {
-	const chatForAfter = await getChatForWrite(ctx.chatId);
-	if (!chatForAfter) return;
-	ctx.workingChat = chatForAfter;
+	const chat = await chatsService.getChatWithMessages(ctx.chatId);
+	if (!chat) return;
+	ctx.workingChat = chat;
 
-	const lastInRound = [...(chatForAfter.content || [])]
+	const lastInRound = [...chat.content]
 		.reverse()
-		.find((m) => !m.hidden && m.roundIndex === ctx.currentRoundIndex);
+		.find((message) => !message.hidden && message.roundIndex === ctx.currentRoundIndex);
+	if (lastInRound?.personalityid === NARRATOR_PERSONALITY_ID) return;
+	await narrate(ctx, "after");
+}
 
-	const lastInRoundIsNarrator =
-		!!lastInRound && lastInRound.role === "model" && lastInRound.personalityid === NARRATOR_PERSONALITY_ID;
-
-	if (!lastInRoundIsNarrator) {
-		const { history: afterHistory } = await constructGeminiChatHistoryForGroupChatRpg(chatForAfter, {
-			speakerNameById: ctx.speakerNameById,
-			userName: ctx.userName,
-			enforceThoughtSignatures: false
-		});
-
-		const after = await generateNarratorMessageResilient({
-			mode: "after",
-			history: afterHistory,
-			scenarioPrompt: ctx.scenarioPrompt,
-			participantNames: ctx.allParticipantNames,
-			userName: ctx.userName,
-			rosterSystemPrompt: ctx.rosterSystemPrompt,
-			settings: ctx.settings,
-			isPremiumEndpointPreferred: ctx.isPremiumEndpointPreferred,
-			signal: ctx.abortController?.signal
-		});
-
-		if (!after || ctx.abortController?.signal.aborted) {
-			return;
-		}
-
-		const afterText = after.text.trim();
-		if (afterText) {
-			const afterMessage: Message = {
-				role: "model",
-				personalityid: NARRATOR_PERSONALITY_ID,
-				parts: [{ text: afterText }],
-				roundIndex: ctx.currentRoundIndex,
-				originModel: after.originModel,
-				debugInfo: buildMessageDebugInfo({
-					settings: ctx.settings,
-					mode: "normal",
-					isPremiumEndpointPreferred: ctx.isPremiumEndpointPreferred,
-					isImagePremiumEndpointPreferred: false,
-					requestSlug: after.requestSlug
-				})
-			};
-
-			const persisted = await persistMessagesToChat(ctx.chatId, [afterMessage]);
-			if (!persisted) return;
-			if (isViewingChat(ctx.chatId)) {
-				await insertMessage(afterMessage, persisted.startIndex);
-				hljs.highlightAll();
-				helpers.messageContainerScrollToBottom(true);
-			}
-			await appendRequestSlugToChatMessage({
-				chatId: ctx.chatId,
-				messageIndex: ctx.rootUserMessageIndex,
-				requestSlug: after.requestSlug
-			});
-			appendRequestSlugToMessageRef(ctx.rootUserMessageRef, after.requestSlug);
-			const updatedChat = await getChatForWrite(ctx.chatId);
-			if (updatedChat) {
-				ctx.workingChat = updatedChat;
-			}
-		}
+/** Generates a narrator message for the current round, saves it and shows it. */
+async function narrate(ctx: RpgContext, mode: NarratorMode): Promise<void> {
+	const history = await buildGroupChatHistory(ctx.workingChat, {
+		speakerNameById: ctx.speakerNameById,
+		userName: ctx.userName
+	});
+	let narration = await generateNarration(ctx, mode, history);
+	// A round should not end without its narration, so it gets a second try with less to trip over.
+	if (!narration && mode === "after" && !ctx.abortController.signal.aborted) {
+		narration = await generateNarration(ctx, mode, []);
 	}
-}
+	if (!narration || ctx.abortController.signal.aborted) return;
 
-interface NarratorGenerationArgs {
-	mode: NarratorMode;
-	history: Content[];
-	scenarioPrompt: string;
-	participantNames: string[];
-	userName: string;
-	rosterSystemPrompt: string;
-	settings: ReturnType<typeof settingsService.getSettings>;
-	isPremiumEndpointPreferred: boolean;
-	signal?: AbortSignal;
-}
-
-interface NarratorGenerationResult extends TextAndThinking {
-	originModel: string;
-	requestSlug?: string;
-}
-
-async function generateNarratorMessageResilient(
-	args: NarratorGenerationArgs
-): Promise<NarratorGenerationResult | null> {
-	const primary = await generateNarratorMessage(args);
-	if (primary?.text?.trim()) {
-		return { ...primary, text: primary.text.trim(), thinking: "" };
+	const message = await saveReply(
+		ctx,
+		{
+			role: "assistant",
+			personalityid: NARRATOR_PERSONALITY_ID,
+			content: [{ type: "text", text: narration.text }],
+			roundIndex: ctx.currentRoundIndex,
+			originModel: narration.model,
+			debugInfo: buildTurnDebugInfo(ctx, narration.requestSlug)
+		},
+		narration.requestSlug
+	);
+	if (isViewingChat(ctx.chatId)) {
+		await insertMessage(message);
+		hljs.highlightAll();
+		helpers.messageContainerScrollToBottom(true);
 	}
-	if (args.signal?.aborted) return null;
-
-	try {
-		const retry = await generateNarratorMessage({ ...args, history: [] });
-		if (retry?.text?.trim()) {
-			return { ...retry, text: retry.text.trim(), thinking: "" };
-		}
-	} catch {
-		// Ignore
-	}
-
-	return null;
+	ctx.workingChat = (await chatsService.getChatWithMessages(ctx.chatId)) ?? ctx.workingChat;
 }
 
-async function generateNarratorMessage(args: NarratorGenerationArgs): Promise<NarratorGenerationResult | null> {
-	const {
-		mode,
-		history,
-		scenarioPrompt,
-		participantNames,
-		userName,
-		rosterSystemPrompt,
-		settings,
-		isPremiumEndpointPreferred,
-		signal
-	} = args;
-
-	const narratorSystemInstructionText = (
-		"You are a creative narrator for a roleplay." + (rosterSystemPrompt?.trim() ? `\n${rosterSystemPrompt}` : "")
-	).trim();
-
-	const narratorModel = isPremiumEndpointPreferred
+/** Returns null when the narrator had nothing to say or failed: the round goes on without it. */
+async function generateNarration(
+	ctx: RpgContext,
+	mode: NarratorMode,
+	history: GenerateRequest["history"]
+): Promise<{ text: string; model: string; requestSlug?: string } | null> {
+	const { settings, isPremiumEndpointPreferred } = ctx;
+	const model = isPremiumEndpointPreferred
 		? (getPremiumEndpointChatModel(DEFAULT_GEMINI_CHAT_MODEL) ?? DEFAULT_GEMINI_CHAT_MODEL)
 		: getPreferredNarratorLocalModel({
-				geminiApiKey: settings.geminiApiKey || settings.apiKey,
+				geminiApiKey: settings.geminiApiKey,
 				openRouterApiKey: settings.openRouterApiKey
 			});
-	const narratorPrompt = buildNarratorPrompt(mode, scenarioPrompt, userName, participantNames);
+	let requestSlug: string | undefined;
 
 	try {
-		let raw = "";
-		let requestSlug: string | undefined;
-
-		if (isPremiumEndpointPreferred) {
-			const result = await generateNarratorPremium({
-				narratorModel,
-				narratorSystemInstructionText,
-				narratorPrompt,
-				history,
-				settings,
-				signal
-			});
-			raw = result.text;
-			requestSlug = result.requestSlug;
-		} else {
-			const result = await generateNarratorLocalSdk({
-				narratorModel,
-				narratorSystemInstructionText,
-				narratorPrompt,
-				history,
-				settings,
-				signal
-			});
-			raw = result.text;
-		}
-
-		const trimmed = raw.trim();
-		if (!trimmed) return null;
-
-		return { text: trimmed, thinking: "", originModel: narratorModel, requestSlug };
-	} catch (err: any) {
-		if (err?.name === "AbortError") return null;
-		console.error("[Narrator] Generation error:", err);
+		const reply = await generate({
+			...replySettings(settings),
+			provider: providerForModel(model, isPremiumEndpointPreferred),
+			model,
+			purpose: "chat",
+			chatId: ctx.chatId,
+			system: `You are a creative narrator for a roleplay.${ctx.rosterSystemPrompt.trim() ? `\n${ctx.rosterSystemPrompt}` : ""}`,
+			history,
+			prompt: { text: buildNarratorPrompt(mode, ctx.scenarioPrompt, ctx.userName, ctx.allParticipantNames) },
+			temperature: 1,
+			thinking: { enabled: false, effort: settings.reasoningEffort },
+			signal: ctx.abortController.signal,
+			onRequestId: (requestId) => {
+				requestSlug = requestId;
+			}
+		});
+		const text = reply.text.trim();
+		return text ? { text, model, requestSlug } : null;
+	} catch (error: any) {
+		if (error?.name !== "AbortError") console.error("[Narrator] Generation error:", error);
 		return null;
 	}
 }
@@ -1546,114 +881,6 @@ function buildNarratorPrompt(
 		case "interjection":
 			return `<system>You are the narrator. Something unexpected happens! Generate a brief special event: a sudden change in scenery, someone trips or does something by accident, an interruption, a twist, or inject some spice into the scene. Be brief and impactful (1-2 sentences). This should create an interesting moment for the characters to react to.</system>`;
 	}
-}
-
-async function generateNarratorPremium(args: {
-	narratorModel: string;
-	narratorSystemInstructionText: string;
-	narratorPrompt: string;
-	history: Content[];
-	settings: ReturnType<typeof settingsService.getSettings>;
-	signal?: AbortSignal;
-}): Promise<TextAndThinking & { requestSlug?: string }> {
-	const { narratorModel, narratorSystemInstructionText, narratorPrompt, history, settings, signal } = args;
-
-	const payloadSettings: PremiumEndpoint.RequestSettings = {
-		model: narratorModel,
-		streamResponses: settings.streamResponses,
-		generate: false,
-		maxOutputTokens: parseInt(settings.maxTokens),
-		temperature: 1.0,
-		systemInstruction: { parts: [{ text: narratorSystemInstructionText }] } as Content,
-		safetySettings: settings.safetySettings,
-		thinkingConfig: generateThinkingConfig(narratorModel, false, settings)
-	} as any;
-
-	const endpoint = PRO_REQUEST_ENDPOINT;
-	const resp = await fetch(endpoint, {
-		method: "POST",
-		headers: { ...(await getAuthHeaders()), "Content-Type": "application/json" },
-		body: JSON.stringify({
-			message: narratorPrompt,
-			settings: payloadSettings,
-			history
-		} satisfies PremiumEndpoint.Request),
-		signal
-	});
-
-	if (!resp.ok) return { text: "", thinking: "" };
-
-	if (settings.streamResponses) {
-		const streamed = await readPremiumEndpointTextAndThinkingFromSse({ res: resp, signal });
-		return { text: streamed.text, thinking: "", requestSlug: streamed.requestId };
-	}
-
-	const json = await resp.json();
-	const extracted = extractTextAndThinkingFromResponse(json);
-	return { text: extracted.text, thinking: "", requestSlug: json?.requestId };
-}
-
-async function generateNarratorLocalSdk(args: {
-	narratorModel: string;
-	narratorSystemInstructionText: string;
-	narratorPrompt: string;
-	history: Content[];
-	settings: ReturnType<typeof settingsService.getSettings>;
-	signal?: AbortSignal;
-}): Promise<TextAndThinking> {
-	const { narratorModel, narratorSystemInstructionText, narratorPrompt, history, settings, signal } = args;
-
-	if (isOpenRouterModel(narratorModel)) {
-		return await requestOpenRouterCompletion({
-			apiKey: settings.openRouterApiKey,
-			request: buildOpenRouterRequest({
-				model: narratorModel,
-				messages: await buildOpenRouterRequestMessages({
-					history,
-					systemInstructionText: narratorSystemInstructionText,
-					userText: narratorPrompt
-				}),
-				stream: settings.streamResponses,
-				maxTokens: parseInt(settings.maxTokens),
-				temperature: 1.0,
-				enableThinking: false,
-				reasoningEffort: settings.reasoningEffort,
-				isInternetSearchEnabled: false
-			}),
-			signal
-		});
-	}
-
-	const ai = new GoogleGenAI({ apiKey: settings.geminiApiKey || settings.apiKey });
-	const config: GenerateContentConfig = {
-		maxOutputTokens: parseInt(settings.maxTokens),
-		temperature: 1.0,
-		systemInstruction: { parts: [{ text: narratorSystemInstructionText }] } as Content,
-		safetySettings: settings.safetySettings,
-		thinkingConfig: generateThinkingConfig(narratorModel, false, settings)
-	};
-
-	const chat = ai.chats.create({ model: narratorModel, history, config });
-	let raw = "";
-
-	if (settings.streamResponses) {
-		const stream: AsyncGenerator<GenerateContentResponse> = await chat.sendMessageStream({
-			message: [{ text: narratorPrompt }]
-		});
-		for await (const chunk of stream) {
-			if (signal?.aborted) {
-				throwAbortError();
-			}
-			const extracted = extractTextAndThinkingFromResponse(chunk);
-			raw += extracted.text;
-		}
-	} else {
-		const response = await chat.sendMessage({ message: [{ text: narratorPrompt }] });
-		const extracted = extractTextAndThinkingFromResponse(response);
-		raw = extracted.text;
-	}
-
-	return { text: raw, thinking: "" };
 }
 
 // ================================================================================
@@ -1721,7 +948,7 @@ function dispatchRoundState(args: {
 // JSON PARSING
 // ================================================================================
 
-async function parseGroupTurnDecision(rawText: string): Promise<GroupTurnDecision> {
+function parseGroupTurnDecision(rawText: string): GroupTurnDecision {
 	try {
 		const parsed = JSON.parse(rawText) as Partial<GroupTurnDecision>;
 		const kind = parsed.kind;
@@ -1846,187 +1073,4 @@ function extractGroupTurnDecisionTextFromPossiblyMalformedJson(raw: string): str
 		if (lastText !== null && lastText.length > 0) return lastText;
 	}
 	return extractPartialJsonStringProperty(raw, "text");
-}
-
-function extractGroupTurnDecisionTextPreview(raw: string): string | null {
-	return extractPartialJsonStringProperty(raw, "text");
-}
-
-async function readPremiumEndpointTextAndThinkingFromSse(args: {
-	res: Response;
-	signal?: AbortSignal;
-}): Promise<TextAndThinking & { requestId?: string }> {
-	const { res, signal } = args;
-	if (!res.body) return { text: "", thinking: "" };
-
-	const reader = res.body.getReader();
-	const decoder = new TextDecoder();
-	let buffer = "";
-	let isFallbackMode = false;
-	let text = "";
-	let thinking = "";
-	let requestId: string | undefined;
-
-	while (true) {
-		if (signal?.aborted) {
-			try {
-				await reader.cancel();
-			} catch {
-				/* noop */
-			}
-			throwAbortError();
-		}
-
-		const { value, done } = await reader.read();
-		if (done) break;
-
-		buffer += decoder.decode(value, { stream: true });
-		let delimiterIndex: number;
-		while ((delimiterIndex = buffer.indexOf("\n\n")) !== -1) {
-			const eventBlock = buffer.slice(0, delimiterIndex);
-			buffer = buffer.slice(delimiterIndex + 2);
-			if (!eventBlock) continue;
-			if (eventBlock.startsWith(":")) {
-				const connectedMatch = eventBlock.match(/^:\s*connected\s+(\S+)/);
-				const nextRequestId = connectedMatch?.[1]?.trim();
-				if (nextRequestId) requestId = nextRequestId;
-				continue;
-			}
-
-			const lines = eventBlock.split("\n");
-			let eventName = "message";
-			let data = "";
-			for (const line of lines) {
-				if (line.startsWith("event: ")) eventName = line.slice(7).trim();
-				else if (line.startsWith("data: ")) data += line.slice(6);
-			}
-
-			if (eventName === "error") throw new Error(data);
-			if (eventName === "done") return { text, thinking, requestId };
-			if (eventName === "fallback") {
-				let fallbackMode: "continue" | "restart" | undefined;
-				try {
-					const fallbackMeta = JSON.parse(data);
-					if (fallbackMeta?.requestId && !requestId) {
-						requestId = fallbackMeta.requestId;
-					}
-					fallbackMode = fallbackMeta?.mode;
-				} catch {
-					// noop
-				}
-				isFallbackMode = true;
-				if (fallbackMode === "restart") {
-					text = "";
-					thinking = "";
-				}
-				continue;
-			}
-			if (!data) continue;
-
-			if (isFallbackMode) {
-				if (data === "[DONE]") return { text, thinking, requestId };
-				if (data === "{}") continue;
-				const glmPayload = JSON.parse(data);
-				const choice = glmPayload.choices?.[0];
-				const delta = choice?.delta;
-				if (delta?.content) text += delta.content;
-				if (delta?.reasoning) thinking += delta.reasoning;
-				continue;
-			}
-
-			const payload = JSON.parse(data) as GenerateContentResponse;
-			for (const part of payload?.candidates?.[0]?.content?.parts || []) {
-				if (part?.thought && part?.text) thinking += part.text;
-				else if (part?.text) text += part.text;
-			}
-		}
-	}
-
-	return { text, thinking, requestId };
-}
-
-// ================================================================================
-// HISTORY BUILDING FOR GROUP CHAT
-// ================================================================================
-
-async function constructGeminiChatHistoryForGroupChatRpg(
-	currentChat: DbChat,
-	args: {
-		speakerNameById: Map<string, string>;
-		userName: string;
-		enforceThoughtSignatures?: boolean;
-	}
-): Promise<{ history: Content[]; pinnedHistoryIndices: number[] }> {
-	const history: Content[] = [];
-	const pinnedHistoryIndices: number[] = [];
-	const shouldEnforceThoughtSignatures = args.enforceThoughtSignatures === true;
-
-	const speakerNameForMessage = (m: Message): string => {
-		if (m.role === "user") return (args.userName || "User").toString();
-		if (m.personalityid === NARRATOR_PERSONALITY_ID) return "Narrator";
-		const id = (m.personalityid ?? "").toString();
-		return args.speakerNameById.get(id) ?? "Unknown";
-	};
-
-	for (let index = 0; index < currentChat.content.length; index++) {
-		const dbMessage = currentChat.content[index];
-		if (dbMessage.hidden) continue;
-
-		const aggregatedParts: any[] = [];
-		const speaker = speakerNameForMessage(dbMessage);
-		let hasThoughtSignature = false;
-
-		for (const part of dbMessage.parts) {
-			const text = (part.text || "").toString();
-			const attachments = part.attachments || [];
-
-			if (part.thought) {
-				continue;
-			}
-
-			if (text.trim().length > 0) {
-				const partObj: any = { text: maybePrefixSpeaker(text, speaker) };
-				const isModelMessage = dbMessage.role === "model";
-				const canUseStoredSignature = isModelMessage && !isOpenRouterModel(dbMessage.originModel || "");
-				const resolvedSignature = canUseStoredSignature ? await resolveThoughtSignature(part) : undefined;
-				const ts =
-					resolvedSignature ||
-					(isModelMessage && shouldEnforceThoughtSignatures ? SKIP_THOUGHT_SIGNATURE_VALIDATOR : undefined);
-				if (ts && !hasThoughtSignature) {
-					partObj.thoughtSignature = ts;
-					hasThoughtSignature = true;
-				}
-				aggregatedParts.push(partObj);
-			}
-
-			const attachmentParts = await processAttachmentsToParts({
-				attachments,
-				shouldProcess: attachments.length > 0
-			});
-			aggregatedParts.push(...attachmentParts);
-		}
-
-		const genAiMessage: Content = { role: dbMessage.role, parts: aggregatedParts };
-
-		const imageParts = await processGeneratedImagesToParts({
-			images: dbMessage.generatedImages,
-			shouldProcess: !!dbMessage.generatedImages,
-			enforceThoughtSignatures: shouldEnforceThoughtSignatures,
-			skipThoughtSignatureValidator: SKIP_THOUGHT_SIGNATURE_VALIDATOR,
-			suppressThoughtSignature: hasThoughtSignature,
-			// Mirror the single-chat builder: OpenRouter image signatures are
-			// incompatible with Gemini, so disallow reuse (see the
-			// SKIP_THOUGHT_SIGNATURE_VALIDATOR doc in Message.service.ts).
-			allowStoredThoughtSignatures: !isOpenRouterModel(dbMessage.originModel || "")
-		});
-		if (imageParts.length > 0) {
-			genAiMessage.parts?.push(...imageParts);
-		}
-
-		if (genAiMessage.parts && genAiMessage.parts.length > 0) {
-			history.push(genAiMessage);
-		}
-	}
-
-	return { history, pinnedHistoryIndices };
 }

@@ -1,133 +1,124 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("../../src/utils/helpers", () => ({
-	fileToBase64: vi.fn()
+vi.mock("../../src/services/BlobStore.service", () => ({
+	downloadDecryptedBlob: vi.fn(async (ref: { blobId: string }) => ({
+		data: new TextEncoder().encode(ref.blobId),
+		mimeType: "image/png"
+	})),
+	uint8ArrayToBase64: (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)),
+	uint8ArrayToBlob: (bytes: Uint8Array<ArrayBuffer>, type: string) => new Blob([bytes], { type })
 }));
+vi.mock("../../src/services/Parser.service", () => ({}));
+vi.mock("../../src/services/Settings.service", () => ({}));
 
-vi.mock("@google/genai", async (importOriginal) => ({
-	...(await importOriginal()),
-	createPartFromBase64: vi.fn(async (data: string, mimeType: string) => ({ inlineData: { data, mimeType } }))
-}));
+import type { FilePart, TextPart } from "../../src/types/ChatMessage";
+import { toFilePart } from "../../src/utils/messageContent";
+import { buildPersonalityInstructionMessages } from "../../src/utils/personalityMarkers";
+import { toRequestMessage } from "../../src/utils/chatHistoryBuilder";
+import { buildGroupChatHistory } from "../../src/utils/groupChatHistory";
+import { makeChat } from "../fixtures/chats";
+import { makeModelMessage, makeUserMessage } from "../fixtures/messages";
+import { makePersona } from "../fixtures/personas";
 
-vi.mock("../../src/utils/blobResolver", () => ({
-	resolveAttachmentFile: vi.fn(),
-	resolveGeneratedImageSrc: vi.fn(),
-	resolveThoughtSignature: vi.fn(async (target: { thoughtSignature?: string }) => target.thoughtSignature)
-}));
+const blobRef = (blobId: string) => ({ __blob: true as const, blobId, mimeType: "image/png", size: 5, iv: "00" });
 
-import { processAttachmentsToParts, processGeneratedImagesToParts } from "../../src/utils/chatHistoryBuilder";
-import { fileToBase64 } from "../../src/utils/helpers";
-import { resolveAttachmentFile, resolveThoughtSignature } from "../../src/utils/blobResolver";
-
-describe("processGeneratedImagesToParts", () => {
-	it("preserves stored generated-image thought signatures for Gemini history", async () => {
-		const parts = await processGeneratedImagesToParts({
-			images: [
-				{
-					mimeType: "image/png",
-					base64: "generated-image-base64",
-					thoughtSignature: "provider-image-signature"
-				}
-			],
-			shouldProcess: true,
-			enforceThoughtSignatures: true,
-			skipThoughtSignatureValidator: "skip_thought_signature_validator",
-			suppressThoughtSignature: true
+describe("what a model is sent of a stored message", () => {
+	it("sends text, attachments and images, and leaves reasoning out", async () => {
+		const file = new File(["notes"], "notes.txt", { type: "text/plain" });
+		expect(
+			await toRequestMessage(makeUserMessage("", { content: [{ type: "text", text: "Look" }, toFilePart(file)] }))
+		).toEqual({
+			role: "user",
+			content: [
+				{ type: "text", text: "Look" },
+				{ type: "file", mimeType: "text/plain", data: btoa("notes"), name: "notes.txt" }
+			]
 		});
+		expect(
+			await toRequestMessage(
+				makeModelMessage("", {
+					content: [
+						{ type: "reasoning", text: "secret" },
+						{ type: "image", mimeType: "image/png", data: "c2tldGNo", fromReasoning: true },
+						{ type: "text", text: "Here" },
+						{ type: "image", mimeType: "image/png", data: "aW1n" }
+					]
+				})
+			)
+		).toEqual({
+			role: "assistant",
+			content: [
+				{ type: "text", text: "Here" },
+				{ type: "image", mimeType: "image/png", data: "aW1n" }
+			]
+		});
+		const onlyReasoning = makeModelMessage("", { content: [{ type: "reasoning", text: "secret" }] });
+		expect(await toRequestMessage(onlyReasoning)).toBeNull();
+	});
 
-		expect(parts).toEqual([
-			{
-				inlineData: { data: "generated-image-base64", mimeType: "image/png" },
-				thoughtSignature: "provider-image-signature"
-			}
+	it("loads media kept in cloud storage", async () => {
+		const file: FilePart = {
+			type: "file",
+			name: "a.png",
+			mimeType: "image/png",
+			size: 5,
+			lastModified: 1,
+			data: blobRef("file")
+		};
+		expect((await toRequestMessage(makeUserMessage("", { content: [file] })))?.content).toEqual([
+			{ type: "image", mimeType: "image/png", data: btoa("file") }
 		]);
-		expect(resolveThoughtSignature).toHaveBeenCalledWith(
-			expect.objectContaining({ thoughtSignature: "provider-image-signature" })
+		const generated = makeModelMessage("", {
+			content: [{ type: "image", mimeType: "image/png", data: blobRef("generated") }]
+		});
+		expect((await toRequestMessage(generated))?.content).toEqual([
+			{ type: "image", mimeType: "image/png", data: btoa("generated") }
+		]);
+	});
+
+	it("returns Google's signatures for its own models only, each on the last part that carries it", async () => {
+		const content: TextPart[] = [
+			{ type: "text", text: "Clocks ", signature: "signature" },
+			{ type: "text", text: "tick.", signature: "signature" }
+		];
+		const signed = await toRequestMessage(makeModelMessage("", { content, originModel: "gemini-3.5-flash" }));
+		expect(signed?.content).toEqual([
+			{ type: "text", text: "Clocks " },
+			{ type: "text", text: "tick.", signature: "signature" }
+		]);
+		const other = await toRequestMessage(makeModelMessage("", { content, originModel: "openai/gpt-5.4" }));
+		expect(JSON.stringify(other)).not.toContain("signature");
+	});
+
+	it("says once who wrote each visible message of a group chat", async () => {
+		const chat = makeChat({
+			content: [
+				makeModelMessage("Night falls.", { personalityid: "__narrator__" }),
+				makeUserMessage("Hello"),
+				makeUserMessage("__user_skip_turn__", { hidden: true }),
+				makeModelMessage("", {
+					personalityid: "a",
+					content: [
+						{ type: "text", text: "Good " },
+						{ type: "text", text: "evening." }
+					]
+				}),
+				makeModelMessage("Ahoy", { personalityid: "gone" })
+			]
+		});
+		const history = await buildGroupChatHistory(chat, {
+			speakerNameById: new Map([["a", "Ada"]]),
+			userName: "Sam"
+		});
+		expect(history.map(({ content }) => content.map((part) => part.type === "text" && part.text).join(""))).toEqual(
+			["Narrator: Night falls.", "Sam: Hello", "Ada: Good evening.", "Unknown: Ahoy"]
 		);
 	});
 
-	it("falls back to the skip validator only when no stored image signature exists", async () => {
-		const parts = await processGeneratedImagesToParts({
-			images: [{ mimeType: "image/png", base64: "generated-image-base64" }],
-			shouldProcess: true,
-			enforceThoughtSignatures: true,
-			skipThoughtSignatureValidator: "skip_thought_signature_validator"
-		});
-
-		expect(parts).toEqual([
-			{
-				inlineData: { data: "generated-image-base64", mimeType: "image/png" },
-				thoughtSignature: "skip_thought_signature_validator"
-			}
-		]);
-	});
-
-	it("does not include thought images in rebuilt Gemini history", async () => {
-		const parts = await processGeneratedImagesToParts({
-			images: [
-				{ mimeType: "image/png", base64: "thought-image-base64", thought: true },
-				{ mimeType: "image/png", base64: "visible-image-base64" }
-			],
-			shouldProcess: true,
-			enforceThoughtSignatures: false,
-			skipThoughtSignatureValidator: "skip_thought_signature_validator"
-		});
-
-		expect(parts).toEqual([
-			{
-				inlineData: { data: "visible-image-base64", mimeType: "image/png" },
-				thoughtSignature: undefined
-			}
-		]);
-	});
-
-	it("uses the skip validator when stored generated-image signatures are disallowed", async () => {
-		const parts = await processGeneratedImagesToParts({
-			images: [
-				{
-					mimeType: "image/png",
-					base64: "openrouter-image-base64",
-					thoughtSignature: "openrouter-encrypted-signature"
-				}
-			],
-			shouldProcess: true,
-			enforceThoughtSignatures: true,
-			skipThoughtSignatureValidator: "skip_thought_signature_validator",
-			suppressThoughtSignature: true,
-			allowStoredThoughtSignatures: false
-		});
-
-		expect(parts).toEqual([
-			{
-				inlineData: { data: "openrouter-image-base64", mimeType: "image/png" },
-				thoughtSignature: "skip_thought_signature_validator"
-			}
-		]);
-	});
-});
-
-describe("processAttachmentsToParts", () => {
-	it("resolves blob-backed attachments before creating Gemini inline data", async () => {
-		const placeholder = new File([], "image.png", { type: "image/png" });
-		const resolved = new File([new Uint8Array([1, 2, 3])], "image.png", { type: "image/png" });
-		(placeholder as any)._blobRef = { blobId: "blob-1", path: "sync/blob-1", size: 3, mimeType: "image/png" };
-		vi.mocked(resolveAttachmentFile).mockResolvedValueOnce(resolved);
-		vi.mocked(fileToBase64).mockResolvedValueOnce("resolved-image-base64");
-
-		const parts = await processAttachmentsToParts({ attachments: [placeholder], shouldProcess: true });
-
-		expect(resolveAttachmentFile).toHaveBeenCalledWith(placeholder);
-		expect(fileToBase64).toHaveBeenCalledWith(resolved);
-		expect(parts).toEqual([{ inlineData: { data: "resolved-image-base64", mimeType: "image/png" } }]);
-	});
-
-	it("skips attachments that resolve to empty base64", async () => {
-		const unresolved = new File([], "image.png", { type: "image/png" });
-		vi.mocked(resolveAttachmentFile).mockResolvedValueOnce(unresolved);
-		vi.mocked(fileToBase64).mockResolvedValueOnce("");
-
-		const parts = await processAttachmentsToParts({ attachments: [unresolved], shouldProcess: true });
-
-		expect(parts).toEqual([]);
+	it("introduces a persona as alternating turns, with its tone examples", () => {
+		const messages = buildPersonalityInstructionMessages(makePersona({ name: "Ada", toneExamples: ["I tick."] }));
+		expect(messages.map((message) => message.role)).toEqual(Array(4).fill(["user", "assistant"]).flat());
+		expect(JSON.stringify(messages)).toContain("I tick.");
+		expect(buildPersonalityInstructionMessages(makePersona({ toneExamples: [] }))).toHaveLength(2);
 	});
 });

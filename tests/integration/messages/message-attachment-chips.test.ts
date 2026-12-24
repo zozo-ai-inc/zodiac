@@ -1,14 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Message } from "../../../src/types/Message";
+import { toFilePart } from "../../../src/utils/messageContent";
 import { makeUserMessage } from "../../fixtures/messages";
 import { waitForCondition } from "../../helpers/async";
 
 // Render-contract checks for the user message attachment chips. They call
 // messageElement() directly in JSDOM, so they do not cover the composer or
 // the send flow that stores the attachment.
-
-const chatState: { content: Message[] } = { content: [] };
 
 vi.mock("highlight.js", () => ({ default: { highlightAll: vi.fn() } }));
 
@@ -20,7 +18,7 @@ vi.mock("../../../src/services/Personality.service", () => ({
 }));
 
 vi.mock("../../../src/services/Chats.service", () => ({
-	getCurrentChat: vi.fn(async () => ({ id: "chat", content: chatState.content }))
+	getCurrentChat: vi.fn(async () => ({ id: "chat" }))
 }));
 
 vi.mock("../../../src/services/Message.service", () => ({
@@ -51,9 +49,9 @@ vi.mock("../../../src/utils/codeBlocks", () => ({
 }));
 
 vi.mock("../../../src/utils/blobResolver", () => ({
-	resolveAttachmentFile: vi.fn(),
-	resolveGeneratedImageSrc: vi.fn(),
-	resolveThoughtSignature: vi.fn(async () => undefined)
+	loadFile: vi.fn(),
+	loadImageData: vi.fn(),
+	loadSignature: vi.fn()
 }));
 
 vi.mock("../../../src/events", () => ({ dispatchAppEvent: vi.fn() }));
@@ -67,18 +65,13 @@ function chipNames(element: HTMLElement): string[] {
 async function renderMessageWithAttachments(): Promise<HTMLElement> {
 	const { messageElement } = await import("../../../src/components/dynamic/message");
 	const message = makeUserMessage("see attached", {
-		parts: [
-			{
-				text: "see attached",
-				attachments: [
-					new File(['{"a":1}'], "data.json", { type: "application/json" }),
-					new File(["# notes"], "notes.md", { type: "text/markdown" })
-				]
-			}
+		content: [
+			{ type: "text", text: "see attached" },
+			toFilePart(new File(['{"a":1}'], "data.json", { type: "application/json" })),
+			toFilePart(new File(["# notes"], "notes.md", { type: "text/markdown" }))
 		]
 	});
-	chatState.content = [message];
-	const element = await messageElement(message, 0);
+	const element = await messageElement(message);
 	document.body.replaceChildren(element);
 	return element;
 }

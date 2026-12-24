@@ -85,7 +85,7 @@ deleteAllChatsButton.addEventListener(
 				"You are about to wipe your chats. This action cannot be undone!"
 			);
 			if (confirmation) {
-				await chatsService.deleteAllChats(db);
+				await chatsService.deleteAllChats();
 			}
 		})()
 );

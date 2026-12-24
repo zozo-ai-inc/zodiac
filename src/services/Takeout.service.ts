@@ -6,15 +6,17 @@ import type {
 	TakeoutCategory,
 	TakeoutConflictResolution,
 	TakeoutDestination,
+	ImportPayload,
 	TakeoutDocument,
 	TakeoutImportPlan,
-	TakeoutPayload,
 	TakeoutSource
 } from "../types/Takeout";
 import { createTakeoutDocument, parseImportText, planTakeoutImport } from "../utils/takeout";
 import * as chatsService from "./Chats.service";
+import * as cloudChats from "./CloudChats.service";
 import { assertCloudExportReady } from "./CloudExport.service";
 import { db } from "./Db.service";
+import * as localChats from "./LocalChats.service";
 import * as loraService from "./Lora.service";
 import * as personalityService from "./Personality.service";
 import * as settingsService from "./Settings.service";
@@ -49,7 +51,7 @@ export interface TakeoutImportInspection {
 	destination: TakeoutDestination;
 	kind: ParsedTakeout["kind"];
 	categories: TakeoutCategory[];
-	payload: TakeoutPayload;
+	payload: ImportPayload;
 	existingChats: DbChat[];
 	existingPersonas: DbPersonality[];
 	existingSettings: Record<string, string>;
@@ -97,9 +99,9 @@ function countImportedChatContent(chats: DbChat[]): {
 	let generatedImages = 0;
 	for (const chat of chats) {
 		messages += chat.content.length;
-		for (const message of chat.content) {
-			generatedImages += message.generatedImages?.length ?? 0;
-			for (const part of message.parts) attachments += Array.from(part.attachments || []).length;
+		for (const part of chat.content.flatMap((message) => message.content)) {
+			if (part.type === "image") generatedImages++;
+			if (part.type === "file") attachments++;
 		}
 	}
 	return { messages, attachments, generatedImages };
@@ -143,12 +145,12 @@ export async function buildTakeoutExport(
 
 	if (source === "local") {
 		signal?.throwIfAborted();
-		if (categories.includes("chats")) chats = await db.chats.toArray();
+		if (categories.includes("chats")) chats = await localChats.getAllChatsWithMessages();
 		if (categories.includes("personas")) personas = await db.personalities.toArray();
 		settings = readLocalPortableSettings();
 	} else {
 		if (categories.includes("chats")) {
-			const metadata = await syncService.fetchSyncedChatsMetadata();
+			const metadata = await cloudChats.listChats();
 			// An export missing every chat would look complete, so a failed read fails the export.
 			if (metadata === null) throw new Error("Failed to read your cloud chats.");
 			const includeMedia = categories.includes("media");
@@ -161,16 +163,13 @@ export async function buildTakeoutExport(
 					total: metadata.length,
 					message: `Reading chat ${index + 1} of ${metadata.length}…`
 				});
-				const fetchedMessages = await syncService.fetchAllSyncedChatMessages(chat.id, { signal });
-				if (fetchedMessages === null) {
-					throw new Error(`Failed to read complete message history for “${chat.title || chat.id}”.`);
-				}
-				if (!syncService.isChatSnapshotFullyHydrated(chat.id, fetchedMessages.length)) {
-					throw new Error(`Failed to read complete message history for “${chat.title || chat.id}”.`);
-				}
-				const content = includeMedia
-					? await syncService.materializeMessagesForPortableExport(fetchedMessages)
-					: fetchedMessages;
+				const content = await cloudChats
+					.loadCompleteMessages(chat.id, { media: includeMedia, signal })
+					.catch((error) => {
+						signal?.throwIfAborted();
+						const name = chat.title || chat.id;
+						throw new Error(`Failed to read complete message history for “${name}”.`, { cause: error });
+					});
 				signal?.throwIfAborted();
 				chats.push({ ...chat, content });
 			}
@@ -238,7 +237,7 @@ async function parseImportFiles(files: readonly File[]): Promise<ParsedTakeout> 
 	}
 
 	const categories = new Set<TakeoutCategory>();
-	const payload: TakeoutPayload = {};
+	const payload: ImportPayload = {};
 	for (const entry of parsed) {
 		entry.categories.forEach((category) => categories.add(category));
 		if (entry.payload.chats) payload.chats = [...(payload.chats || []), ...entry.payload.chats];
@@ -248,7 +247,7 @@ async function parseImportFiles(files: readonly File[]): Promise<ParsedTakeout> 
 }
 
 async function readCloudChatsForImport(importedIds: ReadonlySet<string | undefined>): Promise<DbChat[]> {
-	const metadata = await syncService.fetchSyncedChatsMetadata();
+	const metadata = await cloudChats.listChats();
 	if (metadata === null) throw new Error("Failed to read your cloud chats.");
 	const chats: DbChat[] = [];
 	for (const chat of metadata) {
@@ -258,12 +257,9 @@ async function readCloudChatsForImport(importedIds: ReadonlySet<string | undefin
 			chats.push(chat);
 			continue;
 		}
-		const messages = await syncService.fetchAllSyncedChatMessages(chat.id);
-		if (messages === null) throw new Error(`Failed to inspect cloud chat “${chat.title || chat.id}”.`);
-		if (!syncService.isChatSnapshotFullyHydrated(chat.id, messages.length)) {
-			throw new Error(`Failed to inspect the complete cloud chat “${chat.title || chat.id}”.`);
-		}
-		const content = await syncService.materializeMessagesForPortableExport(messages);
+		const content = await cloudChats.loadCompleteMessages(chat.id, { media: true }).catch((error) => {
+			throw new Error(`Failed to inspect cloud chat “${chat.title || chat.id}”.`, { cause: error });
+		});
 		chats.push({ ...chat, content });
 	}
 	return chats;
@@ -289,7 +285,7 @@ export async function inspectTakeoutImport(
 	const existingChats =
 		destination === "cloud"
 			? await readCloudChatsForImport(new Set(parsed.payload.chats?.map((chat) => chat.id)))
-			: await db.chats.toArray();
+			: await localChats.getAllChatsWithMessages();
 	const existingPersonas =
 		destination === "cloud" ? await syncService.fetchSyncedPersonas() : await db.personalities.toArray();
 	const existingSettings =
@@ -340,9 +336,9 @@ async function commitLocalImport(plan: TakeoutImportPlan): Promise<void> {
 	const settingKeys = Object.keys(plan.settings);
 	const previousSettings = captureStoredValues(settingKeys);
 	try {
-		await db.transaction("rw", db.chats, db.personalities, async () => {
+		await db.transaction("rw", db.chats, db.messages, db.personalities, async () => {
 			if (plan.personas.length > 0) await db.personalities.bulkPut(plan.personas);
-			if (plan.chats.length > 0) await db.chats.bulkPut(plan.chats);
+			if (plan.chats.length > 0) await localChats.putChats(plan.chats);
 			applySettings(plan.settings);
 		});
 	} catch (error) {
@@ -386,7 +382,6 @@ async function commitCloudImport(
 		report(onProgress, { phase: "importing", completed: ++completed, total, message: "Importing personas…" });
 	}
 
-	const existingChats = new Map(inspection.existingChats.map((chat) => [chat.id, chat]));
 	for (const chat of plan.chats) {
 		const personaReferences = new Set<string>();
 		for (const message of chat.content) {
@@ -406,7 +401,13 @@ async function commitCloudImport(
 			});
 			continue;
 		}
-		const ok = await syncService.upsertSyncedChat(chat, existingChats.get(chat.id));
+		const ok = await cloudChats.uploadChat(chat, { replace: true }).then(
+			() => true,
+			(error) => {
+				console.error(`Failed to import chat ${chat.id}`, error);
+				return false;
+			}
+		);
 		if (ok) {
 			result.imported.chats++;
 			const contentCounts = countImportedChatContent([chat]);

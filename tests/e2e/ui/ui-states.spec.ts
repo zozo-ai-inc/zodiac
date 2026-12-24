@@ -19,7 +19,7 @@ async function seedChats(page: Page, titles: string[]): Promise<void> {
 				id: `chat-${index}`,
 				title,
 				timestamp: Date.now() + index,
-				content: [{ role: "user", parts: [{ text: `Message in ${title}` }] }]
+				content: [window.makeMessage("user", `Message in ${title}`)]
 			});
 		}
 	}, titles);
@@ -179,13 +179,11 @@ test("a message with grounding that has no carousel still renders", async ({ pag
 			title: "Grounding",
 			timestamp: Date.now(),
 			content: [
-				{ role: "user", parts: [{ text: "Search something" }] },
-				{
-					role: "model",
+				window.makeMessage("user", "Search something"),
+				window.makeMessage("assistant", "Here is what I found.", {
 					personalityid: "persona-research",
-					parts: [{ text: "Here is what I found." }],
-					groundingContent: "<div class='container'><span>Sources</span></div>"
-				}
+					grounding: "<div class='container'><span>Sources</span></div>"
+				})
 			]
 		});
 	});

@@ -1,6 +1,7 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 
 import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
+import type { PremiumEndpointV2 } from "../../../src/backend-contract/premium-endpoint";
 import type * as SyncService from "../../../src/services/Sync.service";
 
 const SUPABASE_HOST = "hglcltvwunzynnzduauy.supabase.co";
@@ -79,6 +80,20 @@ async function stubSupabaseQuotaFull(page: Page): Promise<void> {
 			return;
 		}
 
+		// The chat's title comes from here.
+		if (url.pathname.startsWith("/functions/v1/handle-pro-request")) {
+			await route.fulfill(
+				jsonResponse({
+					requestId: "quota-playwright-request",
+					text: "Quota Regression Thread",
+					reasoning: "",
+					images: [],
+					finishReason: "stop"
+				} satisfies PremiumEndpointV2.Response)
+			);
+			return;
+		}
+
 		if (url.pathname.startsWith("/rest/v1/image_generations")) {
 			await route.fulfill(jsonResponse({ user_id: TEST_USER_ID, remaining_image_generations: 0 }));
 			return;
@@ -120,13 +135,17 @@ async function stubSupabaseQuotaFull(page: Page): Promise<void> {
 			return;
 		}
 
-		if (url.pathname.startsWith("/rest/v1/user_synced_chats")) {
+		if (url.pathname === "/rest/v1/user_synced_chats") {
+			await route.fulfill(jsonResponse([]));
+			return;
+		}
+
+		if (url.pathname === "/rest/v1/rpc/save_synced_chat") {
 			await route.fulfill(
 				jsonResponse(
 					{
 						code: "P0001",
-						message: "Storage quota exceeded by trg_enforce_quota_synced_chats",
-						details: "Cloud sync storage quota exceeded"
+						message: "Storage quota exceeded (10485761 > 10485760 bytes)"
 					},
 					400
 				)
@@ -189,7 +208,7 @@ test("cloud sync quota failure after sending shows quota toast with upgrade acti
 
 	const toast = page.locator(".toast", { hasText: "Cloud sync storage is full" });
 	await expect(toast).toBeVisible();
-	await expect(toast).toContainText("not committed to cloud sync");
+	await expect(toast).toContainText("kept on this device and will upload once there is space");
 	await expect(toast).toContainText("9.5 MB of 10 MB used (95% filled)");
 	await expect(toast.locator(".toast-action")).toHaveText("See upgrade options");
 });

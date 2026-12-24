@@ -25,7 +25,7 @@ test("the empty chat list message goes away once a chat exists", async ({ page }
 			id: "chat-first",
 			title: "First",
 			timestamp: Date.now(),
-			content: [{ role: "user", parts: [{ text: "Hello" }] }]
+			content: [window.makeMessage("user", "Hello")]
 		});
 	});
 
@@ -41,7 +41,7 @@ test("a chat search with no matches says so", async ({ page }) => {
 			id: "chat-search",
 			title: "Holiday plans",
 			timestamp: Date.now(),
-			content: [{ role: "user", parts: [{ text: "Hello" }] }]
+			content: [window.makeMessage("user", "Hello")]
 		});
 	});
 	await expect(page.locator("label[for='chatchat-search']")).toBeVisible();

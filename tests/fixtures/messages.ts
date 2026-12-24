@@ -1,17 +1,21 @@
-import type { Message } from "../../src/types/Message";
+import type { ChatMessage } from "../../src/types/ChatMessage";
+import { createMessageId } from "../../src/utils/messageIds";
 
-export function makeUserMessage(text: string, overrides: Partial<Message> = {}): Message {
+let lastPosition = 0;
+
+/** Messages come after the ones made before them. */
+function makeMessage(role: ChatMessage["role"], text: string, overrides: Partial<ChatMessage>): ChatMessage {
 	return {
-		role: "user",
-		parts: [{ text }],
+		id: createMessageId(),
+		position: ++lastPosition,
+		role,
+		content: [{ type: "text", text }],
 		...overrides
 	};
 }
 
-export function makeModelMessage(text: string, overrides: Partial<Message> = {}): Message {
-	return {
-		role: "model",
-		parts: [{ text }],
-		...overrides
-	};
-}
+export const makeUserMessage = (text: string, overrides: Partial<ChatMessage> = {}) =>
+	makeMessage("user", text, overrides);
+
+export const makeModelMessage = (text: string, overrides: Partial<ChatMessage> = {}) =>
+	makeMessage("assistant", text, overrides);

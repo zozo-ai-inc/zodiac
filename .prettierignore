@@ -14,3 +14,7 @@ tests/fixtures/takeout/
 
 # Frozen: every model a released version could save as a pick or name in a message.
 tests/fixtures/model-picks/
+
+# Data stored by released versions, recorded from their own code.
+tests/fixtures/indexeddb/
+tests/fixtures/cloud-sync/

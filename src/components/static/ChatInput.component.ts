@@ -1,3 +1,5 @@
+import type { ChatMessage } from "../../types/ChatMessage";
+import { isSkipTurnMarker, isUserSkipTurnMarker } from "../../utils/personalityMarkers";
 import * as messageService from "../../services/Message.service";
 import * as helpers from "../../utils/helpers";
 import * as personalityService from "../../services/Personality.service";
@@ -1160,24 +1162,10 @@ window.addEventListener(
 				const effectiveOrder = turnOrder.length > 0 ? turnOrder : [...participants, "user"];
 				const userIndex = effectiveOrder.indexOf("user");
 
-				const allMessages = (chat.content || []) as any[];
-				const isUserSkipTurnMarker = (m: any): boolean => {
-					if (!m || m.role !== "user" || !m.hidden) return false;
-					const parts = Array.isArray(m.parts) ? m.parts : [];
-					return parts.some(
-						(p: any) => (p?.text ?? "").toString() === messageService.USER_SKIP_TURN_MARKER_TEXT
-					);
-				};
-				const isAiSkipTurnMarker = (m: any): boolean => {
-					if (!m || m.role !== "model" || !m.hidden) return false;
-					const parts = Array.isArray(m.parts) ? m.parts : [];
-					return parts.some((p: any) => (p?.text ?? "").toString() === "__ai_skip_turn__");
-				};
-				const isSkipTurnMarker = (m: any): boolean => isUserSkipTurnMarker(m) || isAiSkipTurnMarker(m);
-
+				const messages: ChatMessage[] = chat.content;
 				//use "turn relevant" messages to determine current state
 				//this includes the hidden skip-turn marker (counts as user completing their turn)
-				const turnRelevantMessages = allMessages.filter((m: any) => !m.hidden || isSkipTurnMarker(m));
+				const turnRelevantMessages = messages.filter((m) => !m.hidden || isSkipTurnMarker(m));
 				const lastMessage = turnRelevantMessages[turnRelevantMessages.length - 1];
 
 				let isUserTurn = false;
@@ -1185,9 +1173,7 @@ window.addEventListener(
 				let nextSpeakerId: string | undefined;
 
 				//calculate next round number from existing messages
-				const roundIndices = (chat.content || [])
-					.filter((m: any) => typeof m.roundIndex === "number")
-					.map((m: any) => m.roundIndex as number);
+				const roundIndices = messages.flatMap((m) => m.roundIndex ?? []);
 				const maxRoundIndex = roundIndices.length > 0 ? Math.max(...roundIndices) : 0;
 
 				if (turnRelevantMessages.length === 0) {

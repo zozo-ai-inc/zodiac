@@ -90,13 +90,14 @@ test("the image lightbox opens above an open chat menu", async ({ page }) => {
 			title: "Lightbox",
 			timestamp: Date.now(),
 			content: [
-				{ role: "user", parts: [{ text: "Draw" }] },
-				{
-					role: "model",
+				window.makeMessage("user", "Draw"),
+				window.makeMessage("assistant", "Done", {
 					personalityid: "persona-painter",
-					parts: [{ text: "Done" }],
-					generatedImages: [{ mimeType: "image/svg+xml", base64: pixel }]
-				}
+					content: [
+						{ type: "text", text: "Done" },
+						{ type: "image", mimeType: "image/svg+xml", data: pixel }
+					]
+				})
 			]
 		});
 	}, PICTURE_SVG);
