@@ -1,4 +1,6 @@
-import type { Message, GeneratedImage } from "../../types/Message";
+import { isBlobReference } from "../../types/BlobReference";
+import { ChatChangeError } from "../../types/Chat";
+import type { ChatMessage, FilePart, ImagePart } from "../../types/ChatMessage";
 import { type MessageDebugInfo } from "../../types/Message";
 import type { Personality } from "../../types/Personality";
 import hljs from "highlight.js";
@@ -13,25 +15,10 @@ import * as overlayService from "../../services/Overlay.service";
 import { MENTION_RE, MENTION_RE_GLOBAL } from "../../utils/mentions";
 import * as toastService from "../../services/Toast.service";
 import { dispatchAppEvent } from "../../events";
-import { resolveAttachmentFile, resolveGeneratedImageSrc, resolveThoughtSignature } from "../../utils/blobResolver";
+import { loadFile, loadImageData, loadSignature } from "../../utils/blobResolver";
+import { messageFiles, messageImages, messageReasoning, messageText } from "../../utils/messageContent";
+import { isAiSkipTurnMarker, isSkipTurnMarker, NARRATOR_PERSONALITY_ID } from "../../utils/personalityMarkers";
 import { formatOriginModelLabel } from "../../types/Models";
-
-function resolveChatIndex(element: HTMLElement): number {
-	const attr = element.dataset.chatIndex;
-	if (attr) {
-		const parsed = Number.parseInt(attr, 10);
-		if (!Number.isNaN(parsed)) {
-			return parsed;
-		}
-	}
-
-	const container = element.closest<HTMLDivElement>(".message-container");
-	if (!container) {
-		return -1;
-	}
-
-	return Array.from(container.children).indexOf(element);
-}
 
 function escapeHtml(value: string): string {
 	return value
@@ -42,21 +29,8 @@ function escapeHtml(value: string): string {
 		.replace(/'/g, "&#39;");
 }
 
-const USER_SKIP_TURN_MARKER_TEXT = "__user_skip_turn__";
-const AI_SKIP_TURN_MARKER_TEXT = "__ai_skip_turn__";
-
-function isUserSkipTurnMarker(message: Message): boolean {
-	if (!message.hidden || message.role !== "user") return false;
-	return message.parts.some((part) => (part?.text ?? "").toString() === USER_SKIP_TURN_MARKER_TEXT);
-}
-
-function isAiSkipTurnMarker(message: Message): boolean {
-	if (!message.hidden || message.role !== "model") return false;
-	return message.parts.some((part) => (part?.text ?? "").toString() === AI_SKIP_TURN_MARKER_TEXT);
-}
-
-async function buildSkipNoticeElement(message: Message): Promise<HTMLElement | null> {
-	if (!isUserSkipTurnMarker(message) && !isAiSkipTurnMarker(message)) return null;
+async function buildSkipNoticeElement(message: ChatMessage): Promise<HTMLElement | null> {
+	if (!isSkipTurnMarker(message)) return null;
 
 	const notice = document.createElement("div");
 	notice.className = "skip-notice";
@@ -79,54 +53,24 @@ function getRequestSlugs(debugInfo?: MessageDebugInfo): string[] {
 	return Array.from(new Set(slugs));
 }
 
-async function getMessageDebugInfoForDisplay(message: Message, index: number): Promise<MessageDebugInfo | undefined> {
-	const baseDebugInfo = message.debugInfo;
-	if (!baseDebugInfo || message.role !== "user" || !baseDebugInfo.premiumEndpointEnabled) {
-		return baseDebugInfo;
+/** Request ids are noted on a message after it is shown, so they are looked up in the chat as it is now. */
+function getMessageDebugInfoForDisplay(message: ChatMessage): MessageDebugInfo | undefined {
+	const messages = chatsService.getLoadedMessages(chatsService.getCurrentChatId());
+	const index = messages.findIndex((candidate) => candidate.id === message.id);
+	const debugInfo = messages[index]?.debugInfo ?? message.debugInfo;
+	if (index < 0 || !debugInfo || message.role !== "user" || !debugInfo.premiumEndpointEnabled) {
+		return debugInfo;
 	}
 
-	const existingSlugs = getRequestSlugs(baseDebugInfo);
-	if (existingSlugs.length > 0) {
-		return baseDebugInfo;
+	let slugs = getRequestSlugs(debugInfo);
+	if (slugs.length === 0) {
+		// Not noted on the message itself, so use those of the replies up to the user's next message.
+		const following = messages.slice(index + 1);
+		const end = following.findIndex((next) => !next.hidden && next.role === "user");
+		const replies = end < 0 ? following : following.slice(0, end);
+		slugs = Array.from(new Set(replies.flatMap((reply) => getRequestSlugs(reply.debugInfo))));
 	}
-
-	const currentChat = await chatsService.getCurrentChat();
-	const persistedMessage = currentChat?.content?.[index];
-	const persistedDebugInfo = persistedMessage?.debugInfo ?? baseDebugInfo;
-	const persistedSlugs = getRequestSlugs(persistedDebugInfo);
-	if (persistedSlugs.length > 0) {
-		return {
-			...persistedDebugInfo,
-			requestSlug: persistedDebugInfo.requestSlug ?? persistedSlugs[0],
-			requestSlugs: persistedSlugs
-		};
-	}
-
-	if (!currentChat) {
-		return baseDebugInfo;
-	}
-
-	const downstreamSlugs: string[] = [];
-	for (let nextIndex = index + 1; nextIndex < currentChat.content.length; nextIndex++) {
-		const nextMessage = currentChat.content[nextIndex];
-		if (!nextMessage) continue;
-		if (!nextMessage.hidden && nextMessage.role === "user") {
-			break;
-		}
-
-		downstreamSlugs.push(...getRequestSlugs(nextMessage.debugInfo));
-	}
-
-	const uniqueDownstreamSlugs = Array.from(new Set(downstreamSlugs));
-	if (uniqueDownstreamSlugs.length === 0) {
-		return persistedDebugInfo;
-	}
-
-	return {
-		...persistedDebugInfo,
-		requestSlug: uniqueDownstreamSlugs[0],
-		requestSlugs: uniqueDownstreamSlugs
-	};
+	return slugs.length > 0 ? { ...debugInfo, requestSlug: slugs[0], requestSlugs: slugs } : debugInfo;
 }
 
 async function decorateMentions(html: string): Promise<string> {
@@ -222,50 +166,30 @@ function unwrapMentionsToRaw(html: string): string {
 	return root.innerHTML;
 }
 
-function getVisibleMessagePart(message: Message): Message["parts"][number] | undefined {
-	return message.parts.find((part) => !part.thought) ?? message.parts[0];
-}
+const IMAGE_PLACEHOLDER_ATTRIBUTE = "data-loading";
 
-function getVisibleMessageText(message: Message): string {
-	return message.parts
-		.filter((part) => !part.thought)
-		.map((part) => part.text || "")
-		.join("");
-}
+/** Inline images show at once; the others get their source from showStoredImages(). */
+const imageSource = (image: ImagePart) =>
+	typeof image.data === "string"
+		? `src="data:${escapeHtml(image.mimeType)};base64,${image.data}"`
+		: IMAGE_PLACEHOLDER_ATTRIBUTE;
 
-function getThoughtInlineImages(message: Message): Array<{ data: string; mimeType: string }> {
-	const partImages = (message.parts || [])
-		.filter((part) => part.thought && part.inlineData?.data)
-		.map((part) => ({
-			data: part.inlineData!.data,
-			mimeType: part.inlineData!.mimeType || "image/png"
-		}));
-	const legacyGeneratedImages = (message.generatedImages || [])
-		.filter((img) => img.thought && img.base64)
-		.map((img) => ({ data: img.base64, mimeType: img.mimeType || "image/png" }));
-
-	return [...partImages, ...legacyGeneratedImages];
-}
-
-async function buildThinkingContentHtml(message: Message): Promise<string> {
-	const thinkingText = message.thinking?.trim() ? await helpers.getDecoded(message.thinking || "") : "";
-	const thoughtImages = getThoughtInlineImages(message);
-	const imageHtml = thoughtImages
+async function buildThinkingContentHtml(message: ChatMessage): Promise<string> {
+	const reasoning = messageReasoning(message);
+	const thinkingText = reasoning.trim() ? await helpers.getDecoded(reasoning) : "";
+	const imageHtml = messageImages(message, true)
 		.map(
-			(img) =>
-				`<div class="thought-image-wrapper"><img class="thought-image" src="data:${escapeHtml(img.mimeType)};base64,${img.data}" loading="lazy" /></div>`
+			(image) =>
+				`<div class="thought-image-wrapper"><img class="thought-image" ${imageSource(image)} loading="lazy" /></div>`
 		)
 		.join("");
 
 	return `${thinkingText}${imageHtml ? `<div class="thought-images">${imageHtml}</div>` : ""}`;
 }
 
-export const messageElement = async (message: Message, index: number): Promise<HTMLElement> => {
+export const messageElement = async (message: ChatMessage): Promise<HTMLElement> => {
 	const messageDiv = document.createElement("div");
-	//keep the chat index on the DOM node so that downstream logic (e.g.
-	//regeneration, pruning) can reliably map rendered elements back to
-	//chat.content even when only a slice of messages is in the DOM.
-	messageDiv.dataset.chatIndex = String(index);
+	messageDiv.dataset.messageId = message.id;
 	//add round index for visual grouping in RPG mode
 	if (typeof message.roundIndex === "number") {
 		messageDiv.dataset.roundIndex = String(message.roundIndex);
@@ -273,7 +197,7 @@ export const messageElement = async (message: Message, index: number): Promise<H
 	if (message.hidden) {
 		const skipNotice = await buildSkipNoticeElement(message);
 		if (skipNotice) {
-			skipNotice.dataset.chatIndex = String(index);
+			skipNotice.dataset.messageId = message.id;
 			if (typeof message.roundIndex === "number") {
 				skipNotice.dataset.roundIndex = String(message.roundIndex);
 			}
@@ -283,19 +207,13 @@ export const messageElement = async (message: Message, index: number): Promise<H
 		return messageDiv;
 	}
 	messageDiv.classList.add("message");
-	// NOTE: Thinking (chain-of-thought) is optionally provided by the backend
-	// and stored in message.thinking. It is rendered inside a collapsible
-	// region so it does not overwhelm the main answer. We do not parse it
-	// as Markdown (only escaped) to reduce any accidental HTML injection and
-	// keep its raw reasoning form.
 	const debugButtonMarkup = message.debugInfo
 		? '<button class="btn-message-debug btn-textual material-symbols-outlined" title="Show request debug info">bug_report</button>'
 		: "";
 
 	//user message
 	if (!message.personalityid) {
-		const visiblePart = getVisibleMessagePart(message);
-		const rawInitial = getVisibleMessageText(message);
+		const rawInitial = messageText(message);
 		const initialHtmlRaw = (await helpers.getDecoded(rawInitial)) || "";
 		const initialHtml = await decorateMentions(initialHtmlRaw);
 		messageDiv.innerHTML = `<div class="message-header">
@@ -309,30 +227,13 @@ export const messageElement = async (message: Message, index: number): Promise<H
         </div>
         <div class="message-role-api" style="display: none;">${message.role}</div>
         <div class="message-text">${initialHtml}</div>
-        <div class="attachment-preview-container">
-            ${Array.from(visiblePart?.attachments || [])
-				.map((attachment: File, attachmentIndex: number) => {
-					if (attachment.type.startsWith("image/")) {
-						const hasBlobRef = !!(attachment as any)._blobRef;
-						const needsBlobResolve = hasBlobRef && attachment.size === 0;
-						return `<div class="attachment-container">
-                        <img ${needsBlobResolve ? "" : `src="${URL.createObjectURL(attachment)}"`} alt="${attachment.name}" class="attachment-image" data-attachment-index="${attachmentIndex}">
-                        </div>`;
-					}
-					return `<div class="attachment-container">
-                        <span class="material-symbols-outlined attachment-icon">text_snippet</span>
-                        <div class="attachment-details">
-                            <span class="attachment-name">${attachment.name}</span>
-                            <span class="attachment-type">${attachment.type}</span>
-                        </div>
-                    </div>`;
-				})
-				.join("")}
-        </div>`;
+        <div class="attachment-preview-container"></div>`;
+		const previews = messageDiv.querySelector<HTMLElement>(".attachment-preview-container")!;
+		previews.append(...messageFiles(message).map((file) => attachmentElement(file)));
 	}
 	//model message
 	else {
-		const isNarrator = message.personalityid === "__narrator__";
+		const isNarrator = message.personalityid === NARRATOR_PERSONALITY_ID;
 		const personality: Personality = isNarrator
 			? ({ name: "Narrator", image: "" } as Personality)
 			: (await personalityService.get(String(message.personalityid))) || personalityService.getDefault();
@@ -340,11 +241,11 @@ export const messageElement = async (message: Message, index: number): Promise<H
 		if (isNarrator) {
 			messageDiv.classList.add("message-narrator");
 		}
-		const rawInitial = getVisibleMessageText(message);
+		const rawInitial = messageText(message);
 		const initialHtmlRaw = (await helpers.getDecoded(rawInitial)) || "";
 		const initialHtml = await decorateMentions(initialHtmlRaw);
 		// If we already have generated images, don't show loading spinner even if text is empty
-		const visibleImages = (message.generatedImages || []).filter((img) => !img.thought);
+		const visibleImages = messageImages(message);
 		const hasImages = visibleImages.length > 0;
 		const isLoading = rawInitial.trim().length === 0 && !hasImages;
 		const thinkingContentHtml = await buildThinkingContentHtml(message);
@@ -428,11 +329,10 @@ export const messageElement = async (message: Message, index: number): Promise<H
 					hasImages
 						? visibleImages
 								.map((img, idx) => {
-									const needsBlob = (!img.base64 || img.base64.length === 0) && !!img._blobRef;
-									const src = needsBlob ? "" : `data:${img.mimeType};base64,${img.base64}`;
+									const needsBlob = isBlobReference(img.data);
 									return `
                     <div class="generated-image-wrapper${needsBlob ? " is-loading-blob" : ""}" data-index="${idx}">
-                        <img class="generated-image" ${src ? `src="${src}"` : ""} loading="lazy" />
+                        <img class="generated-image" ${imageSource(img)} loading="lazy" />
                         ${needsBlob ? '<span class="message-spinner blob-spinner"></span>' : ""}
                         <div class="generated-image-overlay">
                             <button type="button" class="btn-textual btn-image-action btn-edit material-symbols-outlined" title="Edit this image" aria-label="Edit this image">edit</button>
@@ -463,11 +363,11 @@ export const messageElement = async (message: Message, index: number): Promise<H
 					}
 				});
 			}
-			if (message.groundingContent) {
+			if (message.grounding) {
 				const shadow = messageDiv
 					.querySelector<HTMLElement>(".message-grounding-rendered-content")!
 					.attachShadow({ mode: "open" });
-				shadow.innerHTML = message.groundingContent;
+				shadow.innerHTML = message.grounding;
 				// Search suggestion markup does not always include a carousel.
 				const carousel = shadow.querySelector<HTMLDivElement>(".carousel");
 				if (carousel) carousel.style.scrollbarWidth = "unset";
@@ -478,316 +378,205 @@ export const messageElement = async (message: Message, index: number): Promise<H
 	enhanceCodeBlocks(messageDiv);
 	setupPersonaSwitching(messageDiv, message);
 
-	setupMessageRegeneration(messageDiv, index);
-	setupMessageDebug(messageDiv, message, index);
+	setupMessageRegeneration(messageDiv, message.id);
+	setupMessageDebug(messageDiv, message);
 	setupMessageClipboard(messageDiv);
-	setupMessageEditing(messageDiv);
+	setupMessageEditing(messageDiv, message);
 	setupGeneratedImageInteractions(messageDiv);
 
-	// Lazily resolve any blob-backed user attachment previews (async, non-blocking)
-	resolveBlobAttachmentPreviews(messageDiv, message);
+	// Not awaited, so the message shows while its media is downloaded.
+	showStoredImages(messageDiv, message);
 
-	// Lazily resolve any blob-referenced images (async, non-blocking)
-	if (Array.isArray(message.generatedImages) && message.generatedImages.length > 0) {
-		resolveBlobImages(messageDiv, message);
+	// Signatures are cached by the time the user sends a message.
+	for (const part of message.content) {
+		if ("signature" in part && isBlobReference(part.signature)) void loadSignature(part.signature);
 	}
-
-	// Pre-warm thought signature blobs in the background so they're cached
-	// by the time the user sends a message (no DOM update needed).
-	prefetchThoughtSignatures(message);
 
 	return messageDiv;
 };
 
-function setupMessageDebug(messageElement: HTMLElement, message: Message, index: number) {
+/** An attachment as shown in a message, with a button to remove it while the message is edited. */
+function attachmentElement(file: FilePart, onRemove?: () => void): HTMLElement {
+	const container = document.createElement("div");
+	container.classList.add("attachment-container");
+
+	if (file.mimeType.startsWith("image/")) {
+		const image = document.createElement("img");
+		image.alt = file.name;
+		image.classList.add("attachment-image");
+		if (isBlobReference(file.data)) {
+			const settled = keepScrolledToBottom();
+			void loadFile(file).then(async (loaded) => {
+				if (loaded) {
+					image.src = URL.createObjectURL(loaded);
+					await waitForImageLoadOrError(image);
+				} else {
+					image.classList.add("attachment-image-error");
+				}
+				settled();
+			});
+		} else {
+			image.src = URL.createObjectURL(file.data);
+		}
+		container.append(image);
+	} else {
+		const icon = document.createElement("span");
+		icon.classList.add("material-symbols-outlined", "attachment-icon");
+		icon.textContent = "text_snippet";
+
+		const details = document.createElement("div");
+		details.classList.add("attachment-details");
+		const name = document.createElement("span");
+		name.classList.add("attachment-name");
+		name.textContent = file.name;
+		const type = document.createElement("span");
+		type.classList.add("attachment-type");
+		type.textContent = file.mimeType;
+		details.append(name, type);
+		container.append(icon, details);
+	}
+
+	if (onRemove) {
+		container.classList.add("editable-attachment");
+		const removeButton = document.createElement("button");
+		removeButton.classList.add("btn-textual", "material-symbols-outlined", "btn-remove-attachment");
+		removeButton.textContent = "close";
+		removeButton.addEventListener("click", onRemove);
+		container.append(removeButton);
+	}
+	return container;
+}
+
+function setupMessageDebug(messageElement: HTMLElement, message: ChatMessage) {
 	const debugButtons = messageElement.querySelectorAll<HTMLButtonElement>(".btn-message-debug");
 	if (debugButtons.length === 0) return;
 
 	debugButtons.forEach((debugButton) => {
-		debugButton.addEventListener(
-			"click",
-			(event) =>
-				void (async () => {
-					event.preventDefault();
-					event.stopPropagation();
-					const debugInfo = await getMessageDebugInfoForDisplay(message, index);
-					overlayService.showMessageDebugModal(debugInfo);
-				})()
-		);
+		debugButton.addEventListener("click", (event) => {
+			event.preventDefault();
+			event.stopPropagation();
+			overlayService.showMessageDebugModal(getMessageDebugInfoForDisplay(message));
+		});
 	});
 }
 
-function setupMessageEditing(messageElement: HTMLElement) {
-	const editButton = messageElement.querySelector<HTMLButtonElement>(".btn-edit");
-	const saveButton = messageElement.querySelector<HTMLButtonElement>(".btn-save");
+function setupMessageEditing(messageElm: HTMLElement, message: ChatMessage) {
+	const editButton = messageElm.querySelector<HTMLButtonElement>(".btn-edit");
+	const saveButton = messageElm.querySelector<HTMLButtonElement>(".btn-save");
 	const messageText =
-		messageElement.querySelector<HTMLElement>(".message-text-content") ||
-		messageElement.querySelector<HTMLElement>(".message-text");
+		messageElm.querySelector<HTMLElement>(".message-text-content") ||
+		messageElm.querySelector<HTMLElement>(".message-text");
 
 	if (!editButton || !saveButton || !messageText) return;
 
-	let originalAttachments: FileList | File[] | undefined;
-	let editingAttachments: File[] = [];
+	const attachments = messageElm.querySelector<HTMLElement>(".attachment-preview-container");
+	let editedFiles: FilePart[] = [];
 
-	// Handle edit button click
-	editButton.addEventListener(
-		"click",
-		() =>
-			void (async () => {
-				// Store original content to allow cancellation
-				messageText.dataset.originalContent = unwrapMentionsToRaw(messageText.innerHTML);
+	const showEditedFiles = () => {
+		attachments?.replaceChildren(
+			...editedFiles.map((file) =>
+				attachmentElement(file, () => {
+					editedFiles = editedFiles.filter((other) => other !== file);
+					showEditedFiles();
+				})
+			)
+		);
+	};
 
-				// Remove code block chrome before entering edit mode
-				stripCodeBlockEnhancements(messageText);
+	editButton.addEventListener("click", () => {
+		// Store original content to allow cancellation
+		messageText.dataset.originalContent = unwrapMentionsToRaw(messageText.innerHTML);
 
-				// Get current message's attachments
-				const messageIndex = resolveChatIndex(messageElement);
-				if (messageIndex >= 0) {
-					const currentChat = await chatsService.getCurrentChat();
-					if (currentChat && currentChat.content[messageIndex]) {
-						originalAttachments = getVisibleMessagePart(currentChat.content[messageIndex])?.attachments;
-						editingAttachments = originalAttachments ? Array.from(originalAttachments) : [];
-					}
-				}
+		// Remove code block chrome before entering edit mode
+		stripCodeBlockEnhancements(messageText);
 
-				// Enable editing
-				messageText.setAttribute("contenteditable", "true");
-				messageText.innerText =
-					parserService.parseHtmlToMarkdown(unwrapMentionsToRaw(messageText.innerHTML)) || ""; // Convert HTML to Markdown for editing
-				messageText.focus();
+		messageText.setAttribute("contenteditable", "true");
+		messageText.innerText = parserService.parseHtmlToMarkdown(unwrapMentionsToRaw(messageText.innerHTML)) || ""; // Convert HTML to Markdown for editing
+		messageText.focus();
 
-				// Show editable attachments
-				const attachmentContainer = messageElement.querySelector<HTMLElement>(".attachment-preview-container");
-				if (attachmentContainer && editingAttachments.length > 0) {
-					// Clear current attachment display and show editable version
-					attachmentContainer.innerHTML = "";
-					editingAttachments.forEach((attachment, index) => {
-						const container = document.createElement("div");
-						container.classList.add("attachment-container", "editable-attachment");
+		editedFiles = messageFiles(message);
+		showEditedFiles();
 
-						if (attachment.type.startsWith("image/")) {
-							const img = document.createElement("img");
-							img.src = URL.createObjectURL(attachment);
-							img.alt = attachment.name;
-							img.classList.add("attachment-image");
-							container.appendChild(img);
-						} else {
-							const fileIcon = document.createElement("span");
-							fileIcon.classList.add("material-symbols-outlined", "attachment-icon");
-							fileIcon.textContent = "text_snippet";
+		editButton.style.display = "none";
+		saveButton.style.display = "inline-block";
+	});
 
-							const fileDetailsDiv = document.createElement("div");
-							fileDetailsDiv.classList.add("attachment-details");
-
-							const fileName = document.createElement("span");
-							fileName.classList.add("attachment-name");
-							fileName.textContent = attachment.name;
-
-							const fileType = document.createElement("span");
-							fileType.classList.add("attachment-type");
-							fileType.textContent = attachment.type;
-
-							fileDetailsDiv.appendChild(fileName);
-							fileDetailsDiv.appendChild(fileType);
-							container.appendChild(fileIcon);
-							container.appendChild(fileDetailsDiv);
-						}
-
-						// Add remove button for editing
-						const removeButton = document.createElement("button");
-						removeButton.classList.add("btn-textual", "material-symbols-outlined", "btn-remove-attachment");
-						removeButton.textContent = "close";
-						removeButton.addEventListener("click", () => {
-							// Remove from editingAttachments array
-							editingAttachments.splice(index, 1);
-							container.remove();
-							// Re-render all attachments with updated indices
-							rerenderEditingAttachments();
-						});
-						container.appendChild(removeButton);
-						attachmentContainer.appendChild(container);
-					});
-				}
-
-				// Show save button, hide edit button
-				editButton.style.display = "none";
-				saveButton.style.display = "inline-block";
-			})()
-	);
-
-	function rerenderEditingAttachments() {
-		const attachmentContainer = messageElement.querySelector<HTMLElement>(".attachment-preview-container");
-		if (!attachmentContainer) return;
-
-		attachmentContainer.innerHTML = "";
-		editingAttachments.forEach((attachment, index) => {
-			const container = document.createElement("div");
-			container.classList.add("attachment-container", "editable-attachment");
-
-			if (attachment.type.startsWith("image/")) {
-				const img = document.createElement("img");
-				img.src = URL.createObjectURL(attachment);
-				img.alt = attachment.name;
-				img.classList.add("attachment-image");
-				container.appendChild(img);
-			} else {
-				const fileIcon = document.createElement("span");
-				fileIcon.classList.add("material-symbols-outlined", "attachment-icon");
-				fileIcon.textContent = "text_snippet";
-
-				const fileDetailsDiv = document.createElement("div");
-				fileDetailsDiv.classList.add("attachment-details");
-
-				const fileName = document.createElement("span");
-				fileName.classList.add("attachment-name");
-				fileName.textContent = attachment.name;
-
-				const fileType = document.createElement("span");
-				fileType.classList.add("attachment-type");
-				fileType.textContent = attachment.type;
-
-				fileDetailsDiv.appendChild(fileName);
-				fileDetailsDiv.appendChild(fileType);
-				container.appendChild(fileIcon);
-				container.appendChild(fileDetailsDiv);
-			}
-
-			// Add remove button for editing
-			const removeButton = document.createElement("button");
-			removeButton.classList.add("btn-textual", "material-symbols-outlined", "btn-remove-attachment");
-			removeButton.textContent = "close";
-			removeButton.addEventListener("click", () => {
-				// Remove from editingAttachments array
-				editingAttachments.splice(index, 1);
-				rerenderEditingAttachments();
-			});
-			container.appendChild(removeButton);
-			attachmentContainer.appendChild(container);
-		});
-	}
-
-	// Handle save button click
 	saveButton.addEventListener(
 		"click",
 		() =>
 			void (async () => {
-				const markdownContent = messageText.innerText!;
-				const markdownWithMentions = unwrapMentionsToRaw(markdownContent);
-				messageText.innerHTML = (await parserService.parseMarkdownToHtml(markdownWithMentions)) || ""; // Convert Markdown back to HTML
-				messageText.innerHTML = await decorateMentions(messageText.innerHTML);
-				hljs.highlightAll(); // Reapply syntax highlighting
-				enhanceCodeBlocks(messageElement);
-
-				// Disable editing
-				messageText.removeAttribute("contenteditable");
-
-				// Show save button, hide edit button
-				editButton.style.display = "inline-block";
-				saveButton.style.display = "none";
-
-				// Get the message index to update the correct message in chat history
-				const messageIndex = resolveChatIndex(messageElement);
-				if (messageIndex < 0) {
-					console.error("Unable to resolve chat index during save");
-					return;
+				if (saveButton.disabled) return;
+				saveButton.disabled = true;
+				try {
+					const text = unwrapMentionsToRaw(messageText.innerText);
+					const updated = (await saveEditedMessage(message, text, editedFiles)) ?? message;
+					messageElm.replaceWith(await messageElement(updated));
+					hljs.highlightAll();
+				} catch (error) {
+					// The message stays in edit mode, so nothing the user wrote is lost.
+					console.error("Failed to save an edited message", error);
+					const isOutdated = error instanceof ChatChangeError;
+					toastService.danger({
+						title: "Save Failed",
+						text: isOutdated
+							? `${error.message} Your edit was not saved.`
+							: "Failed to save your edited message. Please try again.",
+						actions: isOutdated ? [{ label: "Show the newer version", onClick: reloadOpenChat }] : []
+					});
+				} finally {
+					saveButton.disabled = false;
 				}
-
-				// Update the chat history in database with both text and attachments
-				await updateMessageInDatabase(markdownWithMentions, messageIndex, editingAttachments);
-
-				// Re-render the message element to show the updated attachments without edit buttons
-				const currentChat = await chatsService.getCurrentChat();
-				if (currentChat && currentChat.content[messageIndex]) {
-					const updatedMessage = currentChat.content[messageIndex];
-					// Import the module to get a reference to the function
-					const { messageElement: createMessageElementFunction } = await import("./message");
-					const newMessageElement = await createMessageElementFunction(updatedMessage, messageIndex);
-
-					messageElement.replaceWith(newMessageElement);
-				}
-				hljs.highlightAll(); // Reapply syntax highlighting
 			})()
 	);
 
-	// Handle keydown events in the editable message
 	messageText.addEventListener("keydown", (e) => {
-		const isMobile = settingsService.isMobile();
+		if (messageText.getAttribute("contenteditable") !== "true") return;
 		// Save on Enter key (without shift for newlines)
-		if (e.key === "Enter" && !e.shiftKey && !isMobile) {
+		if (e.key === "Enter" && !e.shiftKey && !settingsService.isMobile()) {
 			e.preventDefault();
 			saveButton.click();
 		}
 
-		// Cancel on Escape key
 		if (e.key === "Escape") {
 			messageText.innerHTML = messageText.dataset.originalContent || "";
-			enhanceCodeBlocks(messageElement);
+			enhanceCodeBlocks(messageElm);
 			messageText.removeAttribute("contenteditable");
 			editButton.style.display = "inline-block";
 			saveButton.style.display = "none";
-
-			// Restore original attachments display
-			const attachmentContainer = messageElement.querySelector<HTMLElement>(".attachment-preview-container");
-			if (attachmentContainer && originalAttachments) {
-				attachmentContainer.innerHTML = "";
-				Array.from(originalAttachments).forEach((attachment: File) => {
-					const container = document.createElement("div");
-					container.classList.add("attachment-container");
-
-					if (attachment.type.startsWith("image/")) {
-						const img = document.createElement("img");
-						img.src = URL.createObjectURL(attachment);
-						img.alt = attachment.name;
-						img.classList.add("attachment-image");
-						container.appendChild(img);
-					} else {
-						const fileIcon = document.createElement("span");
-						fileIcon.classList.add("material-symbols-outlined", "attachment-icon");
-						fileIcon.textContent = "text_snippet";
-
-						const fileDetailsDiv = document.createElement("div");
-						fileDetailsDiv.classList.add("attachment-details");
-
-						const fileName = document.createElement("span");
-						fileName.classList.add("attachment-name");
-						fileName.textContent = attachment.name;
-
-						const fileType = document.createElement("span");
-						fileType.classList.add("attachment-type");
-						fileType.textContent = attachment.type;
-
-						fileDetailsDiv.appendChild(fileName);
-						fileDetailsDiv.appendChild(fileType);
-						container.appendChild(fileIcon);
-						container.appendChild(fileDetailsDiv);
-					}
-
-					attachmentContainer.appendChild(container);
-				});
-			}
+			attachments?.replaceChildren(...messageFiles(message).map((file) => attachmentElement(file)));
 		}
 	});
 }
 
-function copyRuntimeFileMetadata(source: File, target: File): void {
-	for (const key of Object.keys(source as any)) {
-		(target as any)[key] = (source as any)[key];
-	}
+function reloadOpenChat(dismiss: () => void): void {
+	const chatId = chatsService.getCurrentChatId();
+	if (chatId) void chatsService.loadChat(chatId);
+	dismiss();
 }
 
-function filesToFileList(files: File[]): FileList {
-	const transfer = new DataTransfer();
-	for (const file of files) {
-		transfer.items.add(file);
-	}
-	files.forEach((file, index) => {
-		const clonedFile = transfer.files[index] as File | undefined;
-		if (clonedFile) copyRuntimeFileMetadata(file, clonedFile);
-	});
-	return transfer.files;
+/** Returns the message as saved, or undefined when there was nothing to save. */
+async function saveEditedMessage(
+	message: ChatMessage,
+	text: string,
+	files: FilePart[]
+): Promise<ChatMessage | undefined> {
+	const chatId = chatsService.getCurrentChatId();
+	if (!chatId || !text) return undefined;
+
+	const change = (current: ChatMessage): ChatMessage => {
+		const firstText = current.content.findIndex((part) => part.type === "text");
+		const content = current.content.flatMap((part, index) => {
+			if (part.type === "text") return index === firstText ? { ...part, text } : [];
+			return part.type === "file" ? [] : part;
+		});
+		if (firstText < 0) content.push({ type: "text", text });
+		return { ...current, content: [...content, ...files] };
+	};
+	await chatsService.changeChat(chatId, { edit: [{ id: message.id, change }] });
+	return chatsService.getLoadedMessages(chatId).find((saved) => saved.id === message.id);
 }
 
-function setupMessageRegeneration(messageElement: HTMLElement, index: number) {
+function setupMessageRegeneration(messageElement: HTMLElement, messageId: string) {
 	const refreshButton = messageElement.querySelector<HTMLButtonElement>(".btn-refresh");
 	if (!refreshButton) {
 		console.error("Refresh button not found");
@@ -810,12 +599,15 @@ function setupMessageRegeneration(messageElement: HTMLElement, index: number) {
 							title: "Regenerating",
 							text: "Deleting following messages and regenerating. This can take a while for long chats."
 						});
-						await messageService.regenerate(index);
+						await messageService.regenerate(messageId);
 					} catch (error) {
 						console.error("Failed to regenerate message", error);
 						toastService.danger({
 							title: "Regeneration failed",
-							text: "An unexpected error occurred while regenerating the message."
+							text:
+								error instanceof ChatChangeError
+									? error.message
+									: "An unexpected error occurred while regenerating the message."
 						});
 					} finally {
 						refreshButton.disabled = false;
@@ -864,51 +656,6 @@ function setupMessageClipboard(messageElement: HTMLElement) {
 				}
 			})()
 	);
-}
-
-async function updateMessageInDatabase(markdownContent: string, messageIndex: number, attachments?: File[]) {
-	try {
-		const currentChat = await chatsService.getCurrentChat();
-		if (!currentChat || !markdownContent) return;
-
-		const nextAttachments = attachments === undefined ? undefined : filesToFileList(attachments);
-
-		const didUpdate = await chatsService.mutateChat(currentChat.id, (chat) => {
-			const targetMessage = chat.content[messageIndex];
-			if (!targetMessage) return undefined;
-
-			const visiblePartIndex = targetMessage.parts.findIndex((part) => !part.thought);
-			const visiblePart = visiblePartIndex >= 0 ? targetMessage.parts[visiblePartIndex] : undefined;
-
-			if (!visiblePart) {
-				targetMessage.parts.push({ text: markdownContent });
-			} else {
-				visiblePart.text = markdownContent;
-				targetMessage.parts = targetMessage.parts.filter(
-					(part, index) => part.thought || index === visiblePartIndex
-				);
-			}
-
-			if (nextAttachments !== undefined) {
-				const nextVisiblePart = targetMessage.parts.find((part) => !part.thought);
-				if (!nextVisiblePart) {
-					targetMessage.parts.push({ text: "", attachments: nextAttachments });
-				} else {
-					nextVisiblePart.attachments = nextAttachments;
-				}
-			}
-
-			chat.lastModified = new Date();
-			return true;
-		});
-		if (!didUpdate) return;
-	} catch (error) {
-		console.error("Error updating message in database:", error);
-		toastService.danger({
-			title: "Save Failed",
-			text: "Failed to save your edited message. Please try again."
-		});
-	}
 }
 
 // Adds overlay button interactions (download + expand + edit + attach) & a lightweight lightbox
@@ -1044,7 +791,7 @@ function setupGeneratedImageInteractions(root: HTMLElement) {
 	});
 }
 
-function setupPersonaSwitching(container: HTMLElement, message: Message): void {
+function setupPersonaSwitching(container: HTMLElement, message: ChatMessage): void {
 	const personalityId = message.personalityid;
 	if (!personalityId) {
 		return;
@@ -1118,26 +865,6 @@ function findPersonaInput(personalityId: string): HTMLInputElement | null {
 	return null;
 }
 
-/**
- * Pre-warm thought signature blobs in the background so they're already
- * cached in memory by the time the user sends a new message.
- * No DOM updates — purely a cache-warming pass.
- */
-function prefetchThoughtSignatures(message: Message): void {
-	// Parts
-	for (const part of message.parts || []) {
-		if (part._thoughtSignatureRef) {
-			void resolveThoughtSignature(part);
-		}
-	}
-	// Generated images
-	for (const img of message.generatedImages || []) {
-		if (img._thoughtSignatureRef) {
-			void resolveThoughtSignature(img);
-		}
-	}
-}
-
 function isScrolledToBottom(): boolean {
 	const container = document.querySelector<HTMLDivElement>("#scrollable-chat-container");
 	if (!container) return false;
@@ -1145,10 +872,12 @@ function isScrolledToBottom(): boolean {
 	return container.scrollHeight - container.scrollTop - container.clientHeight < threshold;
 }
 
-function scrollToBottomIfNeeded(wasAtBottom: boolean): void {
-	if (wasAtBottom) {
-		helpers.messageContainerScrollToBottom(true);
-	}
+/** Call before media changes a message's height, and the returned function once it has. */
+function keepScrolledToBottom(): () => void {
+	const wasAtBottom = isScrolledToBottom();
+	return () => {
+		if (wasAtBottom) helpers.messageContainerScrollToBottom(true);
+	};
 }
 
 function waitForImageLoadOrError(imgEl: HTMLImageElement): Promise<void> {
@@ -1163,142 +892,36 @@ function waitForImageLoadOrError(imgEl: HTMLImageElement): Promise<void> {
 	});
 }
 
-/**
- * Lazily resolve any blob-referenced generated images in a rendered message.
- * Downloads, decrypts, and populates the <img> src once the blob is ready.
- * Non-blocking — fires and forgets so the message DOM is returned immediately.
- */
-function resolveBlobImages(messageDiv: HTMLElement, message: Message): void {
-	const images = message.generatedImages;
-	if (!images) return;
-
-	const wrappers = messageDiv.querySelectorAll<HTMLElement>(".generated-image-wrapper");
-	const pending: Array<{ img: GeneratedImage; wrapper: HTMLElement; imgEl: HTMLImageElement }> = [];
-
-	for (let i = 0; i < images.length; i++) {
-		const img = images[i];
-		if (img.base64 && img.base64.length > 0) continue; // Already inline
-		if (!img._blobRef) continue; // No ref to resolve
-
-		const wrapper = wrappers[i];
-		const imgEl = wrapper?.querySelector<HTMLImageElement>(".generated-image");
-		if (!imgEl) continue;
-
-		pending.push({ img, wrapper, imgEl });
-	}
-
-	if (pending.length === 0) return;
-
-	const wasAtBottom = isScrolledToBottom();
-	let remaining = pending.length;
-	const markDone = () => {
-		remaining -= 1;
-		if (remaining === 0) {
-			scrollToBottomIfNeeded(wasAtBottom);
+/** Downloads the images that are kept in encrypted storage and shows each once it is there. */
+function showStoredImages(messageDiv: HTMLElement, message: ChatMessage): void {
+	const show = async (image: ImagePart, element: HTMLImageElement | undefined) => {
+		if (!element || !isBlobReference(image.data)) return;
+		const settled = keepScrolledToBottom();
+		const data = await loadImageData(image);
+		if (data) {
+			element.src = `data:${image.mimeType};base64,${data}`;
+			await waitForImageLoadOrError(element);
 		}
-	};
+		element.removeAttribute(IMAGE_PLACEHOLDER_ATTRIBUTE);
 
-	for (const { img, wrapper, imgEl } of pending) {
-		const spinner = wrapper.querySelector(".blob-spinner");
-
-		void resolveGeneratedImageSrc(img).then((dataUri: string) => {
-			if (dataUri) {
-				const settle = waitForImageLoadOrError(imgEl);
-				imgEl.src = dataUri;
-
-				void settle.finally(() => {
-					wrapper.classList.remove("is-loading-blob");
-					if (imgEl.naturalWidth > 0) {
-						spinner?.remove();
-					} else {
-						wrapper.classList.add("blob-load-error");
-						if (spinner) {
-							spinner.textContent = "Image unavailable";
-							spinner.classList.remove("message-spinner");
-							spinner.classList.add("blob-error-label");
-						}
-					}
-					markDone();
-				});
-			} else {
-				wrapper.classList.remove("is-loading-blob");
-				wrapper.classList.add("blob-load-error");
-				if (spinner) {
-					spinner.textContent = "Image unavailable";
-					spinner.classList.remove("message-spinner");
-					spinner.classList.add("blob-error-label");
-				}
-				markDone();
+		const wrapper = element.closest(".generated-image-wrapper");
+		const spinner = wrapper?.querySelector(".blob-spinner");
+		wrapper?.classList.remove("is-loading-blob");
+		if (data && element.naturalWidth > 0) {
+			spinner?.remove();
+		} else {
+			wrapper?.classList.add("blob-load-error");
+			if (spinner) {
+				spinner.textContent = "Image unavailable";
+				spinner.classList.remove("message-spinner");
+				spinner.classList.add("blob-error-label");
 			}
-		});
-	}
-}
-
-/**
- * Resolve blob-backed attachment image previews in user messages.
- *
- * Cloud-synced messages using blob references deserialize attachments as
- * placeholder Files (size 0) with an attached _blobRef. This function resolves
- * those placeholders to real Files and updates the preview <img> src.
- */
-function resolveBlobAttachmentPreviews(messageDiv: HTMLElement, message: Message): void {
-	if (message.personalityid) return; // user messages only
-
-	const firstPart = getVisibleMessagePart(message);
-	if (!firstPart?.attachments || firstPart.attachments.length === 0) return;
-
-	const attachments = Array.from(firstPart.attachments);
-	const imageEls = messageDiv.querySelectorAll<HTMLImageElement>(".attachment-image[data-attachment-index]");
-	if (imageEls.length === 0) return;
-
-	const pending: Array<{ idx: number; imgEl: HTMLImageElement; original: File }> = [];
-
-	imageEls.forEach((imgEl) => {
-		const idxRaw = imgEl.dataset.attachmentIndex;
-		const idx = idxRaw ? Number(idxRaw) : -1;
-		if (idx < 0 || idx >= attachments.length) return;
-
-		const original = attachments[idx];
-		const hasBlobRef = !!(original as any)._blobRef;
-		if (!hasBlobRef || original.size > 0) return;
-
-		pending.push({ idx, imgEl, original });
-	});
-
-	if (pending.length === 0) return;
-
-	const wasAtBottom = isScrolledToBottom();
-	let remaining = pending.length;
-	const markDone = () => {
-		remaining -= 1;
-		if (remaining === 0) {
-			scrollToBottomIfNeeded(wasAtBottom);
 		}
+		settled();
 	};
 
-	pending.forEach(({ idx, imgEl, original }) => {
-		resolveAttachmentFile(original)
-			.then((resolved: File) => {
-				if (!resolved || resolved.size === 0) {
-					imgEl.classList.add("attachment-image-error");
-					markDone();
-					return;
-				}
-
-				// Update preview src
-				const settle = waitForImageLoadOrError(imgEl);
-				imgEl.src = URL.createObjectURL(resolved);
-
-				// Replace placeholder in message object so downstream logic
-				// (e.g. edit/save/regenerate paths) sees a real File.
-				attachments[idx] = resolved;
-				firstPart.attachments = filesToFileList(attachments);
-
-				void settle.finally(markDone);
-			})
-			.catch(() => {
-				imgEl.classList.add("attachment-image-error");
-				markDone();
-			});
-	});
+	const generated = messageDiv.querySelectorAll<HTMLImageElement>(".generated-image");
+	messageImages(message).forEach((image, index) => void show(image, generated[index]));
+	const thoughts = messageDiv.querySelectorAll<HTMLImageElement>(".thought-image");
+	messageImages(message, true).forEach((image, index) => void show(image, thoughts[index]));
 }

@@ -7,7 +7,7 @@
 
 import hljs from "highlight.js";
 
-import type { Message } from "../types/Message";
+import type { ChatMessage, ReasoningPart } from "../types/ChatMessage";
 import type { DbChat } from "../types/Chat";
 import type { GenerateReply, GenerateRequest } from "../types/Generate";
 import {
@@ -30,9 +30,20 @@ import * as chatsService from "./Chats.service";
 import * as helpers from "../utils/helpers";
 import { getUserProfile } from "./Supabase.service";
 import { parseMarkdownToHtml } from "./Parser.service";
-import { messageElement } from "../components/dynamic/message";
 
-import { NARRATOR_PERSONALITY_ID, isPersonalityMarker, isLegacyPersonalityIntro } from "../utils/personalityMarkers";
+import {
+	NARRATOR_PERSONALITY_ID,
+	createSkipTurnMarker,
+	getMarkedPersonalityId,
+	isAiSkipTurnMarker,
+	isLegacyPersonalityIntro,
+	isSkipTurnMarker,
+	isUserSkipTurnMarker
+} from "../utils/personalityMarkers";
+import { ensureThinkingUi } from "../utils/chatHistoryBuilder";
+import type { NewMessage } from "../utils/messageContent";
+import { findMessageElement } from "../utils/messageElements";
+import { createMessageId } from "../utils/messageIds";
 
 import {
 	buildGroupChatRosterSystemPrompt,
@@ -44,29 +55,23 @@ import { buildGroupChatHistory } from "../utils/groupChatHistory";
 import { dispatchAppEvent } from "../events";
 
 import {
-	addRequestSlug,
 	startGeneration,
 	endGeneration,
 	endGenerationIfCurrent,
+	finalizeResponseElement,
 	insertMessage,
-	persistMessagesToChat,
-	getChatForWrite,
 	getSystemPromptText,
-	createModelPlaceholderMessage,
 	createModelErrorMessage,
+	createUserMessage,
 	buildMessageDebugInfo,
 	buildUserMessageDebugInfo,
-	showGeminiBlockedToast,
-	ensureThinkingUiOnMessageElement,
-	withRequestSlugsOf
+	noteRequests,
+	showGeminiBlockedToast
 } from "./Message.service";
 
 // ================================================================================
 // CONSTANTS
 // ================================================================================
-
-export const USER_SKIP_TURN_MARKER_TEXT = "__user_skip_turn__";
-const AI_SKIP_TURN_MARKER_TEXT = "__ai_skip_turn__";
 
 const GROUP_TURN_DECISION_SCHEMA = {
 	type: "object",
@@ -112,7 +117,7 @@ export async function sendGroupChatRpg(args: RpgInputArgs): Promise<HTMLElement 
 		}
 
 		// Refresh working chat
-		const workingChat = await getChatForWrite(ctx.chatId);
+		const workingChat = await chatsService.getChatWithMessages(ctx.chatId);
 		if (!workingChat) {
 			endGeneration(ctx.chatId);
 			return;
@@ -158,7 +163,7 @@ export async function sendGroupChatRpg(args: RpgInputArgs): Promise<HTMLElement 
 
 			executedAiTurns += 1;
 
-			const updatedChat = await getChatForWrite(ctx.chatId);
+			const updatedChat = await chatsService.getChatWithMessages(ctx.chatId);
 			if (!updatedChat) {
 				endGeneration(ctx.chatId);
 				return userElm;
@@ -201,16 +206,15 @@ export async function sendGroupChatRpg(args: RpgInputArgs): Promise<HTMLElement 
 async function buildRpgContext(args: RpgInputArgs): Promise<RpgContext | null> {
 	const settings = settingsService.getSettings();
 
-	let workingChat = args.targetChatId
-		? await getChatForWrite(args.targetChatId)
-		: await chatsService.getCurrentChat();
+	const targetChatId = args.targetChatId ?? chatsService.getCurrentChatId();
+	let workingChat = targetChatId ? await chatsService.getChatWithMessages(targetChatId) : undefined;
 	if (!workingChat) {
 		console.error("Group chat send called without an active chat");
 		return null;
 	}
 
-	const groupChat = (workingChat as any).groupChat as any;
-	const rpg = groupChat?.rpg as any;
+	const groupChat = workingChat.groupChat;
+	const rpg = groupChat?.rpg;
 	const turnOrder: string[] = Array.isArray(rpg?.turnOrder) ? rpg.turnOrder : [];
 	const scenarioPrompt: string = (rpg?.scenarioPrompt ?? "").toString();
 	const narratorEnabled: boolean = !!rpg?.narratorEnabled;
@@ -251,8 +255,6 @@ async function buildRpgContext(args: RpgInputArgs): Promise<RpgContext | null> {
 			settings,
 			workingChat,
 			currentRoundIndex,
-			rootUserMessageIndex: undefined,
-			rootUserMessageRef: undefined,
 			turnOrder,
 			scenarioPrompt,
 			narratorEnabled,
@@ -275,38 +277,17 @@ function isViewingChat(chatId: string): boolean {
 }
 
 /** Saves an AI or narrator message, and notes its request on the user message that started the turn. */
-async function persistReply(
-	ctx: RpgContext,
-	message: Message,
-	requestSlug?: string
-): Promise<{ startIndex: number } | null> {
-	const { rootUserMessageIndex: rootIndex, rootUserMessageRef: root } = ctx;
-	addRequestSlug(root, requestSlug);
-	const updates = root && rootIndex !== undefined && requestSlug ? [withRequestSlugsOf(root, rootIndex)] : [];
-	return await persistMessagesToChat(ctx.chatId, [message], updates);
+async function saveReply(ctx: RpgContext, message: NewMessage, requestSlug?: string): Promise<ChatMessage> {
+	const edit = ctx.rootUserMessage && requestSlug ? noteRequests(ctx.rootUserMessage.id, [requestSlug]) : [];
+	const [saved] = await chatsService.appendMessages(ctx.chatId, [message], { edit });
+	return saved;
 }
 
-async function replacePlaceholderWithPersistedMessage(args: {
-	chatId: string;
-	messageIndex: number;
-	message: Message;
-	placeholderElm?: HTMLElement;
-}): Promise<void> {
-	if (!isViewingChat(args.chatId)) return;
-
-	const connectedTarget = args.placeholderElm?.isConnected
-		? args.placeholderElm
-		: document.querySelector<HTMLElement>(`[data-chat-index="${args.messageIndex}"]`);
-
-	const newElm = await messageElement(args.message, args.messageIndex);
-	if (connectedTarget) {
-		connectedTarget.replaceWith(newElm);
-	} else {
-		await insertMessage(args.message, args.messageIndex);
-	}
-
+/** Shows a turn's message as it was saved. */
+async function showSavedTurn(ctx: RpgContext, message: ChatMessage, placeholderElm?: HTMLElement): Promise<void> {
+	if (!isViewingChat(ctx.chatId)) return;
+	await finalizeResponseElement({ chatId: ctx.chatId, responseElement: placeholderElm, message });
 	hljs.highlightAll();
-	helpers.messageContainerScrollToBottom(true);
 }
 
 function calculateCurrentRoundIndex(chat: DbChat, effectiveOrder: string[]): number {
@@ -319,15 +300,15 @@ function calculateCurrentRoundIndex(chat: DbChat, effectiveOrder: string[]): num
 
 	const anyNonNarratorTurnInMaxRound = chatContent.some((m) => {
 		if (!m || m.roundIndex !== maxRoundIndex) return false;
-		if (isPersonalityMarker(m)) return false;
+		if (getMarkedPersonalityId(m)) return false;
 		if (isLegacyPersonalityIntro(m)) return false;
 
-		if (isUserSkipTurnMarker(m as Message)) return true;
+		if (isUserSkipTurnMarker(m)) return true;
 
 		if (m.hidden) return false;
 
 		if (m.role === "user") return true;
-		if (m.role === "model" && m.personalityid === NARRATOR_PERSONALITY_ID) return false;
+		if (m.role === "assistant" && m.personalityid === NARRATOR_PERSONALITY_ID) return false;
 		return typeof m.personalityid === "string";
 	});
 
@@ -337,15 +318,10 @@ function calculateCurrentRoundIndex(chat: DbChat, effectiveOrder: string[]): num
 		for (let i = chatContent.length - 1; i >= 0; i--) {
 			const candidate = chatContent[i];
 			if (!candidate || candidate.roundIndex !== maxRoundIndex) continue;
-			if (isPersonalityMarker(candidate)) continue;
+			if (getMarkedPersonalityId(candidate)) continue;
 			if (isLegacyPersonalityIntro(candidate)) continue;
-			if (candidate.role === "model" && candidate.personalityid === NARRATOR_PERSONALITY_ID) continue;
-			if (
-				candidate.hidden &&
-				!isUserSkipTurnMarker(candidate as Message) &&
-				!isAiSkipTurnMarker(candidate as Message)
-			)
-				continue;
+			if (candidate.role === "assistant" && candidate.personalityid === NARRATOR_PERSONALITY_ID) continue;
+			if (candidate.hidden && !isUserSkipTurnMarker(candidate) && !isAiSkipTurnMarker(candidate)) continue;
 			return candidate;
 		}
 		return undefined;
@@ -353,7 +329,7 @@ function calculateCurrentRoundIndex(chat: DbChat, effectiveOrder: string[]): num
 
 	if (!lastTurnMessageInMaxRound) return maxRoundIndex;
 
-	const lastSpeakerId = isUserSkipTurnMarker(lastTurnMessageInMaxRound as Message)
+	const lastSpeakerId = isUserSkipTurnMarker(lastTurnMessageInMaxRound)
 		? "user"
 		: lastTurnMessageInMaxRound.role === "user"
 			? "user"
@@ -392,30 +368,17 @@ function buildEffectiveTurnOrder(args: { participants: string[]; turnOrder: stri
 }
 
 async function persistSkipTurnMarkerIfNeeded(chat: DbChat, currentRoundIndex: number): Promise<DbChat | null> {
-	const chatContent = chat?.content ?? [];
-	const hasSkipMarkerForRound = chatContent.some((m: Message) => {
-		if (!m || m.role !== "user" || !m.hidden || m.roundIndex !== currentRoundIndex) return false;
-		const parts = Array.isArray(m.parts) ? m.parts : [];
-		return parts.some((p: any) => (p?.text ?? "").toString() === USER_SKIP_TURN_MARKER_TEXT);
-	});
+	const isSkipped = chat.content.some(
+		(message) => message.roundIndex === currentRoundIndex && isUserSkipTurnMarker(message)
+	);
+	if (isSkipped) return chat;
 
-	if (!hasSkipMarkerForRound) {
-		const skipMarker: Message = {
-			role: "user",
-			hidden: true,
-			roundIndex: currentRoundIndex,
-			parts: [{ text: USER_SKIP_TURN_MARKER_TEXT }]
-		};
-		const persisted = await persistMessagesToChat(chat.id, [skipMarker]);
-		if (!persisted) return null;
-		if (isViewingChat(chat.id)) {
-			await insertMessage(skipMarker, persisted.startIndex);
-			helpers.messageContainerScrollToBottom(true);
-		}
-		return (await getChatForWrite(chat.id)) ?? null;
+	const [skipMarker] = await chatsService.appendMessages(chat.id, [createSkipTurnMarker(currentRoundIndex)]);
+	if (isViewingChat(chat.id)) {
+		await insertMessage(skipMarker);
+		helpers.messageContainerScrollToBottom(true);
 	}
-
-	return chat;
+	return (await chatsService.getChatWithMessages(chat.id)) ?? null;
 }
 
 async function getUserDisplayName(): Promise<string> {
@@ -531,9 +494,9 @@ function calculateLastSpeakerIndex(ctx: RpgContext, effectiveOrder: string[]): n
 
 	const currentRoundHasAnyTurnMessages = content.some((m) => {
 		if (!m || m.roundIndex !== ctx.currentRoundIndex) return false;
-		if (isPersonalityMarker(m)) return false;
+		if (getMarkedPersonalityId(m)) return false;
 		if (isLegacyPersonalityIntro(m)) return false;
-		if (isAnySkipTurnMarker(m as Message)) return true;
+		if (isSkipTurnMarker(m)) return true;
 		if (m.hidden) return false;
 		if (m.role === "user") return true;
 		return typeof m.personalityid === "string" && m.personalityid !== NARRATOR_PERSONALITY_ID;
@@ -545,23 +508,18 @@ function calculateLastSpeakerIndex(ctx: RpgContext, effectiveOrder: string[]): n
 		for (let i = content.length - 1; i >= 0; i--) {
 			const candidate = content[i];
 			if (!candidate || candidate.roundIndex !== ctx.currentRoundIndex) continue;
-			if (isPersonalityMarker(candidate)) continue;
+			if (getMarkedPersonalityId(candidate)) continue;
 			if (isLegacyPersonalityIntro(candidate)) continue;
-			if (candidate.role === "model" && candidate.personalityid === NARRATOR_PERSONALITY_ID) continue;
-			if (
-				candidate.hidden &&
-				!isUserSkipTurnMarker(candidate as Message) &&
-				!isAiSkipTurnMarker(candidate as Message)
-			)
-				continue;
+			if (candidate.role === "assistant" && candidate.personalityid === NARRATOR_PERSONALITY_ID) continue;
+			if (candidate.hidden && !isUserSkipTurnMarker(candidate) && !isAiSkipTurnMarker(candidate)) continue;
 			return candidate;
 		}
 		return undefined;
 	})();
 
 	if (lastTurnMessageInRound) {
-		const lastSpeakerId = isAnySkipTurnMarker(lastTurnMessageInRound as Message)
-			? isUserSkipTurnMarker(lastTurnMessageInRound as Message)
+		const lastSpeakerId = isSkipTurnMarker(lastTurnMessageInRound)
+			? isUserSkipTurnMarker(lastTurnMessageInRound)
 				? "user"
 				: lastTurnMessageInRound.personalityid
 			: lastTurnMessageInRound.role === "user"
@@ -574,61 +532,17 @@ function calculateLastSpeakerIndex(ctx: RpgContext, effectiveOrder: string[]): n
 	return -1;
 }
 
-function isUserSkipTurnMarker(message: Message): boolean {
-	if (!message || message.role !== "user" || !message.hidden) return false;
-	const parts = Array.isArray(message.parts) ? message.parts : [];
-	return parts.some((part: any) => (part?.text ?? "").toString() === USER_SKIP_TURN_MARKER_TEXT);
-}
-
-function isAiSkipTurnMarker(message: Message): boolean {
-	if (!message || message.role !== "model" || !message.hidden) return false;
-	const parts = Array.isArray(message.parts) ? message.parts : [];
-	return parts.some((part: any) => (part?.text ?? "").toString() === AI_SKIP_TURN_MARKER_TEXT);
-}
-
-function isAnySkipTurnMarker(message: Message): boolean {
-	return isUserSkipTurnMarker(message) || isAiSkipTurnMarker(message);
-}
-
 function hasAiTurnInRound(chat: DbChat, roundIndex: number): boolean {
 	const content = chat?.content ?? [];
 	return content.some((m) => {
 		if (!m || m.roundIndex !== roundIndex) return false;
-		if (isPersonalityMarker(m)) return false;
+		if (getMarkedPersonalityId(m)) return false;
 		if (isLegacyPersonalityIntro(m)) return false;
-		if (m.role !== "model") return false;
+		if (m.role !== "assistant") return false;
 		if (m.personalityid === NARRATOR_PERSONALITY_ID) return false;
-		if (isAiSkipTurnMarker(m as Message)) return true;
+		if (isAiSkipTurnMarker(m)) return true;
 		return !m.hidden;
 	});
-}
-
-async function persistAiSkipTurnMarker(args: {
-	chatId: string;
-	personaId: string;
-	currentRoundIndex: number;
-}): Promise<void> {
-	const chat = await getChatForWrite(args.chatId);
-	const chatContent = chat?.content ?? [];
-
-	const hasSkipMarkerForRound = chatContent.some((m: Message) => {
-		if (!m || m.role !== "model" || !m.hidden || m.roundIndex !== args.currentRoundIndex) return false;
-		if (m.personalityid !== args.personaId) return false;
-		const parts = Array.isArray(m.parts) ? m.parts : [];
-		return parts.some((p: any) => (p?.text ?? "").toString() === AI_SKIP_TURN_MARKER_TEXT);
-	});
-
-	if (hasSkipMarkerForRound) return;
-
-	const skipMarker: Message = {
-		role: "model",
-		personalityid: args.personaId,
-		hidden: true,
-		roundIndex: args.currentRoundIndex,
-		parts: [{ text: AI_SKIP_TURN_MARKER_TEXT }]
-	};
-
-	await persistMessagesToChat(args.chatId, [skipMarker]);
 }
 
 async function buildParticipantMeta(participantIds: string[]): Promise<ParticipantMeta[]> {
@@ -649,25 +563,18 @@ async function buildParticipantMeta(participantIds: string[]): Promise<Participa
 // ================================================================================
 
 async function insertUserMessage(ctx: RpgContext): Promise<HTMLElement | undefined> {
-	const userMessage: Message = {
-		role: "user",
-		parts: [{ text: ctx.msg, attachments: ctx.attachmentFiles }],
-		roundIndex: ctx.currentRoundIndex,
-		debugInfo: buildUserMessageDebugInfo({
-			settings: ctx.settings,
-			isPremiumEndpointPreferred: ctx.isPremiumEndpointPreferred,
-			isImagePremiumEndpointPreferred: false
-		})
-	};
+	const debugInfo = buildUserMessageDebugInfo({
+		settings: ctx.settings,
+		isPremiumEndpointPreferred: ctx.isPremiumEndpointPreferred,
+		isImagePremiumEndpointPreferred: false
+	});
+	const [userMessage] = await chatsService.appendMessages(ctx.chatId, [
+		{ ...createUserMessage(ctx.msg, ctx.attachmentFiles, debugInfo), roundIndex: ctx.currentRoundIndex }
+	]);
+	ctx.rootUserMessage = userMessage;
+	const userElm = isViewingChat(ctx.chatId) ? await insertMessage(userMessage) : undefined;
 
-	const persisted = await persistMessagesToChat(ctx.chatId, [userMessage]);
-	if (!persisted) return undefined;
-
-	ctx.rootUserMessageIndex = persisted.startIndex;
-	ctx.rootUserMessageRef = userMessage;
-	const userElm = isViewingChat(ctx.chatId) ? await insertMessage(userMessage, persisted.startIndex) : undefined;
-
-	const updatedChat = await getChatForWrite(ctx.chatId);
+	const updatedChat = await chatsService.getChatWithMessages(ctx.chatId);
 	if (!updatedChat) return undefined;
 	ctx.workingChat = updatedChat;
 
@@ -706,7 +613,7 @@ async function executeParticipantTurn(args: {
 		toneExamples: toneExamplesForSpeaker
 	});
 
-	const chatSnapshot = await getChatForWrite(ctx.chatId);
+	const chatSnapshot = await chatsService.getChatWithMessages(ctx.chatId);
 	if (!chatSnapshot) return { continueLoop: false };
 	ctx.workingChat = chatSnapshot;
 
@@ -719,13 +626,18 @@ async function executeParticipantTurn(args: {
 	const participantsLine = participantMeta.map((p) => `${p.name} (${p.id})`).join(", ");
 	const turnInstruction = buildTurnInstruction({ participantsLine, speakerName: meta.name, useIndependentAction });
 
-	const placeholderIndex = chatSnapshot.content.length;
-	const placeholderElm = isViewingChat(ctx.chatId)
-		? await insertMessage(
-				createModelPlaceholderMessage(meta.id, "", currentRoundIndex, settings.model),
-				placeholderIndex
-			)
-		: undefined;
+	// Saved only once it says something, under the id its element already has.
+	const messageId = createMessageId();
+	const placeholder: ChatMessage = {
+		id: messageId,
+		position: Infinity,
+		role: "assistant",
+		content: [],
+		personalityid: meta.id,
+		roundIndex: currentRoundIndex,
+		originModel: settings.model
+	};
+	const placeholderElm = isViewingChat(ctx.chatId) ? await insertMessage(placeholder) : undefined;
 	if (placeholderElm) {
 		helpers.messageContainerScrollToBottom(true);
 	}
@@ -766,84 +678,65 @@ async function executeParticipantTurn(args: {
 
 		console.error("Group chat Round generation failed", error);
 
-		const modelMessage: Message = {
-			...createModelErrorMessage(meta.id),
-			thinking: reply?.reasoning.trim() || undefined,
-			roundIndex: currentRoundIndex,
-			originModel: ctx.settings.model,
-			debugInfo: buildMessageDebugInfo({
-				settings: ctx.settings,
-				mode: "normal",
-				isPremiumEndpointPreferred: ctx.isPremiumEndpointPreferred,
-				isImagePremiumEndpointPreferred: false,
-				requestSlug
-			})
-		};
-		const persisted = await persistReply(ctx, modelMessage, requestSlug);
-		if (!persisted) return { continueLoop: false };
-		await replacePlaceholderWithPersistedMessage({
-			chatId: ctx.chatId,
-			messageIndex: persisted.startIndex,
-			message: modelMessage,
-			placeholderElm
-		});
+		const errorMessage = createModelErrorMessage(meta.id, ctx.settings.model);
+		const reasoning = reply?.reasoning.trim();
+		const saved = await saveReply(
+			ctx,
+			{
+				...errorMessage,
+				id: messageId,
+				content: [...(reasoning ? [reasoningPart(reasoning)] : []), ...errorMessage.content],
+				roundIndex: currentRoundIndex,
+				debugInfo: buildTurnDebugInfo(ctx, requestSlug)
+			},
+			requestSlug
+		);
+		await showSavedTurn(ctx, saved, placeholderElm);
 		return { continueLoop: true };
 	}
 
 	const decision = parseGroupTurnDecision(reply.text);
 
 	if (decision.kind === "skip") {
-		if (placeholderElm) {
-			const skipNotice = document.createElement("div");
-			skipNotice.className = "skip-notice";
-			// Carry over data attributes so DOM cleanup (e.g. regenerate) can
-			// identify and remove this notice by chat index, just like messages.
-			if (placeholderElm.dataset.chatIndex) {
-				skipNotice.dataset.chatIndex = placeholderElm.dataset.chatIndex;
-			}
-			if (placeholderElm.dataset.roundIndex) {
-				skipNotice.dataset.roundIndex = placeholderElm.dataset.roundIndex;
-			}
-			const safeName = helpers.getSanitized(meta.name || "Someone");
-			const reason = (decision.text ?? "").toString().trim();
-			const safeReasonSuffix = reason ? `: ${helpers.getSanitized(reason)}` : "";
-			skipNotice.innerHTML = `<span class="material-symbols-outlined">skip_next</span> ${safeName} skipped their turn${safeReasonSuffix}`;
-			placeholderElm.replaceWith(skipNotice);
-		}
+		// A hidden marker in the chat, so the turn order knows this participant has had their turn.
+		const saved = await saveReply(ctx, { ...createSkipTurnMarker(currentRoundIndex, meta.id), id: messageId });
+		await showSavedTurn(ctx, saved, placeholderElm);
 
-		// Persist a hidden marker so future turn calculation can advance.
-		// Without this, a skip isn't represented in chat history, so "Continue" can loop.
-		await persistAiSkipTurnMarker({ chatId: ctx.chatId, personaId: meta.id, currentRoundIndex });
+		const reason = (decision.text ?? "").trim();
+		if (reason) findMessageElement(messageId)?.append(`: ${reason}`);
 
 		return { continueLoop: true };
 	}
 
 	const finalText = stripLeadingSpeakerPrefix(decision.text || "", meta.name);
-	const modelMessage: Message = {
-		role: "model",
-		personalityid: meta.id,
-		parts: [{ text: finalText }],
-		thinking: reply.reasoning.trim() || undefined,
-		roundIndex: currentRoundIndex,
-		originModel: ctx.settings.model,
-		debugInfo: buildMessageDebugInfo({
-			settings: ctx.settings,
-			mode: "normal",
-			isPremiumEndpointPreferred: ctx.isPremiumEndpointPreferred,
-			isImagePremiumEndpointPreferred: false,
-			requestSlug
-		})
-	};
-	const persisted = await persistReply(ctx, modelMessage, requestSlug);
-	if (!persisted) return { continueLoop: false };
-	await replacePlaceholderWithPersistedMessage({
-		chatId: ctx.chatId,
-		messageIndex: persisted.startIndex,
-		message: modelMessage,
-		placeholderElm
-	});
+	const reasoning = reply.reasoning.trim();
+	const saved = await saveReply(
+		ctx,
+		{
+			id: messageId,
+			role: "assistant",
+			personalityid: meta.id,
+			content: [...(reasoning ? [reasoningPart(reasoning)] : []), { type: "text", text: finalText }],
+			roundIndex: currentRoundIndex,
+			originModel: ctx.settings.model,
+			debugInfo: buildTurnDebugInfo(ctx, requestSlug)
+		},
+		requestSlug
+	);
+	await showSavedTurn(ctx, saved, placeholderElm);
 	return { continueLoop: true };
 }
+
+const reasoningPart = (text: string): ReasoningPart => ({ type: "reasoning", text });
+
+const buildTurnDebugInfo = (ctx: RpgContext, requestSlug?: string) =>
+	buildMessageDebugInfo({
+		settings: ctx.settings,
+		mode: "normal",
+		isPremiumEndpointPreferred: ctx.isPremiumEndpointPreferred,
+		isImagePremiumEndpointPreferred: false,
+		requestSlug
+	});
 
 /** Shows what the participant is saying while their structured decision is still streaming in. */
 async function renderTurnPreview(
@@ -852,7 +745,7 @@ async function renderTurnPreview(
 	speakerName: string
 ): Promise<void> {
 	if (reply.reasoning) {
-		const thinkingElm = ensureThinkingUiOnMessageElement(placeholderElm);
+		const thinkingElm = ensureThinkingUi(placeholderElm);
 		if (thinkingElm) thinkingElm.textContent = reply.reasoning;
 	}
 
@@ -876,14 +769,14 @@ async function handleNarratorBeforeFirst(ctx: RpgContext): Promise<void> {
 }
 
 async function handleNarratorInterjection(ctx: RpgContext): Promise<void> {
-	const chat = await getChatForWrite(ctx.chatId);
+	const chat = await chatsService.getChatWithMessages(ctx.chatId);
 	if (!chat) return;
 	ctx.workingChat = chat;
 	await narrate(ctx, "interjection");
 }
 
 async function handleNarratorAfterRound(ctx: RpgContext): Promise<void> {
-	const chat = await getChatForWrite(ctx.chatId);
+	const chat = await chatsService.getChatWithMessages(ctx.chatId);
 	if (!chat) return;
 	ctx.workingChat = chat;
 
@@ -907,28 +800,24 @@ async function narrate(ctx: RpgContext, mode: NarratorMode): Promise<void> {
 	}
 	if (!narration || ctx.abortController.signal.aborted) return;
 
-	const message: Message = {
-		role: "model",
-		personalityid: NARRATOR_PERSONALITY_ID,
-		parts: [{ text: narration.text }],
-		roundIndex: ctx.currentRoundIndex,
-		originModel: narration.model,
-		debugInfo: buildMessageDebugInfo({
-			settings: ctx.settings,
-			mode: "normal",
-			isPremiumEndpointPreferred: ctx.isPremiumEndpointPreferred,
-			isImagePremiumEndpointPreferred: false,
-			requestSlug: narration.requestSlug
-		})
-	};
-	const persisted = await persistReply(ctx, message, narration.requestSlug);
-	if (!persisted) return;
+	const message = await saveReply(
+		ctx,
+		{
+			role: "assistant",
+			personalityid: NARRATOR_PERSONALITY_ID,
+			content: [{ type: "text", text: narration.text }],
+			roundIndex: ctx.currentRoundIndex,
+			originModel: narration.model,
+			debugInfo: buildTurnDebugInfo(ctx, narration.requestSlug)
+		},
+		narration.requestSlug
+	);
 	if (isViewingChat(ctx.chatId)) {
-		await insertMessage(message, persisted.startIndex);
+		await insertMessage(message);
 		hljs.highlightAll();
 		helpers.messageContainerScrollToBottom(true);
 	}
-	ctx.workingChat = (await getChatForWrite(ctx.chatId)) ?? ctx.workingChat;
+	ctx.workingChat = (await chatsService.getChatWithMessages(ctx.chatId)) ?? ctx.workingChat;
 }
 
 /** Returns null when the narrator had nothing to say or failed: the round goes on without it. */

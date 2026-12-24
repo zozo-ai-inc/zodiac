@@ -2,22 +2,28 @@ import { describe, expect, it } from "vitest";
 
 import { SETTINGS_STORAGE_KEYS } from "../../src/constants/SettingsStorageKeys";
 import type { DbChat } from "../../src/types/Chat";
+import type { ChatMessage } from "../../src/types/ChatMessage";
 import type { DbPersonality } from "../../src/types/Personality";
 import { TAKEOUT_SETTING_KEYS } from "../../src/constants/Takeout";
+import { messageFiles, messageImages, messageText, toFilePart } from "../../src/utils/messageContent";
 import {
 	TAKEOUT_FORMAT,
 	TAKEOUT_SCHEMA_VERSION,
 	createTakeoutDocument,
-	deserializeTakeoutChat,
 	parseImportText,
 	planTakeoutImport
 } from "../../src/utils/takeout";
 import { makeChat } from "../fixtures/chats";
-import { makeUserMessage } from "../fixtures/messages";
+import { makeModelMessage, makeUserMessage } from "../fixtures/messages";
 import { makePersona } from "../fixtures/personas";
+import { describeMessage } from "../helpers/messageFacts";
 import { resign } from "../helpers/takeout";
 
 const EXPORTED_AT = "2026-09-04T12:00:00.000Z";
+
+const withMedia = (text: string, ...media: ChatMessage["content"]): Partial<ChatMessage> => ({
+	content: [{ type: "text", text }, ...media]
+});
 
 function takeoutArgs(overrides: Record<string, unknown> = {}) {
 	return {
@@ -43,7 +49,7 @@ describe("Zozo Chat takeout format", () => {
 			content: [
 				makeUserMessage("hello", {
 					personalityid: persona.id,
-					parts: [{ text: "hello", attachments: [attachment] }]
+					...withMedia("hello", toFilePart(attachment))
 				})
 			]
 		});
@@ -73,51 +79,53 @@ describe("Zozo Chat takeout format", () => {
 		});
 		expect(takeout.integrity).toMatchObject({ algorithm: "SHA-256" });
 
-		const portableAttachment = takeout.payload.chats?.[0].content[0].parts[0].attachments?.[0];
+		const portableAttachment = takeout.payload.chats?.[0].content[0].content[1];
 		expect(portableAttachment).toMatchObject({
+			type: "file",
 			name: "notes.txt",
 			mimeType: "text/plain",
 			size: 13,
 			lastModified: 1_725_000_000_000,
-			base64: "aGVsbG8gdGFrZW91dA=="
+			data: "aGVsbG8gdGFrZW91dA=="
 		});
 
 		const parsed = await parseImportText(JSON.stringify(takeout), "zozo-chat-takeout.json");
 		expect(parsed.kind).toBe("unified");
 		expect(parsed.payload.chats?.[0].id).toBe("chat-source");
 
-		const restoredChat = deserializeTakeoutChat(parsed.payload.chats![0]);
-		const restoredAttachment = Array.from(restoredChat.content[0].parts[0].attachments ?? [])[0];
-		expect(restoredAttachment).toMatchObject({
+		const [restored] = parsed.payload.chats![0].content;
+		expect(restored, "a message keeps its id and place").toMatchObject({
+			id: chat.content[0].id,
+			position: chat.content[0].position
+		});
+		expect(restored.content[1]).toMatchObject({
 			name: "notes.txt",
-			type: "text/plain",
+			mimeType: "text/plain",
 			size: 13,
-			lastModified: 1_725_000_000_000
+			lastModified: 1_725_000_000_000,
+			data: expect.objectContaining({ size: 13 })
 		});
 	});
 
 	it("omits media cleanly when media is not selected", async () => {
 		const chat = makeChat({
 			content: [
-				makeUserMessage("media", {
-					parts: [
-						{
-							text: "media",
-							inlineData: { data: "aGVsbG8=", mimeType: "text/plain" },
-							attachments: [new File(["hello"], "hello.txt", { type: "text/plain" })]
-						}
-					],
-					generatedImages: [{ mimeType: "image/png", base64: "aW1hZ2U=" }]
-				})
+				makeModelMessage(
+					"",
+					withMedia(
+						"media",
+						toFilePart(new File(["hello"], "hello.txt", { type: "text/plain" })),
+						{ type: "image", mimeType: "image/png", data: "c2tldGNo", fromReasoning: true },
+						{ type: "image", mimeType: "image/png", data: "aW1hZ2U=" }
+					)
+				)
 			]
 		});
 
 		const takeout = await createTakeoutDocument(takeoutArgs({ categories: ["chats"], chats: [chat] }));
 		const message = takeout.payload.chats![0].content[0];
 
-		expect(message.parts[0].inlineData).toBeUndefined();
-		expect(message.parts[0].attachments).toBeUndefined();
-		expect(message.generatedImages).toBeUndefined();
+		expect(message.content).toEqual([{ type: "text", text: "media" }]);
 		expect(takeout.manifest.counts.attachments).toBe(0);
 		expect(takeout.manifest.counts.generatedImages).toBe(0);
 	});
@@ -227,17 +235,17 @@ describe("Zozo Chat takeout format", () => {
 	it("rejects a signed attachment descriptor whose declared size does not match its bytes", async () => {
 		const chat = makeChat({
 			content: [
-				makeUserMessage("attachment", {
-					parts: [{ attachments: [new File(["hello"], "hello.txt", { type: "text/plain" })] }]
-				})
+				makeUserMessage(
+					"",
+					withMedia("attachment", toFilePart(new File(["hello"], "hello.txt", { type: "text/plain" })))
+				)
 			]
 		});
 		const takeout = await createTakeoutDocument(takeoutArgs({ categories: ["chats", "media"], chats: [chat] }));
-		takeout.payload.chats![0].content[0].parts[0].attachments![0].size = 999;
+		Object.assign(takeout.payload.chats![0].content[0].content[1], { size: 999 });
 		await resign(takeout);
 
-		const parsed = await parseImportText(JSON.stringify(takeout), "takeout.json");
-		expect(() => deserializeTakeoutChat(parsed.payload.chats![0])).toThrow(/attachment size/i);
+		await expect(parseImportText(JSON.stringify(takeout), "takeout.json")).rejects.toThrow(/attachment size/i);
 	});
 
 	it.each([
@@ -262,22 +270,30 @@ describe("takeout export of unreadable media", () => {
 	const deadRef = { __blob: true as const, blobId: "dead", mimeType: "image/png", size: 4, iv: "00" };
 
 	it("leaves dead media out of an otherwise complete takeout and names the chat it came from", async () => {
-		const placeholder = new File([], "gone.png", { type: "image/png" });
-		(placeholder as File & { _blobRef?: unknown })._blobRef = deadRef;
+		const deadFile = {
+			type: "file" as const,
+			name: "gone.png",
+			mimeType: "image/png",
+			size: 4,
+			lastModified: 1,
+			data: deadRef
+		};
 		const damaged = makeChat({
 			id: "damaged",
 			title: "Damaged",
 			content: [
-				makeUserMessage("kept text", {
-					parts: [{ text: "kept text", attachments: [placeholder] }],
-					generatedImages: [{ mimeType: "image/png", base64: "", _blobRef: deadRef }]
-				})
+				makeModelMessage(
+					"",
+					withMedia("kept text", deadFile, { type: "image", mimeType: "image/png", data: deadRef })
+				)
 			]
 		});
 		const healthy = makeChat({
 			id: "healthy",
 			title: "Healthy",
-			content: [makeUserMessage("fine", { generatedImages: [{ mimeType: "image/png", base64: "iVBORw==" }] })]
+			content: [
+				makeModelMessage("", withMedia("fine", { type: "image", mimeType: "image/png", data: "iVBORw==" }))
+			]
 		});
 
 		const takeout = await createTakeoutDocument(
@@ -285,10 +301,10 @@ describe("takeout export of unreadable media", () => {
 		);
 
 		const parsed = await parseImportText(JSON.stringify(takeout), "takeout.json");
-		expect(parsed.payload.chats?.map((chat) => chat.content[0].parts[0].text)).toEqual(["kept text", "fine"]);
-		expect(parsed.payload.chats?.[0].content[0].parts[0].attachments).toBeUndefined();
-		expect(parsed.payload.chats?.[0].content[0].generatedImages).toBeUndefined();
-		expect(parsed.payload.chats?.[1].content[0].generatedImages).toHaveLength(1);
+		const [damagedMessage, healthyMessage] = parsed.payload.chats!.map((chat) => chat.content[0]);
+		expect(damagedMessage.content).toEqual([{ type: "text", text: "kept text" }]);
+		expect(messageText(healthyMessage)).toBe("fine");
+		expect(messageImages(healthyMessage)).toHaveLength(1);
 		expect(takeout.manifest.missingMedia).toEqual([{ chat: "Damaged", count: 2 }]);
 	});
 
@@ -297,6 +313,53 @@ describe("takeout export of unreadable media", () => {
 			takeoutArgs({ categories: ["chats", "media"], chats: [makeChat()] })
 		);
 		expect(takeout.manifest).not.toHaveProperty("missingMedia");
+	});
+});
+
+describe("takeouts of released versions", () => {
+	const FROZEN = import.meta.glob<string>("../fixtures/takeout/*.json", {
+		query: "?raw",
+		import: "default",
+		eager: true
+	});
+
+	it.each(Object.keys(FROZEN))("keeps every message of %s when it is exported again", async (path) => {
+		const old = JSON.parse(FROZEN[path]);
+		const first = await parseImportText(FROZEN[path], "takeout.json");
+		const chats = first.payload.chats!.map(({ lostMedia: _lostMedia, ...chat }) => chat as DbChat);
+
+		const again = await createTakeoutDocument(takeoutArgs({ chats }));
+		const second = await parseImportText(JSON.stringify(again), "takeout.json");
+
+		for (const [index, chat] of second.payload.chats!.entries()) {
+			const facts = await Promise.all(chat.content.map(describeMessage));
+			expect(facts).toEqual(await Promise.all(first.payload.chats![index].content.map(describeMessage)));
+			expect(chat.content.map(({ id, position }) => [id, position])).toEqual(
+				chats[index].content.map(({ id, position }) => [id, position])
+			);
+			const oldTexts = old.payload.chats[index].content.map((message: any) =>
+				message.parts.map((part: any) => (part.thought ? "" : (part.text ?? ""))).join("")
+			);
+			expect(facts.map((message) => message.text)).toEqual(oldTexts);
+		}
+		expect(again.manifest.counts).toMatchObject({
+			chats: old.manifest.counts.chats,
+			messages: old.manifest.counts.messages,
+			attachments: old.manifest.counts.attachments
+		});
+	});
+
+	it("gives repeated or missing message ids of an edited file new ones, so no message overwrites another", async () => {
+		const [first, second] = [makeUserMessage("one"), makeUserMessage("two")];
+		const takeout = await createTakeoutDocument(takeoutArgs({ chats: [makeChat({ content: [first, second] })] }));
+		takeout.payload.chats![0].content[1].id = first.id;
+		await resign(takeout);
+
+		const { payload } = await parseImportText(JSON.stringify(takeout), "takeout.json");
+
+		const { content } = payload.chats![0];
+		expect(content.map(messageText)).toEqual(["one", "two"]);
+		expect(new Set(content.map((message) => message.id)).size).toBe(2);
 	});
 });
 
@@ -322,9 +385,7 @@ describe("legacy chat export import", () => {
 			content: [{ role: "user", parts: [{ text: "see attached", attachments: { "0": {}, "1": {} } }] }]
 		});
 
-		const [part] = plan.chats[0].content[0].parts;
-		expect(part.text).toBe("see attached");
-		expect(part.attachments).toBeUndefined();
+		expect(plan.chats[0].content[0].content).toEqual([{ type: "text", text: "see attached" }]);
 		expect(plan.warnings).toEqual([expect.stringMatching(/“Attachments”.*2 attachments or images/)]);
 	});
 
@@ -350,8 +411,8 @@ describe("legacy chat export import", () => {
 
 		const [userMessage, modelMessage] = plan.chats[0].content;
 		expect(JSON.stringify(plan.chats[0])).not.toContain("-blob");
-		expect(userMessage.parts[0].attachments).toBeUndefined();
-		expect(modelMessage.generatedImages).toEqual([{ mimeType: "image/png", base64: "iVBORw==" }]);
+		expect(messageFiles(userMessage)).toEqual([]);
+		expect(messageImages(modelMessage)).toEqual([{ type: "image", mimeType: "image/png", data: "iVBORw==" }]);
 		expect(plan.warnings).toEqual([expect.stringMatching(/“Cloud chat”.*2 attachments or images/)]);
 	});
 });
@@ -416,6 +477,7 @@ describe("takeout import planning", () => {
 		expect(plan.personas[0].id).toBe("persona-copy");
 		expect(plan.chats[0].id).toBe("chat-copy");
 		expect(plan.chats[0].content[0].personalityid).toBe("persona-copy");
+		expect(plan.chats[0].content[0].id, "a copy is a different message").not.toBe(importedChat.content[0].id);
 		expect(plan.chats[0].groupChat?.participantIds).toEqual(["persona-copy"]);
 		expect(plan.chats[0].groupChat?.rpg?.turnOrder).toEqual(["persona-copy", "user"]);
 		expect(plan.chats[0].groupChat?.dynamic?.maxMessageGuardById).toEqual({ "persona-copy": 4 });
@@ -443,6 +505,7 @@ describe("takeout import planning", () => {
 		expect(plan.personas[0].id).toBe("persona-conflict");
 		expect(plan.chats[0].id).toBe("chat-conflict");
 		expect(plan.chats[0].content[0].personalityid).toBe("persona-conflict");
+		expect(plan.chats[0].content[0].id).toBe(importedChat.content[0].id);
 	});
 
 	it("remaps copied roleplay categories and actions through imported favorites", () => {

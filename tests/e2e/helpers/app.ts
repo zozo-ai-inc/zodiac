@@ -1,10 +1,13 @@
 import type { Page, Route } from "@playwright/test";
 
 import { BUNDLED_MODEL_CATALOG } from "../../../src/backend-contract/bundled-model-catalog";
+import type { ChatMessage } from "../../../src/types/ChatMessage";
 
 declare global {
 	interface Window {
 		importModule<T = unknown>(path: string): Promise<T>;
+		/** A stored message with the given text. They are in the order they were made. */
+		makeMessage(role: "user" | "assistant", text: string, fields?: Partial<ChatMessage>): ChatMessage;
 	}
 }
 
@@ -128,5 +131,13 @@ export async function seedLocalSettings(page: Page): Promise<void> {
 export async function installBrowserImport(page: Page): Promise<void> {
 	await page.addInitScript(() => {
 		window.importModule = (path) => import(path);
+		let position = 0;
+		window.makeMessage = (role, text, fields) => ({
+			id: crypto.randomUUID(),
+			position: ++position,
+			role,
+			content: [{ type: "text", text }],
+			...fields
+		});
 	});
 }

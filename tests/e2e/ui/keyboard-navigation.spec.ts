@@ -18,7 +18,7 @@ async function seedChats(page: Page, titles: string[]): Promise<void> {
 				id: `chat-${index}`,
 				title,
 				timestamp: Date.now() + index,
-				content: [{ role: "user", parts: [{ text: `Message in ${title}` }] }]
+				content: [window.makeMessage("user", `Message in ${title}`)]
 			});
 		}
 	}, titles);

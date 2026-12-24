@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 
 import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
+import type { FilePart, TextPart } from "../../../src/types/ChatMessage";
+import type * as LocalChats from "../../../src/services/LocalChats.service";
 import type * as DbService from "../../../src/services/Db.service";
 import type * as Takeout from "../../../src/utils/takeout";
 
@@ -76,7 +78,7 @@ test("exports one selective takeout and restores its logical IDs through the ada
 	const takeout = JSON.parse(takeoutBytes.toString("utf8"));
 
 	expect(takeout.format).toBe("zozo-chat-takeout");
-	expect(takeout.schemaVersion).toBe(1);
+	expect(takeout.schemaVersion).toBe(2);
 	expect(takeout.payload.chats[0].id).toBe("chat-takeout");
 	expect(takeout.payload.personas[0].id).toBe("persona-takeout");
 	expect(takeout.payload.settings.API_KEY).toBeUndefined();
@@ -86,6 +88,7 @@ test("exports one selective takeout and restores its logical IDs through the ada
 
 	await page.evaluate(async () => {
 		const { db } = await window.importModule<typeof DbService>("/services/Db.service.ts");
+		await db.messages.clear();
 		await db.chats.clear();
 		await db.personalities.clear();
 		localStorage.removeItem("pinnedChatIds");
@@ -104,7 +107,10 @@ test("exports one selective takeout and restores its logical IDs through the ada
 
 	const restored = await page.evaluate(async () => {
 		const { db } = await window.importModule<typeof DbService>("/services/Db.service.ts");
-		const chats = await db.chats.toArray();
+		const { getAllChatsWithMessages } = await window.importModule<typeof LocalChats>(
+			"/services/LocalChats.service.ts"
+		);
+		const chats = await getAllChatsWithMessages();
 		const personas = await db.personalities.toArray();
 		return {
 			chatIds: chats.map((chat: { id: string }) => chat.id),
@@ -167,10 +173,12 @@ test("a chat exported from its menu restores its attachment bytes after the chat
 	await expect(page.locator("#takeout-import-status")).toContainText("containing 1 message, 1 attachment, and");
 
 	const restored = await page.evaluate(async () => {
-		const { db } = await window.importModule<typeof DbService>("/services/Db.service.ts");
-		const [chat] = await db.chats.toArray();
-		const [file] = Array.from(chat.content[0].parts[0].attachments ?? []) as File[];
-		return { text: chat.content[0].parts[0].text, name: file?.name, bytes: await file?.text() };
+		const { getAllChatsWithMessages } = await window.importModule<typeof LocalChats>(
+			"/services/LocalChats.service.ts"
+		);
+		const [chat] = await getAllChatsWithMessages();
+		const [text, file] = chat.content[0].content as [TextPart, FilePart];
+		return { text: text.text, name: file.name, bytes: await (file.data as Blob).text() };
 	});
 	expect(restored).toEqual({ text: "see attached", name: "note.txt", bytes: "attachment bytes" });
 });
@@ -209,15 +217,19 @@ test("an old chat export of a local attachment imports its text and says what is
 	await expect(page.locator("#takeout-import-status")).toContainText("“Old Export” is missing 1 attachment or image");
 
 	const restored = await page.evaluate(async () => {
-		const { db } = await window.importModule<typeof DbService>("/services/Db.service.ts");
-		const [chat] = await db.chats.toArray();
-		return {
-			text: chat.content[0].parts[0].text,
-			attachments: chat.content[0].parts[0].attachments,
-			image: chat.content[1].generatedImages?.[0].base64
-		};
+		const { getAllChatsWithMessages } = await window.importModule<typeof LocalChats>(
+			"/services/LocalChats.service.ts"
+		);
+		const [chat] = await getAllChatsWithMessages();
+		return chat.content.map((message) => message.content);
 	});
-	expect(restored).toEqual({ text: "see attached", attachments: undefined, image: "iVBORw==" });
+	expect(restored).toEqual([
+		[{ type: "text", text: "see attached" }],
+		[
+			{ type: "text", text: "here" },
+			{ type: "image", mimeType: "image/png", data: "iVBORw==" }
+		]
+	]);
 });
 
 test("restoring conflicts as copies remaps the imported chat to the copied persona", async ({ page }) => {
@@ -256,11 +268,7 @@ test("restoring conflicts as copies remaps the imported chat to the copied perso
 					title: "Imported Chat",
 					timestamp: 100,
 					content: [
-						{
-							role: "model",
-							parts: [{ text: "Imported message" }],
-							personalityid: "persona-conflict"
-						}
+						window.makeMessage("assistant", "Imported message", { personalityid: "persona-conflict" })
 					]
 				}
 			],
@@ -320,8 +328,9 @@ test("restoring conflicts as copies remaps the imported chat to the copied perso
 
 	const records = await page.evaluate(async () => {
 		const { db } = await window.importModule<any>("/services/Db.service.ts");
+		const localChats = await window.importModule<any>("/services/LocalChats.service.ts");
 		return {
-			chats: await db.chats.toArray(),
+			chats: await localChats.getAllChatsWithMessages(),
 			personas: await db.personalities.toArray()
 		};
 	});

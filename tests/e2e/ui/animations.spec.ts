@@ -99,13 +99,14 @@ test("the image lightbox fades in and out", async ({ page }) => {
 			title: "Lightbox",
 			timestamp: Date.now(),
 			content: [
-				{ role: "user", parts: [{ text: "Draw" }] },
-				{
-					role: "model",
+				window.makeMessage("user", "Draw"),
+				window.makeMessage("assistant", "Done", {
 					personalityid: "persona-painter",
-					parts: [{ text: "Done" }],
-					generatedImages: [{ mimeType: "image/svg+xml", base64: picture }]
-				}
+					content: [
+						{ type: "text", text: "Done" },
+						{ type: "image", mimeType: "image/svg+xml", data: picture }
+					]
+				})
 			]
 		});
 	}, PICTURE_SVG);

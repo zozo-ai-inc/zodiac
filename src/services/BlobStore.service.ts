@@ -22,9 +22,6 @@ const BUCKET_NAME = "encrypted-blobs";
 /** Blobs larger than this (raw bytes) are stored externally. Smaller ones stay inline. */
 export const BLOB_SIZE_THRESHOLD = 50_000; // 50 KB
 
-/** Max concurrent blob uploads per message. */
-const UPLOAD_CONCURRENCY = 3;
-
 /** Max upload retry attempts. */
 const UPLOAD_MAX_RETRIES = 3;
 
@@ -177,31 +174,6 @@ export async function uploadEncryptedBlob(data: Uint8Array, mimeType: string): P
 	}
 
 	throw new Error(`BlobStore: upload failed after ${UPLOAD_MAX_RETRIES} attempts: ${lastError}`);
-}
-
-/**
- * Upload multiple blobs in parallel with bounded concurrency.
- *
- * @param items Array of { data, mimeType } to upload.
- * @returns     Array of BlobReferences in the same order as input.
- */
-export async function uploadEncryptedBlobsBatch(
-	items: Array<{ data: Uint8Array; mimeType: string }>
-): Promise<BlobReference[]> {
-	const results: BlobReference[] = new Array(items.length);
-	let nextIndex = 0;
-
-	const worker = async () => {
-		while (true) {
-			const idx = nextIndex++;
-			if (idx >= items.length) return;
-			results[idx] = await uploadEncryptedBlob(items[idx].data, items[idx].mimeType);
-		}
-	};
-
-	const workerCount = Math.min(UPLOAD_CONCURRENCY, items.length);
-	await Promise.all(Array.from({ length: workerCount }, worker));
-	return results;
 }
 
 // ── Download ───────────────────────────────────────────────────────────────
@@ -377,18 +349,6 @@ async function getServerQuotaHeadroom(additionalBytes: number): Promise<BlobQuot
 }
 
 // ── Utility: base64 ↔ Uint8Array ───────────────────────────────────────────
-
-/**
- * Convert a raw base64 string (no `data:` prefix) to Uint8Array.
- */
-export function base64ToUint8Array(base64: string): Uint8Array {
-	const binaryString = atob(base64);
-	const bytes = new Uint8Array(binaryString.length);
-	for (let i = 0; i < binaryString.length; i++) {
-		bytes[i] = binaryString.charCodeAt(i);
-	}
-	return bytes;
-}
 
 /**
  * Convert a Uint8Array to a raw base64 string (no `data:` prefix).

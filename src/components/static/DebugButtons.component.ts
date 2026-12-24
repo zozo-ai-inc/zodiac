@@ -3,10 +3,10 @@ import * as personalityService from "../../services/Personality.service";
 import * as toastService from "../../services/Toast.service";
 import * as overlayService from "../../services/Overlay.service";
 import * as onboardingService from "../../services/Onboarding.service";
-import type { Message } from "../../types/Message";
+import type { NewMessage } from "../../utils/messageContent";
 import type { Personality } from "../../types/Personality";
 import { ToastSeverity } from "../../types/Toast";
-import { createPersonalityMarkerMessage } from "../../services/Message.service";
+import { createPersonalityMarkerMessage } from "../../utils/personalityMarkers";
 
 const debugSection = document.querySelector<HTMLDivElement>("#debug-section");
 const generateRandomChatsButton = document.querySelector<HTMLButtonElement>("#btn-debug-chats");
@@ -109,21 +109,21 @@ if (isDev && generateRandomChatsButton)
 		() =>
 			void (async () => {
 				titles.forEach((title) => {
-					const randomConversation: Message[] = [];
+					const randomConversation: NewMessage[] = [];
 
 					for (let i = 0; i < 10; i++) {
 						// User message
 						const userText = userMessages[Math.floor(Math.random() * userMessages.length)];
 						randomConversation.push({
 							role: "user",
-							parts: [{ text: userText }]
+							content: [{ type: "text", text: userText }]
 						});
 
 						// Model response
 						const modelText = modelMessages[Math.floor(Math.random() * modelMessages.length)];
 						randomConversation.push({
-							role: "model",
-							parts: [{ text: modelText }],
+							role: "assistant",
+							content: [{ type: "text", text: modelText }],
 							personalityid: "-1"
 						});
 					}
@@ -255,16 +255,16 @@ if (isDev && generateLongChatButton)
 		"click",
 		() =>
 			void (async () => {
-				const longConversation: Message[] = [createPersonalityMarkerMessage("-1")];
+				const longConversation: NewMessage[] = [createPersonalityMarkerMessage("-1")];
 				for (let i = 0; i < 5000; i++) {
 					longConversation.push({
 						role: "user",
-						parts: [{ text: `User message number ${i + 1}` }]
+						content: [{ type: "text", text: `User message number ${i + 1}` }]
 					});
 					longConversation.push({
-						role: "model",
+						role: "assistant",
 						personalityid: "-1",
-						parts: [{ text: `Model response number ${i + 1}` }]
+						content: [{ type: "text", text: `Model response number ${i + 1}` }]
 					});
 				}
 				await chatService.addChat("Long Chat Test", longConversation);
@@ -276,16 +276,16 @@ if (isDev && generateMediumChatButton)
 		"click",
 		() =>
 			void (async () => {
-				const mediumConversation: Message[] = [createPersonalityMarkerMessage("-1")];
+				const mediumConversation: NewMessage[] = [createPersonalityMarkerMessage("-1")];
 				for (let i = 0; i < 100; i++) {
 					mediumConversation.push({
 						role: "user",
-						parts: [{ text: `User message number ${i + 1}` }]
+						content: [{ type: "text", text: `User message number ${i + 1}` }]
 					});
 					mediumConversation.push({
-						role: "model",
+						role: "assistant",
 						personalityid: "-1",
-						parts: [{ text: `Model response number ${i + 1}` }]
+						content: [{ type: "text", text: `Model response number ${i + 1}` }]
 					});
 				}
 				await chatService.addChat("Medium Chat Test", mediumConversation);

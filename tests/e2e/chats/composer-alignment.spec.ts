@@ -54,10 +54,7 @@ test("the composer stays aligned with the message column once the chat scrolls",
 			id: "scrolling-chat",
 			title: "Scrolling Chat",
 			timestamp: Date.now(),
-			content: Array.from({ length: 40 }, (_unused, index) => ({
-				role: "user",
-				parts: [{ text: `Message ${index + 1}` }]
-			}))
+			content: Array.from({ length: 40 }, (_unused, index) => window.makeMessage("user", `Message ${index + 1}`))
 		});
 	});
 

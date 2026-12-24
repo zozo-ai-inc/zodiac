@@ -7,7 +7,7 @@
  * Contributors: Treat this as READ-ONLY.
  * If you need schema changes, open an issue describing the required modifications.
  *
- * Generated: 2026-12-13
+ * Generated: 2026-12-24
  */
 
 export type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[];
@@ -524,6 +524,7 @@ export type Database = {
 					reason: string;
 					request_slug: string | null;
 					requested_model: string;
+					status: string;
 					tier_snapshot: string | null;
 					user_id: string;
 				};
@@ -544,6 +545,7 @@ export type Database = {
 					reason: string;
 					request_slug?: string | null;
 					requested_model: string;
+					status?: string;
 					tier_snapshot?: string | null;
 					user_id: string;
 				};
@@ -563,6 +565,7 @@ export type Database = {
 					reason?: string;
 					request_slug?: string | null;
 					requested_model?: string;
+					status?: string;
 					tier_snapshot?: string | null;
 					user_id?: string;
 				};
@@ -1120,6 +1123,48 @@ export type Database = {
 					}
 				];
 			};
+			user_synced_chat_messages: {
+				Row: {
+					chat_id: string;
+					created_at: string;
+					encrypted_data: string;
+					id: string;
+					iv: string;
+					position: number;
+					updated_at: string;
+					user_id: string;
+				};
+				ComputedFields: never;
+				Insert: {
+					chat_id: string;
+					created_at?: string;
+					encrypted_data: string;
+					id: string;
+					iv: string;
+					position: number;
+					updated_at?: string;
+					user_id: string;
+				};
+				Update: {
+					chat_id?: string;
+					created_at?: string;
+					encrypted_data?: string;
+					id?: string;
+					iv?: string;
+					position?: number;
+					updated_at?: string;
+					user_id?: string;
+				};
+				Relationships: [
+					{
+						foreignKeyName: "user_synced_chat_messages_user_id_chat_id_fkey";
+						columns: ["user_id", "chat_id"];
+						isOneToOne: false;
+						referencedRelation: "user_synced_chats";
+						referencedColumns: ["user_id", "id"];
+					}
+				];
+			};
 			user_synced_chats: {
 				Row: {
 					created_at: string;
@@ -1127,6 +1172,8 @@ export type Database = {
 					encrypted_data: string;
 					id: string;
 					iv: string;
+					message_format: number;
+					message_format_changed_at: string | null;
 					updated_at: string;
 					user_id: string;
 				};
@@ -1137,6 +1184,8 @@ export type Database = {
 					encrypted_data: string;
 					id: string;
 					iv: string;
+					message_format?: number;
+					message_format_changed_at?: string | null;
 					updated_at?: string;
 					user_id: string;
 				};
@@ -1146,6 +1195,8 @@ export type Database = {
 					encrypted_data?: string;
 					id?: string;
 					iv?: string;
+					message_format?: number;
+					message_format_changed_at?: string | null;
 					updated_at?: string;
 					user_id?: string;
 				};
@@ -1520,6 +1571,7 @@ export type Database = {
 					success: boolean;
 				}[];
 			};
+			delete_synced_chat: { Args: { p_chat_id: string }; Returns: undefined };
 			get_persona_download_count: {
 				Args: { persona_uuid: string };
 				Returns: number;
@@ -1547,12 +1599,36 @@ export type Database = {
 				Args: { p_purchased: number; p_subscription: number; p_user_id: string };
 				Returns: undefined;
 			};
+			save_synced_chat: {
+				Args: {
+					p_base_iv?: string;
+					p_chat_id: string;
+					p_create?: boolean;
+					p_deletes?: Json;
+					p_encrypted_data?: string;
+					p_iv?: string;
+					p_upserts?: Json;
+				};
+				Returns: Json;
+			};
 			set_session_user: { Args: { user_id_value: string }; Returns: undefined };
 			set_user_storage_quota: {
 				Args: { new_quota_bytes: number; target_user_id: string };
 				Returns: undefined;
 			};
+			synced_message_copy_retention: {
+				Args: Record<PropertyKey, never>;
+				Returns: string;
+			};
+			synced_message_id: {
+				Args: { chat_id: string; message_index: number };
+				Returns: string;
+			};
 			verify_purge_sync_cron_secret: {
+				Args: { candidate: string };
+				Returns: boolean;
+			};
+			verify_settle_usage_cron_secret: {
 				Args: { candidate: string };
 				Returns: boolean;
 			};

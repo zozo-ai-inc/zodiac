@@ -126,7 +126,7 @@ function resetMediaMigrationModalUi(): void {
 		syncMediaMigrationProgressLabel.textContent = "Preparing…";
 	}
 	if (syncMediaMigrationRowLabel) {
-		syncMediaMigrationRowLabel.textContent = "0 / 0 messages scanned";
+		syncMediaMigrationRowLabel.textContent = "0 / 0 chats checked";
 	}
 	if (syncMediaMigrationError) {
 		syncMediaMigrationError.textContent = "";
@@ -139,18 +139,16 @@ function resetMediaMigrationModalUi(): void {
 }
 
 function updateMediaMigrationProgress(progress: syncService.LegacyMediaMigrationProgress): void {
-	const total = Math.max(0, progress.totalRows);
-	const scanned = Math.max(0, progress.scannedRows);
-	const pct = total > 0 ? Math.min(100, (scanned / total) * 100) : 100;
+	const { totalChats, scannedChats, message } = progress;
+	const pct = totalChats > 0 ? (scannedChats / totalChats) * 100 : 100;
 	if (syncMediaMigrationProgressFill) {
 		syncMediaMigrationProgressFill.style.width = `${pct}%`;
 	}
 	if (syncMediaMigrationProgressLabel) {
-		const migratedSuffix = progress.migratedRows > 0 ? ` • ${progress.migratedRows} migrated` : "";
-		syncMediaMigrationProgressLabel.textContent = `${progress.message}${migratedSuffix}`;
+		syncMediaMigrationProgressLabel.textContent = message;
 	}
 	if (syncMediaMigrationRowLabel) {
-		syncMediaMigrationRowLabel.textContent = `${Math.min(scanned, total)} / ${total} messages scanned`;
+		syncMediaMigrationRowLabel.textContent = `${scannedChats} / ${totalChats} chats checked`;
 	}
 }
 

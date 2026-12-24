@@ -11,6 +11,8 @@ vi.mock("../../src/services/BlobStore.service", () => ({
 vi.mock("../../src/services/Parser.service", () => ({}));
 vi.mock("../../src/services/Settings.service", () => ({}));
 
+import type { FilePart, TextPart } from "../../src/types/ChatMessage";
+import { toFilePart } from "../../src/utils/messageContent";
 import { buildPersonalityInstructionMessages } from "../../src/utils/personalityMarkers";
 import { toRequestMessage } from "../../src/utils/chatHistoryBuilder";
 import { buildGroupChatHistory } from "../../src/utils/groupChatHistory";
@@ -24,7 +26,7 @@ describe("what a model is sent of a stored message", () => {
 	it("sends text, attachments and images, and leaves reasoning out", async () => {
 		const file = new File(["notes"], "notes.txt", { type: "text/plain" });
 		expect(
-			await toRequestMessage(makeUserMessage("Look", { parts: [{ text: "Look", attachments: [file] }] }))
+			await toRequestMessage(makeUserMessage("", { content: [{ type: "text", text: "Look" }, toFilePart(file)] }))
 		).toEqual({
 			role: "user",
 			content: [
@@ -35,11 +37,11 @@ describe("what a model is sent of a stored message", () => {
 		expect(
 			await toRequestMessage(
 				makeModelMessage("", {
-					thinking: "secret",
-					parts: [{ text: "secret", thought: true }, { text: "Here" }],
-					generatedImages: [
-						{ mimeType: "image/png", base64: "c2tldGNo", thought: true },
-						{ mimeType: "image/png", base64: "aW1n" }
+					content: [
+						{ type: "reasoning", text: "secret" },
+						{ type: "image", mimeType: "image/png", data: "c2tldGNo", fromReasoning: true },
+						{ type: "text", text: "Here" },
+						{ type: "image", mimeType: "image/png", data: "aW1n" }
 					]
 				})
 			)
@@ -50,17 +52,24 @@ describe("what a model is sent of a stored message", () => {
 				{ type: "image", mimeType: "image/png", data: "aW1n" }
 			]
 		});
-		expect(await toRequestMessage(makeModelMessage("", { parts: [{ text: "secret", thought: true }] }))).toBeNull();
+		const onlyReasoning = makeModelMessage("", { content: [{ type: "reasoning", text: "secret" }] });
+		expect(await toRequestMessage(onlyReasoning)).toBeNull();
 	});
 
 	it("loads media kept in cloud storage", async () => {
-		const placeholder = Object.assign(new File([], "a.png", { type: "image/png" }), { _blobRef: blobRef("file") });
-		const stored = makeUserMessage("", { parts: [{ text: "", attachments: [placeholder] }] });
-		expect((await toRequestMessage(stored))?.content).toEqual([
+		const file: FilePart = {
+			type: "file",
+			name: "a.png",
+			mimeType: "image/png",
+			size: 5,
+			lastModified: 1,
+			data: blobRef("file")
+		};
+		expect((await toRequestMessage(makeUserMessage("", { content: [file] })))?.content).toEqual([
 			{ type: "image", mimeType: "image/png", data: btoa("file") }
 		]);
 		const generated = makeModelMessage("", {
-			generatedImages: [{ mimeType: "image/png", base64: "", _blobRef: blobRef("generated") }]
+			content: [{ type: "image", mimeType: "image/png", data: blobRef("generated") }]
 		});
 		expect((await toRequestMessage(generated))?.content).toEqual([
 			{ type: "image", mimeType: "image/png", data: btoa("generated") }
@@ -68,16 +77,16 @@ describe("what a model is sent of a stored message", () => {
 	});
 
 	it("returns Google's signatures for its own models only, each on the last part that carries it", async () => {
-		const parts = [
-			{ text: "Clocks ", thoughtSignature: "signature" },
-			{ text: "tick.", thoughtSignature: "signature" }
+		const content: TextPart[] = [
+			{ type: "text", text: "Clocks ", signature: "signature" },
+			{ type: "text", text: "tick.", signature: "signature" }
 		];
-		const signed = await toRequestMessage(makeModelMessage("", { parts, originModel: "gemini-3.5-flash" }));
+		const signed = await toRequestMessage(makeModelMessage("", { content, originModel: "gemini-3.5-flash" }));
 		expect(signed?.content).toEqual([
 			{ type: "text", text: "Clocks " },
 			{ type: "text", text: "tick.", signature: "signature" }
 		]);
-		const other = await toRequestMessage(makeModelMessage("", { parts, originModel: "openai/gpt-5.4" }));
+		const other = await toRequestMessage(makeModelMessage("", { content, originModel: "openai/gpt-5.4" }));
 		expect(JSON.stringify(other)).not.toContain("signature");
 	});
 
@@ -87,7 +96,13 @@ describe("what a model is sent of a stored message", () => {
 				makeModelMessage("Night falls.", { personalityid: "__narrator__" }),
 				makeUserMessage("Hello"),
 				makeUserMessage("__user_skip_turn__", { hidden: true }),
-				makeModelMessage("", { personalityid: "a", parts: [{ text: "Good " }, { text: "evening." }] }),
+				makeModelMessage("", {
+					personalityid: "a",
+					content: [
+						{ type: "text", text: "Good " },
+						{ type: "text", text: "evening." }
+					]
+				}),
 				makeModelMessage("Ahoy", { personalityid: "gone" })
 			]
 		});

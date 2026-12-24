@@ -24,7 +24,7 @@ test("confirmation can continue with an export to Import or without an export to
 	const bytes = await readFile((await download.path())!);
 	const takeout = JSON.parse(bytes.toString());
 	expect(takeout.source).toBe("local");
-	expect(takeout.payload.chats[0].content[0].parts[0].attachments[0].base64).toBe(
+	expect(takeout.payload.chats[0].content[0].content[1].data).toBe(
 		Buffer.from("attachment content").toString("base64")
 	);
 	expect(takeout.payload.settings.API_KEY).toBeUndefined();
@@ -294,10 +294,10 @@ test("export failure and cancellation do not reset confirmation or change source
 	await page.locator("#btn-takeout-export-close").click();
 	await expect(page.locator("#btn-migration-continue")).toBeEnabled();
 	const record = await page.evaluate(async () => {
-		const { db } = await window.importModule<any>("/services/Db.service.ts");
-		return await db.chats.get("migration-chat");
+		const localChats = await window.importModule<any>("/services/LocalChats.service.ts");
+		return await localChats.getChat("migration-chat");
 	});
-	expect(record.content[0].parts[0].text).toBe("Keep this story");
+	expect(record.content[0].content[0].text).toBe("Keep this story");
 });
 
 // Media with only a blob ref was never in this browser, so the takeout still holds everything here. Stopping
@@ -309,7 +309,11 @@ test("an unresolved media item is left out and named while the rest of the expor
 		const { db } = await window.importModule<any>("/services/Db.service.ts");
 		const chat = await db.chats.get("migration-chat");
 		chat.content[0].generatedImages = [
-			{ base64: "", mimeType: "image/png", _blobRef: { blobId: "unavailable-media" } }
+			{
+				base64: "",
+				mimeType: "image/png",
+				_blobRef: { __blob: true, blobId: "unavailable-media", mimeType: "image/png", size: 4, iv: "00" }
+			}
 		];
 		await db.chats.put(chat);
 	});
@@ -319,8 +323,9 @@ test("an unresolved media item is left out and named while the rest of the expor
 	await page.locator("#btn-takeout-export").click();
 	const download = await downloading;
 	const takeout = JSON.parse(await readFile((await download.path())!, "utf8"));
-	expect(takeout.payload.chats[0].content[0].parts[0].text).toBe("Keep this story");
-	expect(takeout.payload.chats[0].content[0].generatedImages).toBeUndefined();
+	const [{ content }] = takeout.payload.chats[0].content;
+	expect(content.map((part: { type: string }) => part.type)).toEqual(["text", "file"]);
+	expect(content[0].text).toBe("Keep this story");
 	expect(takeout.manifest.missingMedia).toHaveLength(1);
 	await expect(page.locator("#takeout-export-status")).toContainText("1 attachment or image");
 	await page.locator("#btn-takeout-export-close").click();
@@ -335,10 +340,14 @@ test("cancelling during attachment reading starts no download and confirmation s
 	await serveApp(page);
 	await seed(page, { chat: true });
 	await page.addInitScript(() => {
-		const read = FileReader.prototype.readAsDataURL;
-		FileReader.prototype.readAsDataURL = function (file) {
-			const resume = () => read.call(this, file);
-			window.addEventListener("test-finish-attachment-read", resume, { once: true });
+		const read = Blob.prototype.arrayBuffer;
+		Blob.prototype.arrayBuffer = async function () {
+			if (this instanceof File) {
+				await new Promise((resolve) =>
+					window.addEventListener("test-finish-attachment-read", resolve, { once: true })
+				);
+			}
+			return await read.call(this);
 		};
 	});
 	let downloads = 0;

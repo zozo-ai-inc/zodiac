@@ -1,7 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
+import type { ChatMessage } from "../../../src/types/ChatMessage";
 import type * as ChatsService from "../../../src/services/Chats.service";
+import type * as LocalChats from "../../../src/services/LocalChats.service";
 import type * as DbService from "../../../src/services/Db.service";
 
 type BrowserChatState = {
@@ -28,12 +30,7 @@ async function createExistingChat(page: Page): Promise<void> {
 			id: "existing-chat",
 			title: "Existing Chat",
 			timestamp: Date.now(),
-			content: [
-				{
-					role: "user",
-					parts: [{ text: "Old message" }]
-				}
-			]
+			content: [window.makeMessage("user", "Old message")]
 		});
 	});
 }
@@ -44,12 +41,13 @@ async function readBrowserChatState(page: Page): Promise<BrowserChatState> {
 		const dbService = await window.importModule<typeof DbService>("/services/Db.service.ts");
 
 		const currentChat = await chatsService.getCurrentChat();
-		const existingChat = await dbService.db.chats.get("existing-chat");
+		const localChats = await window.importModule<typeof LocalChats>("/services/LocalChats.service.ts");
+		const existingChat = await localChats.getChat("existing-chat");
 		const allChats = await dbService.db.chats.toArray();
-		const readVisibleMessages = (messages: Array<{ hidden?: boolean; parts?: Array<{ text?: string }> }> = []) => {
+		const readVisibleMessages = (messages: ChatMessage[] = []) => {
 			return messages
 				.filter((message) => !message.hidden)
-				.map((message) => message.parts?.[0]?.text ?? "")
+				.map((message) => (message.content[0]?.type === "text" ? message.content[0].text : ""))
 				.filter(Boolean);
 		};
 

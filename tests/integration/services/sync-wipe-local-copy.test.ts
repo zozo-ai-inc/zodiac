@@ -5,6 +5,7 @@ import { makeUserMessage } from "../../fixtures/messages";
 import { makePersona } from "../../fixtures/personas";
 import { openFreshTestDb } from "../../helpers/db";
 import { createFakeSyncBackend, FAKE_USER_ID, type FakeSyncBackend } from "../../helpers/fakeSyncBackend";
+import type * as LocalChats from "../../../src/services/LocalChats.service";
 import type * as SyncService from "../../../src/services/Sync.service";
 import type { Db } from "../../../src/types/Db";
 
@@ -22,9 +23,6 @@ vi.mock("../../../src/services/Supabase.service", () => ({
 
 vi.mock("../../../src/services/Toast.service", () => ({ warn: () => undefined }));
 
-// The helpers module pulls in the settings page, which needs the full app DOM. These chats have no attachments.
-vi.mock("../../../src/utils/helpers", () => ({ fileToBase64: () => undefined }));
-
 const FIRST_CHAT = "00000000-0000-4000-8000-00000000000a";
 const SECOND_CHAT = "00000000-0000-4000-8000-00000000000b";
 /** Above the size at which media moves out of the message into the encrypted bucket. */
@@ -33,6 +31,7 @@ const LARGE_IMAGE = "A".repeat(80_000);
 let backend: FakeSyncBackend;
 let db: Db;
 let sync: typeof SyncService;
+let localChats: typeof LocalChats;
 
 function corrupt(table: string, matches: (row: Record<string, unknown>) => boolean): void {
 	const row = backend.rowsOf(table).find(matches)!;
@@ -52,7 +51,8 @@ describe("wiping cloud data while keeping a local copy", () => {
 		sync = await import("../../../src/services/Sync.service");
 		sync.initialize();
 
-		await db.chats.bulkPut([
+		localChats = await import("../../../src/services/LocalChats.service");
+		await localChats.putChats([
 			makeChat({
 				id: FIRST_CHAT,
 				title: "First chat",
@@ -62,7 +62,7 @@ describe("wiping cloud data while keeping a local copy", () => {
 				id: SECOND_CHAT,
 				title: "Second chat",
 				content: [
-					makeUserMessage("three", { generatedImages: [{ mimeType: "image/png", base64: LARGE_IMAGE }] })
+					makeUserMessage("", { content: [{ type: "image", mimeType: "image/png", data: LARGE_IMAGE }] })
 				]
 			})
 		]);
@@ -92,7 +92,7 @@ describe("wiping cloud data while keeping a local copy", () => {
 			unsaved: /^1 chat \(“First chat”\)/,
 			cause: () => {
 				backend.state.failRequest = (request) =>
-					request.table === "user_synced_messages" && request.filters.chat_id === FIRST_CHAT
+					request.table === "user_synced_chat_messages" && request.filters.chat_id === FIRST_CHAT
 						? { message: "network request failed" }
 						: null;
 			}
@@ -100,7 +100,7 @@ describe("wiping cloud data while keeping a local copy", () => {
 		{
 			problem: "a single message cannot be decrypted",
 			unsaved: /^1 chat \(“First chat”\)/,
-			cause: () => corrupt("user_synced_messages", (row) => row.chat_id === FIRST_CHAT && row.message_index === 1)
+			cause: () => corrupt("user_synced_chat_messages", (row) => row.chat_id === FIRST_CHAT)
 		},
 		{
 			problem: "an image cannot be downloaded",
@@ -129,12 +129,13 @@ describe("wiping cloud data while keeping a local copy", () => {
 	it("deletes the cloud copy once everything is saved on this device", async () => {
 		expect(await sync.wipeRemoteData({ keepLocalCopy: true })).toEqual({ ok: true });
 
-		const chats = await db.chats.orderBy("id").toArray();
+		const chats = await localChats.getAllChatsWithMessages();
+		chats.sort((a, b) => a.title.localeCompare(b.title));
 		expect(chats.map((chat) => [chat.title, chat.content.length])).toEqual([
 			["First chat", 2],
 			["Second chat", 1]
 		]);
-		expect(chats[1].content[0].generatedImages?.[0].base64).toBe(LARGE_IMAGE);
+		expect(chats[1].content[0].content).toMatchObject([{ type: "image", data: LARGE_IMAGE }]);
 		expect((await db.personalities.toArray()).map((persona) => persona.name)).toEqual(["Cloud persona"]);
 		expect(backend.usedBytes()).toBe(0);
 		expect(sync.isOnlineSyncEnabled()).toBe(false);
@@ -142,7 +143,7 @@ describe("wiping cloud data while keeping a local copy", () => {
 
 	it("leaves Cloud Sync on when disabling it cannot save a complete local copy", async () => {
 		backend.state.failRequest = (request) =>
-			request.table === "user_synced_messages" ? { message: "network request failed" } : null;
+			request.table === "user_synced_chat_messages" ? { message: "network request failed" } : null;
 
 		const result = await sync.disableSync({ keepLocalCopy: true });
 

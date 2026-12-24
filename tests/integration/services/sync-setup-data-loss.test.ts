@@ -5,6 +5,8 @@ import { makeUserMessage } from "../../fixtures/messages";
 import { makePersona } from "../../fixtures/personas";
 import { openFreshTestDb } from "../../helpers/db";
 import { createFakeSyncBackend, FAKE_USER_ID, type FakeSyncBackend } from "../../helpers/fakeSyncBackend";
+import type * as CloudChats from "../../../src/services/CloudChats.service";
+import type * as LocalChats from "../../../src/services/LocalChats.service";
 import type * as SyncService from "../../../src/services/Sync.service";
 import type { Db } from "../../../src/types/Db";
 
@@ -22,9 +24,6 @@ vi.mock("../../../src/services/Supabase.service", () => ({
 
 vi.mock("../../../src/services/Toast.service", () => ({ warn: () => undefined }));
 
-// The helpers module pulls in the settings page, which needs the full app DOM. These chats have no attachments.
-vi.mock("../../../src/utils/helpers", () => ({ fileToBase64: () => undefined }));
-
 const FIRST_CHAT = "00000000-0000-4000-8000-00000000000a";
 const SECOND_CHAT = "00000000-0000-4000-8000-00000000000b";
 const PASSWORD = "correct horse battery";
@@ -32,11 +31,13 @@ const PASSWORD = "correct horse battery";
 let backend: FakeSyncBackend;
 let db: Db;
 let sync: typeof SyncService;
+let localChats: typeof LocalChats;
+let cloudChats: typeof CloudChats;
 
 async function expectEverythingStillLocal(): Promise<void> {
-	const chats = await db.chats.orderBy("id").toArray();
+	const chats = await localChats.getAllChatsWithMessages();
 	expect(
-		chats.map((chat) => [chat.title, chat.content.length]),
+		chats.map((chat) => [chat.title, chat.content.length]).sort(),
 		"local chats must survive a setup that did not finish"
 	).toEqual([
 		["First chat", 2],
@@ -66,7 +67,9 @@ describe("Cloud Sync setup keeps local data when the upload does not finish", ()
 		sync = await import("../../../src/services/Sync.service");
 		sync.initialize();
 
-		await db.chats.bulkPut([
+		localChats = await import("../../../src/services/LocalChats.service");
+		cloudChats = await import("../../../src/services/CloudChats.service");
+		await localChats.putChats([
 			makeChat({
 				id: FIRST_CHAT,
 				title: "First chat",
@@ -79,7 +82,7 @@ describe("Cloud Sync setup keeps local data when the upload does not finish", ()
 
 	it("keeps local chats when one chat fails to upload, and a second attempt uploads everything", async () => {
 		backend.state.failRequest = (request) =>
-			request.table === "user_synced_messages" && request.rows.some((row) => row.chat_id === SECOND_CHAT)
+			request.table === "save_synced_chat" && request.filters.chat_id === SECOND_CHAT
 				? { message: "network request failed" }
 				: null;
 
@@ -95,36 +98,38 @@ describe("Cloud Sync setup keeps local data when the upload does not finish", ()
 		expect(await sync.setupSync(PASSWORD)).toEqual({ ok: true });
 
 		expect(await db.chats.count()).toBe(0);
-		expect((await sync.fetchSyncedChatsMetadata())?.map((chat) => chat.title)).toEqual([
-			"First chat",
-			"Second chat"
-		]);
-		expect(await sync.fetchAllSyncedChatMessages(FIRST_CHAT)).toHaveLength(2);
+		expect((await cloudChats.listChats())?.map((chat) => chat.title)).toEqual(["First chat", "Second chat"]);
+		expect(await cloudChats.loadCompleteMessages(FIRST_CHAT)).toHaveLength(2);
 		expect((await sync.fetchSyncedPersonas()).map((persona) => persona.name)).toEqual(["Local persona"]);
 	});
 
 	it("keeps local chats when the storage quota fills up during the upload", async () => {
 		// Leaves room for the image at its raw size, but not for the larger base64 text small images are uploaded as.
-		await db.chats.update(SECOND_CHAT, {
-			content: [
-				makeUserMessage("three", {
-					generatedImages: [{ mimeType: "image/png", base64: "A".repeat(53_336) }]
-				})
-			]
-		});
+		await localChats.putChats([
+			makeChat({
+				id: SECOND_CHAT,
+				title: "Second chat",
+				content: [
+					makeUserMessage("", {
+						content: [{ type: "image", mimeType: "image/png", data: "A".repeat(53_336) }]
+					})
+				]
+			})
+		]);
 		backend.state.quotaBytes = 48_000;
 
 		const result = await sync.setupSync(PASSWORD);
 
 		await expectEverythingStillLocal();
 		expectSyncOff();
-		expect(backend.state.requests.some((request) => request.table === "user_synced_chats")).toBe(true);
+		expect(backend.state.requests.some((request) => request.table === "save_synced_chat")).toBe(true);
 		expect(result).toMatchObject({ ok: false, message: expect.stringContaining("cloud storage filled up") });
 		expect(backend.usedBytes()).toBe(0);
 	});
 
 	it("uploads nothing when local data is larger than the storage quota", async () => {
-		await db.chats.update(SECOND_CHAT, { content: [makeUserMessage("x".repeat(3 * 1024 * 1024))] });
+		const long = makeUserMessage("x".repeat(3 * 1024 * 1024));
+		await localChats.putChats([makeChat({ id: SECOND_CHAT, title: "Second chat", content: [long] })]);
 		backend.state.quotaBytes = 2 * 1024 * 1024;
 
 		const result = await sync.setupSync(PASSWORD);
@@ -134,7 +139,8 @@ describe("Cloud Sync setup keeps local data when the upload does not finish", ()
 		expect(result).toMatchObject({ ok: false, message: expect.stringMatching(/3\.0 MB.*2\.0 MB/) });
 		expect(
 			backend.state.requests.filter(
-				(request) => request.table.startsWith("user_synced_") && request.operation !== "select"
+				({ table, operation }) =>
+					operation === "rpc" || (table.startsWith("user_synced_") && operation !== "select")
 			),
 			"the size is checked before anything is uploaded"
 		).toEqual([]);
@@ -174,7 +180,7 @@ describe("Cloud Sync setup keeps local data when the upload does not finish", ()
 			backend.rowsOf("user_sync_preferences"),
 			"a new key would make the data in the cloud unreadable"
 		).toEqual(preferences);
-		expect(await sync.fetchAllSyncedChatMessages(FIRST_CHAT)).toHaveLength(2);
+		expect(await cloudChats.loadCompleteMessages(FIRST_CHAT)).toHaveLength(2);
 		expect(result).toMatchObject({ ok: false, message: expect.stringContaining("already set up") });
 	});
 

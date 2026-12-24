@@ -7,6 +7,11 @@ function uniq(list: string[]): string[] {
 	return Array.from(new Set(list));
 }
 
+/** Keeps a group's generated title in step with who is in it, and leaves one the user wrote alone. */
+function renameGroup(title: string, names: string[]): string {
+	return title.startsWith("Group: ") ? `Group: ${names.join(", ")}`.slice(0, 60) : title;
+}
+
 export async function createRpgGroupChat(options: {
 	participantIds: string[];
 	turnOrder: string[];
@@ -179,23 +184,16 @@ export async function updateRpgGroupChat(
 		names.push(persona?.name || "Unknown");
 	}
 
-	const didUpdate = await chatsService.mutateChat(chatId, (chat) => {
-		if (!chat.groupChat) return undefined;
-
-		chat.groupChat = {
-			...chat.groupChat,
-			participantIds,
-			rpg
-		};
-
-		if (chat.title.startsWith("Group: ")) {
-			chat.title = `Group: ${names.join(", ")}`.slice(0, 60);
-		}
-		return true;
-	});
-	if (!didUpdate) {
+	const chat = await chatsService.getChatById(chatId);
+	if (!chat?.groupChat) {
 		return false;
 	}
+	await chatsService.changeChat(chatId, {
+		details: {
+			groupChat: { ...chat.groupChat, participantIds, rpg },
+			title: renameGroup(chat.title, names)
+		}
+	});
 
 	// If this is the current chat, reload it to reflect changes in UI
 	const currentId = chatsService.getCurrentChatId();
@@ -249,26 +247,12 @@ export async function updateDynamicGroupChat(
 		names.push(persona?.name || "Unknown");
 	}
 
-	const didUpdate = await chatsService.mutateChat(chatId, (chat) => {
-		if (!chat.groupChat) return undefined;
-
-		chat.groupChat = {
-			...chat.groupChat,
-			participantIds,
-			dynamic: {
-				maxMessageGuardById,
-				allowPings
-			}
-		};
-
-		if (chat.title.startsWith("Group: ")) {
-			chat.title = `Group: ${names.join(", ")}`.slice(0, 60);
+	await chatsService.changeChat(chatId, {
+		details: {
+			groupChat: { ...existingChat.groupChat, participantIds, dynamic: { maxMessageGuardById, allowPings } },
+			title: renameGroup(existingChat.title, names)
 		}
-		return true;
 	});
-	if (!didUpdate) {
-		return false;
-	}
 
 	// If this is the current chat, reload it to reflect changes in UI
 	const currentId = chatsService.getCurrentChatId();
