@@ -1555,9 +1555,9 @@ function setupCloudSyncSetup(): void {
 				showCloudSyncStatus("Setting up cloud sync...", "loading");
 
 				try {
-					const success = await syncService.setupSync(password);
-					if (!success) {
-						showCloudSyncStatus("Setup failed. Please try again.", "error");
+					const result = await syncService.setupSync(password);
+					if (!result.ok) {
+						showCloudSyncStatus(result.message, "error");
 						return;
 					}
 
@@ -1757,7 +1757,7 @@ function setupAdvancedSettings(): void {
 		advancedReasoningEffort!.replaceChildren(
 			...efforts.map((effort) => new Option(REASONING_EFFORT_LABELS[effort], effort))
 		);
-		const selected = resolveReasoningEffort(selectedModel, settingsService.getStoredReasoningEffort());
+		const selected = resolveReasoningEffort(selectedModel, settingsService.getSettings().reasoningEffort);
 		if (selected) advancedReasoningEffort!.value = selected;
 	};
 

@@ -1,12 +1,7 @@
-import {
-	getSubscriptionTier,
-	isImageGenerationAvailable,
-	type SubscriptionTier
-} from "../../services/Supabase.service";
-import { dispatchAppEvent, onAppEvent } from "../../events";
-import { SETTINGS_STORAGE_KEYS } from "../../constants/SettingsStorageKeys";
+import { getSubscriptionTier, type SubscriptionTier } from "../../services/Supabase.service";
+import { getSettings, onSettingsChange, updateSettings } from "../../services/Settings.service";
+import { onAppEvent } from "../../events";
 import { validateGeminiApiKey, validateOpenRouterApiKey } from "../../services/ApiKeyValidation.service";
-import * as syncService from "../../services/Sync.service";
 
 const geminiApiKeyInput = document.querySelector<HTMLInputElement>("#apiKeyInput");
 const openRouterApiKeyInput = document.querySelector<HTMLInputElement>("#openRouterApiKeyInput");
@@ -47,42 +42,28 @@ const ensuredPreferPremiumImageToggle = preferPremiumImageToggle;
 const ensuredPreferPremiumImageCheckbox = preferPremiumImageCheckbox;
 const ensuredPreferPremiumImageTitle = preferPremiumImageTitle;
 const ensuredPreferPremiumImageSubtitle = preferPremiumImageSubtitle;
-let isPaidAccount = false;
-let hasObservedSyncedSettingsPull = false;
+const PREMIUM_SETTINGS_PUSH = { label: "premium endpoint settings" };
 
-function applyPremiumPreferenceFromStorage(): void {
-	const savedPreference = localStorage.getItem(SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_ENDPOINT);
-	if (savedPreference !== null) {
-		ensuredPreferPremiumCheckbox.checked = savedPreference === "true";
-	} else {
-		ensuredPreferPremiumCheckbox.checked = true;
-	}
+function renderApiKeys(): void {
+	const { geminiApiKey, openRouterApiKey } = getSettings();
+	ensuredGeminiApiKeyInput.value = geminiApiKey;
+	ensuredOpenRouterApiKeyInput.value = openRouterApiKey;
 }
 
-function rehydratePremiumPreferenceFromStorage(): void {
-	applyPremiumPreferenceFromStorage();
-	dispatchAppEvent("premium-endpoint-preference-changed", { preferred: ensuredPreferPremiumCheckbox.checked });
-}
-
-function applyImagePremiumPreferenceFromStorage(): void {
-	const savedPreference = localStorage.getItem(SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_IMAGE_ENDPOINT);
-	ensuredPreferPremiumImageCheckbox.checked = savedPreference === null ? true : savedPreference === "true";
-}
-
-function rehydrateImagePremiumPreferenceFromStorage(): void {
-	applyImagePremiumPreferenceFromStorage();
-	dispatchAppEvent("image-premium-endpoint-preference-changed", {
-		preferred: ensuredPreferPremiumImageCheckbox.checked
-	});
+function renderPremiumToggle(): void {
+	const { hasPremiumAccess, preferPremiumEndpoint } = getSettings();
+	ensuredPreferPremiumToggle.classList.toggle("hidden", !hasPremiumAccess);
+	ensuredPreferPremiumCheckbox.checked = preferPremiumEndpoint;
 }
 
 /**
  * The hosted image toggle is only meaningful for accounts that can use the EDGE route.
  * Without hosted access there is a single usable BYOK path, so the toggle would be noise.
  */
-async function updateImagePremiumToggleVisibility(): Promise<void> {
-	const { type } = await isImageGenerationAvailable();
-	ensuredPreferPremiumImageToggle.classList.toggle("hidden", type !== "all");
+function renderImagePremiumToggle(): void {
+	const { hasHostedImageAccess, preferPremiumImageEndpoint } = getSettings();
+	ensuredPreferPremiumImageToggle.classList.toggle("hidden", !hasHostedImageAccess);
+	ensuredPreferPremiumImageCheckbox.checked = preferPremiumImageEndpoint;
 }
 
 function updateImagePremiumToggleCopy(tier: SubscriptionTier): void {
@@ -91,16 +72,6 @@ function updateImagePremiumToggleCopy(tier: SubscriptionTier): void {
 	ensuredPreferPremiumImageSubtitle.textContent = isMax
 		? "Generate and edit images through Zozo Chat instead of your own API key."
 		: "Generate and edit images with your credits instead of your own API key.";
-}
-
-function persistDefaultPremiumPreferenceAfterSyncedSettingsPull(): void {
-	if (!isPaidAccount || !hasObservedSyncedSettingsPull) return;
-	if (localStorage.getItem(SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_ENDPOINT) !== null) return;
-
-	ensuredPreferPremiumCheckbox.checked = true;
-	localStorage.setItem(SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_ENDPOINT, "true");
-	dispatchAppEvent("premium-endpoint-preference-changed", { preferred: true });
-	queuePremiumEndpointSettingsSync();
 }
 
 function clearValidationState(input: HTMLInputElement, errorElement: HTMLElement): void {
@@ -141,78 +112,31 @@ function attachValidation(args: {
 	});
 }
 
-applyPremiumPreferenceFromStorage();
-applyImagePremiumPreferenceFromStorage();
+ensuredGeminiApiKeyInput.addEventListener("input", () =>
+	updateSettings({ geminiApiKey: ensuredGeminiApiKeyInput.value })
+);
+ensuredOpenRouterApiKeyInput.addEventListener("input", () =>
+	updateSettings({ openRouterApiKey: ensuredOpenRouterApiKeyInput.value })
+);
+ensuredPreferPremiumCheckbox.addEventListener("change", () =>
+	updateSettings({ preferPremiumEndpoint: ensuredPreferPremiumCheckbox.checked }, PREMIUM_SETTINGS_PUSH)
+);
+ensuredPreferPremiumImageCheckbox.addEventListener("change", () =>
+	updateSettings({ preferPremiumImageEndpoint: ensuredPreferPremiumImageCheckbox.checked }, PREMIUM_SETTINGS_PUSH)
+);
+
+onSettingsChange(["geminiApiKey", "openRouterApiKey"], renderApiKeys);
+onSettingsChange(["hasPremiumAccess", "preferPremiumEndpoint"], renderPremiumToggle);
+onSettingsChange(["hasHostedImageAccess", "preferPremiumImageEndpoint"], renderImagePremiumToggle);
+onAppEvent("auth-state-changed", (event) =>
+	updateImagePremiumToggleCopy(getSubscriptionTier(event.detail.subscription ?? null))
+);
+onAppEvent("subscription-updated", (event) => updateImagePremiumToggleCopy(event.detail.tier));
+
+renderApiKeys();
+renderPremiumToggle();
+renderImagePremiumToggle();
 updateImagePremiumToggleCopy("free");
-void updateImagePremiumToggleVisibility();
-
-ensuredPreferPremiumCheckbox.addEventListener("change", () => {
-	localStorage.setItem(
-		SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_ENDPOINT,
-		ensuredPreferPremiumCheckbox.checked.toString()
-	);
-	dispatchAppEvent("premium-endpoint-preference-changed", { preferred: ensuredPreferPremiumCheckbox.checked });
-	queuePremiumEndpointSettingsSync();
-});
-
-ensuredPreferPremiumImageCheckbox.addEventListener("change", () => {
-	localStorage.setItem(
-		SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_IMAGE_ENDPOINT,
-		ensuredPreferPremiumImageCheckbox.checked.toString()
-	);
-	dispatchAppEvent("image-premium-endpoint-preference-changed", {
-		preferred: ensuredPreferPremiumImageCheckbox.checked
-	});
-	queuePremiumEndpointSettingsSync();
-});
-
-onAppEvent("auth-state-changed", (event) => {
-	updateImagePremiumToggleCopy(getSubscriptionTier(event.detail.subscription ?? null));
-	void updateImagePremiumToggleVisibility();
-});
-onAppEvent("subscription-updated", (event) => {
-	updateImagePremiumToggleCopy(event.detail.tier);
-	void updateImagePremiumToggleVisibility();
-});
-onAppEvent("image-generation-record-refreshed", () => void updateImagePremiumToggleVisibility());
-
-onAppEvent("auth-state-changed", (event) => {
-	const { subscription: sub } = event.detail;
-	const savedPreference = localStorage.getItem(SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_ENDPOINT);
-	if (!sub) {
-		isPaidAccount = false;
-		ensuredPreferPremiumToggle.classList.add("hidden");
-		ensuredPreferPremiumCheckbox.checked = false;
-		return;
-	}
-
-	const tier: SubscriptionTier = getSubscriptionTier(sub);
-	if (tier === "pro" || tier === "pro_plus" || tier === "max") {
-		isPaidAccount = true;
-		ensuredPreferPremiumToggle.classList.remove("hidden");
-		if (savedPreference === null) {
-			ensuredPreferPremiumCheckbox.checked = true;
-		}
-	} else {
-		isPaidAccount = false;
-		ensuredPreferPremiumToggle.classList.add("hidden");
-		ensuredPreferPremiumCheckbox.checked = false;
-	}
-});
-
-onAppEvent("sync-data-pulled", () => {
-	hasObservedSyncedSettingsPull = true;
-	rehydratePremiumPreferenceFromStorage();
-	rehydrateImagePremiumPreferenceFromStorage();
-	persistDefaultPremiumPreferenceAfterSyncedSettingsPull();
-	void updateImagePremiumToggleVisibility();
-});
-
-onAppEvent("settings-loaded-from-storage", () => {
-	rehydratePremiumPreferenceFromStorage();
-	rehydrateImagePremiumPreferenceFromStorage();
-	void updateImagePremiumToggleVisibility();
-});
 
 attachValidation({
 	input: ensuredGeminiApiKeyInput,
@@ -227,34 +151,19 @@ attachValidation({
 });
 
 export function shouldPreferPremiumEndpoint(): boolean {
-	const saved = localStorage.getItem(SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_ENDPOINT);
-	return saved === null ? true : saved === "true";
+	return getSettings().preferPremiumEndpoint;
 }
 
 export function hasGeminiApiKey(): boolean {
-	return (
-		ensuredGeminiApiKeyInput.value.trim().length > 0 ||
-		(localStorage.getItem(SETTINGS_STORAGE_KEYS.API_KEY) || "").trim().length > 0
-	);
+	return getSettings().geminiApiKey.trim().length > 0;
 }
 
 export function hasOpenRouterApiKey(): boolean {
-	return (
-		ensuredOpenRouterApiKeyInput.value.trim().length > 0 ||
-		(localStorage.getItem(SETTINGS_STORAGE_KEYS.OPENROUTER_API_KEY) || "").trim().length > 0
-	);
+	return getSettings().openRouterApiKey.trim().length > 0;
 }
 
+// Without hosted image access the preference counts as off, so image routing falls back to BYOK.
 export function shouldPreferPremiumImageEndpoint(): boolean {
-	// A hidden toggle means the account has no hosted image access, so treat the
-	// preference as off and let image routing fall back to BYOK.
-	if (ensuredPreferPremiumImageToggle.classList.contains("hidden")) {
-		return false;
-	}
-	const saved = localStorage.getItem(SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_IMAGE_ENDPOINT);
-	return saved === null ? true : saved === "true";
-}
-
-function queuePremiumEndpointSettingsSync(): void {
-	syncService.queueSettingsPush({ label: "premium endpoint settings" });
+	const { hasHostedImageAccess, preferPremiumImageEndpoint } = getSettings();
+	return hasHostedImageAccess && preferPremiumImageEndpoint;
 }

@@ -14,7 +14,8 @@ const testState = vi.hoisted(() => ({
 	builtRequests: [] as Array<Record<string, any>>,
 	messagePayloads: [] as string[],
 	syncPushCount: 0,
-	syncActive: true
+	syncActive: true,
+	suggestionModel: "openrouter/roleplay-beta"
 }));
 
 const geminiGenerateContent = vi.fn();
@@ -47,8 +48,7 @@ vi.mock("../../../src/services/Personality.service", () => ({
 
 vi.mock("../../../src/services/Settings.service", () => ({
 	getSettings: vi.fn(() => ({
-		roleplaySuggestionModel:
-			document.querySelector<HTMLSelectElement>("#roleplaySuggestionModel")?.value || "openrouter/roleplay-beta",
+		roleplaySuggestionModel: testState.suggestionModel,
 		model: "openrouter/default",
 		openRouterApiKey: "test-openrouter-key",
 		geminiApiKey: "",
@@ -61,8 +61,15 @@ vi.mock("../../../src/services/Settings.service", () => ({
 		rpgGroupChatsProgressAutomatically: false,
 		allowPersonaPinging: true,
 		dynamicGroupChatPingOnly: false,
-		autoscroll: true
+		autoscroll: true,
+		preferPremiumEndpoint: false,
+		isPremiumMode: false,
+		roleplaySuggestionModels: [{ id: "openrouter/roleplay-alpha" }, { id: "openrouter/roleplay-beta" }]
 	})),
+	onSettingsChange: vi.fn(),
+	updateSettings: vi.fn((changes: { roleplaySuggestionModel: string }) => {
+		testState.suggestionModel = changes.roleplaySuggestionModel;
+	}),
 	formatRoleplayDialogue: vi.fn((text: string) => `DIALOGUE::${text}`),
 	formatRoleplayAction: vi.fn((text: string) => `ACTION::${text}`)
 }));
@@ -86,10 +93,6 @@ vi.mock("../../../src/services/Toast.service", () => ({
 	danger: vi.fn()
 }));
 
-vi.mock("../../../src/components/static/ApiKeyInput.component", () => ({
-	shouldPreferPremiumEndpoint: vi.fn(() => false)
-}));
-
 vi.mock("../../../src/services/OpenRouter.service", () => ({
 	buildOpenRouterRequest: vi.fn((request: Record<string, any>) => {
 		testState.builtRequests.push(request);
@@ -107,17 +110,6 @@ vi.mock("../../../src/services/OpenRouter.service", () => ({
 
 vi.mock("../../../src/types/Models", () => ({
 	formatChatModelLabel: vi.fn((model: { id: string }) => model.id),
-	getAccessibleRoleplaySuggestionModels: vi.fn(() => [
-		{ id: "openrouter/roleplay-alpha" },
-		{ id: "openrouter/roleplay-beta" }
-	]),
-	getValidRoleplaySuggestionModel: vi.fn((model: string) => {
-		if (model === "openrouter/roleplay-alpha" || model === "openrouter/roleplay-beta") {
-			return model;
-		}
-
-		return "openrouter/roleplay-alpha";
-	}),
 	isOpenRouterModel: vi.fn(() => true),
 	modelRequiresThinking: vi.fn(() => false),
 	getRoleplaySuggestionThinkingCap: vi.fn(() => undefined),
@@ -281,6 +273,7 @@ describe("Roleplay composer suggestion workflow", () => {
 		testState.builtRequests = [];
 		testState.messagePayloads = [];
 		testState.syncPushCount = 0;
+		testState.suggestionModel = "openrouter/roleplay-beta";
 		testState.syncActive = true;
 		geminiGenerateContent.mockImplementation(async () => ({
 			text: testState.queuedSuggestionResponses.shift() ?? ""
@@ -317,25 +310,7 @@ describe("Roleplay composer suggestion workflow", () => {
 
 		const settingsService = await import("../../../src/services/Settings.service");
 		vi.mocked(settingsService.getSettings).mockReturnValue({
-			apiKey: "",
-			roleplaySuggestionModel: "openrouter/roleplay-beta",
-			model: "openrouter/default",
-			imageModel: "illustrious",
-			imageEditModel: "qwen",
-			openRouterApiKey: "test-openrouter-key",
-			geminiApiKey: "",
-			maxTokens: "512",
-			temperature: "60",
-			streamResponses: false,
-			enableThinking: false,
-			reasoningEffort: "high",
-			safetySettings: [],
-			rpgGroupChatsProgressAutomatically: false,
-			allowPersonaPinging: true,
-			dynamicGroupChatPingOnly: false,
-			autoscroll: true,
-			fullWidthChat: false,
-			uiScale: 1,
+			...settingsService.getSettings(),
 			delimiterPreset: "custom",
 			customDelimiterInstructions: {
 				dialogue: "<dialogue>",
@@ -359,25 +334,10 @@ describe("Roleplay composer suggestion workflow", () => {
 
 		const settingsService = await import("../../../src/services/Settings.service");
 		vi.mocked(settingsService.getSettings).mockReturnValue({
-			apiKey: "",
+			...settingsService.getSettings(),
 			roleplaySuggestionModel: "gemini-2.5-flash",
-			model: "gemini-2.5-flash",
-			imageModel: "illustrious",
-			imageEditModel: "qwen",
 			openRouterApiKey: "",
 			geminiApiKey: "test-gemini-key",
-			maxTokens: "512",
-			temperature: "60",
-			streamResponses: false,
-			enableThinking: false,
-			reasoningEffort: "high",
-			safetySettings: [],
-			rpgGroupChatsProgressAutomatically: false,
-			allowPersonaPinging: true,
-			dynamicGroupChatPingOnly: false,
-			autoscroll: true,
-			fullWidthChat: false,
-			uiScale: 1,
 			delimiterPreset: "custom",
 			customDelimiterInstructions: {
 				dialogue: "<dialogue>",

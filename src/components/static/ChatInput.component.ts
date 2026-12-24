@@ -16,7 +16,6 @@ import * as chatsService from "../../services/Chats.service";
 import { getSelectedEditingModel } from "./ImageEditModelSelector.component";
 import { updateImageCreditsLabelVisibility } from "./ImageCreditsLabel.component";
 import { IMAGE_MODELS } from "../../constants/ImageModels";
-import { SETTINGS_STORAGE_KEYS } from "../../constants/SettingsStorageKeys";
 import { openCustomerPortal } from "../../services/Supabase.service";
 import type { SubscriptionTier } from "../../types/Supabase";
 import {
@@ -94,7 +93,6 @@ let composerAllowanceBlockTitle = "Request unavailable";
 let composerAllowanceBlockText = "This request is currently unavailable.";
 let isMessagePayloadOverLimit = false;
 let activeSubscriptionTier: SubscriptionTier = "free";
-let isPremiumEndpointPreferred = getStoredPremiumEndpointPreference();
 
 let isUserTurnInRpg = true;
 let isGroupChatContext = false;
@@ -154,13 +152,8 @@ const bottomUiResizeObserver = new ResizeObserver(() => {
 
 bottomUiResizeObserver.observe(bottomUiContainer);
 
-function getStoredPremiumEndpointPreference(): boolean {
-	const savedPreference = localStorage.getItem(SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_ENDPOINT);
-	return savedPreference === null ? true : savedPreference === "true";
-}
-
 function getActiveMessageCharacterLimit(): number | null {
-	return getPremiumMessageCharacterLimit(activeSubscriptionTier, isPremiumEndpointPreferred);
+	return getPremiumMessageCharacterLimit(activeSubscriptionTier, settingsService.getSettings().preferPremiumEndpoint);
 }
 
 function getCurrentMessageCharacterCount(): number {
@@ -405,11 +398,6 @@ function updateMessageLimitIndicator(
 		? "Pro+ allows longer premium endpoint messages."
 		: `${(state.remaining ?? 0).toLocaleString()} characters remaining`;
 	syncComposerInteractivity();
-}
-
-function refreshMessageLimitFromPreference(): void {
-	isPremiumEndpointPreferred = getStoredPremiumEndpointPreference();
-	updateMessageLimitIndicator({ enforceCurrentContent: true, showLimitToast: true });
 }
 
 function syncComposerInteractivity(): void {
@@ -1372,8 +1360,14 @@ window.addEventListener("subscription-updated", (event: any) => {
 	updateMessageLimitIndicator({ enforceCurrentContent: true, showLimitToast: true });
 });
 
-window.addEventListener("premium-endpoint-preference-changed", refreshMessageLimitFromPreference);
-window.addEventListener("settings-loaded-from-storage", refreshMessageLimitFromPreference);
+settingsService.onSettingsChange(["preferPremiumEndpoint"], () => {
+	updateMessageLimitIndicator({ enforceCurrentContent: true, showLimitToast: true });
+});
+window.addEventListener("model-catalog-updated", () => {
+	attachmentsInput.accept = SUPPORTED_ACCEPT_ATTRIBUTE;
+	// A lowered limit only marks a draft that is now too long; it doesn't cut it.
+	updateMessageLimitIndicator();
+});
 
 // Listen for attach-image-from-chat event (from Edit/Attach buttons in messages)
 window.addEventListener("attach-image-from-chat", (event: any) => {
@@ -1396,7 +1390,7 @@ window.addEventListener("attach-image-from-chat", (event: any) => {
 });
 
 // Listen for edit model changes (model-specific image limit)
-window.addEventListener("edit-model-changed", () => {
+settingsService.onSettingsChange(["imageEditModel"], () => {
 	if (isImageEditingModeActive) {
 		enforceImageLimitForModel();
 	}

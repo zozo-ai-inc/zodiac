@@ -1,7 +1,14 @@
+import { BUNDLED_MODEL_CATALOG } from "../backend-contract/bundled-model-catalog";
+import type { ModelCatalog } from "../backend-contract/model-catalog";
 import type { SubscriptionTier } from "../types/Supabase";
 
-export const PRO_MESSAGE_CHARACTER_LIMIT = 5000;
-export const PRO_PLUS_MESSAGE_CHARACTER_LIMIT = 15000;
+// Per paid plan. Set by the backend, which enforces the same limits; replaced when a newer catalog is applied.
+export let MESSAGE_CHARACTER_LIMITS = BUNDLED_MODEL_CATALOG.messages.characterLimits;
+
+export function applyMessageLimits(messages: ModelCatalog["messages"]): void {
+	MESSAGE_CHARACTER_LIMITS = messages.characterLimits;
+}
+
 export const MESSAGE_LIMIT_INDICATOR_REMAINING_THRESHOLD = 1000;
 
 export interface MessagePayloadLimitState {
@@ -16,19 +23,11 @@ export function getPremiumMessageCharacterLimit(
 	tier: SubscriptionTier | null | undefined,
 	isPremiumEndpointPreferred: boolean
 ): number | null {
-	if (!isPremiumEndpointPreferred) {
+	if (!isPremiumEndpointPreferred || (tier !== "pro" && tier !== "pro_plus" && tier !== "max")) {
 		return null;
 	}
 
-	if (tier === "pro") {
-		return PRO_MESSAGE_CHARACTER_LIMIT;
-	}
-
-	if (tier === "pro_plus" || tier === "max") {
-		return PRO_PLUS_MESSAGE_CHARACTER_LIMIT;
-	}
-
-	return null;
+	return MESSAGE_CHARACTER_LIMITS[tier] ?? null;
 }
 
 export function countMessageCharacters(message: string): number {

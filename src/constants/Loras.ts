@@ -1,27 +1,19 @@
-import type { LoraArchitecture } from "../types/ImageModels";
+import { BUNDLED_MODEL_CATALOG } from "../backend-contract/bundled-model-catalog";
+import type { ModelCatalog } from "../backend-contract/model-catalog";
 
 /**
- * LoRA allowlist. Runware's model-upload architecture enum is the source of truth:
- * a LoRA is usable only when its Civitai BaseModel string maps to the Runware
- * architecture of the selected image model. When adding a model, first verify on
- * Runware that the architecture exists and accepts LoRA uploads, then list the
- * corresponding Civitai BaseModel strings here (exact values from
- * civitai.com/api/v1/enums). Unlisted base models cannot be added.
- * Keep in sync with the same table in zozo-edge (supabase/functions/handle-max-request).
+ * LoRA allowlist: a LoRA is usable only when its Civitai BaseModel is listed, on the image models with the same
+ * architecture. Unlisted base models cannot be added. It comes from the backend, which skips every other LoRA.
  */
-export const CIVITAI_BASE_MODEL_TO_LORA_ARCHITECTURE: Record<string, LoraArchitecture> = {
-	Illustrious: "illustrious",
-	"SDXL 1.0": "sdxl",
-	"SDXL 0.9": "sdxl"
-};
+let loraBaseModels = BUNDLED_MODEL_CATALOG.loras.baseModels;
 
-export function loraArchitectureFromCivitaiBaseModel(baseModel: string | undefined): LoraArchitecture | null {
+export function applyLoraCatalog(loras: ModelCatalog["loras"]): void {
+	loraBaseModels = loras.baseModels;
+}
+
+export function loraArchitectureFromCivitaiBaseModel(baseModel: string | undefined): string | null {
 	const normalized = baseModel?.trim().toLowerCase();
-	if (!normalized) return null;
-	for (const [civitaiBaseModel, architecture] of Object.entries(CIVITAI_BASE_MODEL_TO_LORA_ARCHITECTURE)) {
-		if (civitaiBaseModel.toLowerCase() === normalized) return architecture;
-	}
-	return null;
+	return loraBaseModels.find(({ name }) => name.toLowerCase() === normalized)?.architecture ?? null;
 }
 
 export function isLoraBaseModelSupported(baseModel: string | undefined): boolean {
@@ -29,5 +21,5 @@ export function isLoraBaseModelSupported(baseModel: string | undefined): boolean
 }
 
 export function supportedLoraBaseModelLabels(): string[] {
-	return Object.keys(CIVITAI_BASE_MODEL_TO_LORA_ARCHITECTURE);
+	return loraBaseModels.map(({ name }) => name);
 }

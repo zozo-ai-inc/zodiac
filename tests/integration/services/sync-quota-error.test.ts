@@ -47,7 +47,7 @@ describe("sync quota errors", () => {
 		const { buildSyncQuotaExceededToastText } = await import("../../../src/services/Sync.service");
 
 		expect(buildSyncQuotaExceededToastText({ usedBytes: 9.5 * 1024 * 1024, quotaBytes: 10 * 1024 * 1024 })).toBe(
-			"Your latest change was saved on this device, but it was not committed to cloud sync. Cloud storage is 9.5 MB of 10 MB used (95% filled)."
+			"Your latest change was not committed to cloud sync and may be lost when you close or reload this page. Cloud storage is 9.5 MB of 10 MB used (95% filled)."
 		);
 	});
 

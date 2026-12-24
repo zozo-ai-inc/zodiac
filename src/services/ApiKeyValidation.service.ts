@@ -1,6 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 
-import { ChatModel } from "../types/Models";
+import { DEFAULT_GEMINI_UTILITY_MODEL } from "../types/Models";
 
 const OPENROUTER_CHAT_COMPLETIONS_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
 const OPENROUTER_VALIDATION_MODEL = "openrouter/free";
@@ -12,7 +12,7 @@ export async function validateGeminiApiKey(apiKey: string): Promise<boolean> {
 	try {
 		const ai = new GoogleGenAI({ apiKey: trimmed });
 		await ai.models.generateContent({
-			model: ChatModel.FLASH_LITE,
+			model: DEFAULT_GEMINI_UTILITY_MODEL,
 			contents: "Say hello."
 		});
 		return true;

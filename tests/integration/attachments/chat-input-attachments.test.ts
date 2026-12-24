@@ -41,8 +41,10 @@ vi.mock("../../../src/services/Toast.service", () => ({
 vi.mock("../../../src/services/Settings.service", () => ({
 	getSettings: vi.fn(() => ({
 		rpgGroupChatsProgressAutomatically: false,
-		allowPersonaPinging: true
-	}))
+		allowPersonaPinging: true,
+		preferPremiumEndpoint: true
+	})),
+	onSettingsChange: vi.fn()
 }));
 
 vi.mock("../../../src/services/Chats.service", () => ({

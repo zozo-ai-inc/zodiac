@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "../../../src/services/Db.service";
 import type { Chat, GroupChatConfig } from "../../../src/types/Chat";
 import type { Personality } from "../../../src/types/Personality";
-import { PRO_MESSAGE_CHARACTER_LIMIT } from "../../../src/utils/payloadLimits";
+import { MESSAGE_CHARACTER_LIMITS } from "../../../src/utils/payloadLimits";
 import { makeChat } from "../../fixtures/chats";
 import { makeModelMessage, makeUserMessage } from "../../fixtures/messages";
 import { waitForCondition } from "../../helpers/async";
@@ -594,7 +594,7 @@ describe("Message send lifecycle", () => {
 		vi.stubGlobal("fetch", fetchMock);
 
 		try {
-			await messageService.send("x".repeat(PRO_MESSAGE_CHARACTER_LIMIT + 1), {
+			await messageService.send("x".repeat(MESSAGE_CHARACTER_LIMITS.pro! + 1), {
 				targetChatId: chatId,
 				selectedPersonalityId: "persona-premium-limit",
 				attachmentFiles: makeEmptyFileList()

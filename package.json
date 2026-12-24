@@ -57,6 +57,7 @@
 		"prepare": "husky",
 		"preview": "vite preview",
 		"sync-db-types": "node scripts/sync-db-types.mjs",
+		"sync-backend-contract": "node scripts/sync-backend-contract.mjs",
 		"create-worktree": "node scripts/create-worktree.mjs",
 		"create-worktree:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/create-worktree.ps1"
 	},

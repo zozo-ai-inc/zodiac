@@ -1,51 +1,14 @@
-import { createEvent, dispatchDocumentEvent, onAppEvent } from "../../events";
-import { getSubscriptionTier } from "../../services/Supabase.service";
-import {
-	GEMINI_CHAT_MODELS,
-	formatChatModelLabel,
-	OPENROUTER_CHAT_MODELS,
-	getAccessibleChatModels,
-	getDefaultChatModel,
-	getValidChatModel,
-	type ChatModelDefinition,
-	type ChatModelAccess
-} from "../../types/Models";
-import { SETTINGS_STORAGE_KEYS } from "../../constants/SettingsStorageKeys";
+import { onSettingsChange, getSettings, updateSettings } from "../../services/Settings.service";
+import { formatChatModelLabel, type ChatModelDefinition } from "../../types/Models";
 
-export const modelSelect = document.querySelector<HTMLSelectElement>("#selectedModel");
-const geminiApiKeyInput = document.querySelector<HTMLInputElement>("#apiKeyInput");
-const openRouterApiKeyInput = document.querySelector<HTMLInputElement>("#openRouterApiKeyInput");
+const modelSelect = document.querySelector<HTMLSelectElement>("#selectedModel");
 
-if (!modelSelect || !geminiApiKeyInput || !openRouterApiKeyInput) {
+if (!modelSelect) {
 	console.error("Model selector component initialization failed");
-	throw new Error("Missing DOM element: #selectedModel, #apiKeyInput, or #openRouterApiKeyInput");
+	throw new Error("Missing DOM element: #selectedModel");
 }
 
 const ensuredModelSelect = modelSelect;
-const ensuredGeminiApiKeyInput = geminiApiKeyInput;
-const ensuredOpenRouterApiKeyInput = openRouterApiKeyInput;
-
-let hasPremiumModelAccess = false;
-
-function isPremiumEndpointPreferred(): boolean {
-	const saved = localStorage.getItem(SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_ENDPOINT);
-	return hasPremiumModelAccess && (saved === null || saved === "true");
-}
-
-function buildAccess(): ChatModelAccess {
-	const usePremiumEndpoint = isPremiumEndpointPreferred();
-	return {
-		hasGeminiAccess:
-			hasPremiumModelAccess ||
-			ensuredGeminiApiKeyInput.value.trim().length > 0 ||
-			(localStorage.getItem(SETTINGS_STORAGE_KEYS.API_KEY) || "").trim().length > 0,
-		hasOpenRouterAccess:
-			hasPremiumModelAccess ||
-			ensuredOpenRouterApiKeyInput.value.trim().length > 0 ||
-			(localStorage.getItem(SETTINGS_STORAGE_KEYS.OPENROUTER_API_KEY) || "").trim().length > 0,
-		isPremiumEndpointPreferred: usePremiumEndpoint
-	};
-}
 
 function createModelOption(model: ChatModelDefinition, usePremiumLabel: boolean): HTMLOptionElement {
 	const element = document.createElement("option");
@@ -54,93 +17,42 @@ function createModelOption(model: ChatModelDefinition, usePremiumLabel: boolean)
 	return element;
 }
 
-function setOptGroup(label: string, options: ChatModelDefinition[]): HTMLOptGroupElement {
+function createOptGroup(label: string, models: ChatModelDefinition[]): HTMLOptGroupElement {
 	const optGroup = document.createElement("optgroup");
 	optGroup.label = label;
-
-	for (const option of options) {
-		optGroup.append(createModelOption(option, false));
-	}
-
+	optGroup.append(...models.map((model) => createModelOption(model, false)));
 	return optGroup;
 }
 
-export function refreshModelSelectorOptions(): void {
-	const access = buildAccess();
-	const currentValue = ensuredModelSelect.value || localStorage.getItem(SETTINGS_STORAGE_KEYS.MODEL) || "";
-	const available = getAccessibleChatModels(access);
-
+function renderModelOptions(): void {
+	const { chatModels, isPremiumMode } = getSettings();
 	ensuredModelSelect.replaceChildren();
+	ensuredModelSelect.disabled = chatModels.length === 0;
 
-	if (access.isPremiumEndpointPreferred) {
-		for (const model of available) {
-			ensuredModelSelect.append(createModelOption(model, true));
-		}
-	} else {
-		const geminiModels = available.filter((model) =>
-			GEMINI_CHAT_MODELS.some((candidate) => candidate.id === model.id)
-		);
-		const openRouterModels = available.filter((model) =>
-			OPENROUTER_CHAT_MODELS.some((candidate) => candidate.id === model.id)
-		);
-
-		if (geminiModels.length > 0) {
-			ensuredModelSelect.append(setOptGroup("Gemini", geminiModels));
-		}
-
-		if (openRouterModels.length > 0) {
-			ensuredModelSelect.append(setOptGroup("OpenRouter", openRouterModels));
-		}
-	}
-
-	if (available.length === 0) {
+	if (chatModels.length === 0) {
 		const option = document.createElement("option");
 		option.value = "";
 		option.textContent = "Add a Gemini or OpenRouter key to unlock models";
 		option.disabled = true;
-		option.selected = true;
 		ensuredModelSelect.append(option);
-		ensuredModelSelect.disabled = true;
-		return;
+	} else if (isPremiumMode) {
+		ensuredModelSelect.append(...chatModels.map((model) => createModelOption(model, true)));
+	} else {
+		const geminiModels = chatModels.filter((model) => model.provider === "gemini");
+		const openRouterModels = chatModels.filter((model) => model.provider === "openrouter");
+		if (geminiModels.length > 0) ensuredModelSelect.append(createOptGroup("Gemini", geminiModels));
+		if (openRouterModels.length > 0) ensuredModelSelect.append(createOptGroup("OpenRouter", openRouterModels));
 	}
 
-	ensuredModelSelect.disabled = false;
-	ensuredModelSelect.value = getValidChatModel(currentValue, access) || getDefaultChatModel(access);
-
-	if (ensuredModelSelect.value !== currentValue) {
-		ensuredModelSelect.dispatchEvent(new Event("change", { bubbles: true }));
-	}
+	renderSelectedModel();
 }
 
-export const createChatModelChangedEvent = () =>
-	createEvent(
-		"chat-model-changed",
-		{
-			model: ensuredModelSelect.value
-		},
-		{ bubbles: true }
-	);
+function renderSelectedModel(): void {
+	ensuredModelSelect.value = getSettings().model;
+}
 
-ensuredModelSelect.addEventListener("change", () => {
-	dispatchDocumentEvent("chat-model-changed", { model: ensuredModelSelect.value });
-});
+ensuredModelSelect.addEventListener("change", () => updateSettings({ model: ensuredModelSelect.value }));
 
-ensuredGeminiApiKeyInput.addEventListener("input", refreshModelSelectorOptions);
-ensuredOpenRouterApiKeyInput.addEventListener("input", refreshModelSelectorOptions);
-
-onAppEvent("auth-state-changed", (event) => {
-	const tier = getSubscriptionTier(event.detail.subscription ?? null);
-	hasPremiumModelAccess = tier === "pro" || tier === "pro_plus" || tier === "max";
-	refreshModelSelectorOptions();
-});
-
-onAppEvent("premium-endpoint-preference-changed", () => {
-	refreshModelSelectorOptions();
-});
-
-onAppEvent("settings-loaded-from-storage", () => {
-	refreshModelSelectorOptions();
-	dispatchDocumentEvent("chat-model-changed", { model: ensuredModelSelect.value });
-});
-
-refreshModelSelectorOptions();
+onSettingsChange(["chatModels", "isPremiumMode"], renderModelOptions);
+onSettingsChange(["model"], renderSelectedModel);
+renderModelOptions();

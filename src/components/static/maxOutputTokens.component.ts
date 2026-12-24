@@ -1,4 +1,4 @@
-import { SETTINGS_STORAGE_KEYS } from "../../constants/SettingsStorageKeys";
+import { getSettings, onSettingsChange, updateSettings } from "../../services/Settings.service";
 
 const maxOutputTokensComponent = document.querySelector<HTMLInputElement>("#maxTokens");
 
@@ -7,17 +7,31 @@ if (!maxOutputTokensComponent) {
 	throw new Error("Max Output Tokens component initialization failed.");
 }
 
+const ensuredMaxOutputTokens = maxOutputTokensComponent;
+const MIN_OUTPUT_TOKENS = 100;
+const MAX_OUTPUT_TOKENS = 65536;
+
 let timer: NodeJS.Timeout;
 
-maxOutputTokensComponent.addEventListener("input", () => {
+function renderMaxOutputTokens(): void {
+	const { maxTokens } = getSettings();
+	//an unfinished number such as "1e" reads as empty, and writing that back would erase what is being typed
+	if (ensuredMaxOutputTokens.value !== maxTokens) ensuredMaxOutputTokens.value = maxTokens;
+}
+
+ensuredMaxOutputTokens.addEventListener("input", () => {
+	updateSettings({ maxTokens: ensuredMaxOutputTokens.value });
 	clearTimeout(timer);
+	//out-of-range values are corrected once the user stops typing
 	timer = setTimeout(() => {
-		const value = parseInt(maxOutputTokensComponent.value, 10);
-		if (isNaN(value) || value < 100) {
-			maxOutputTokensComponent.value = "100";
-		} else if (value > 65536) {
-			maxOutputTokensComponent.value = "65536";
+		const value = parseInt(ensuredMaxOutputTokens.value, 10);
+		if (isNaN(value) || value < MIN_OUTPUT_TOKENS) {
+			updateSettings({ maxTokens: String(MIN_OUTPUT_TOKENS) });
+		} else if (value > MAX_OUTPUT_TOKENS) {
+			updateSettings({ maxTokens: String(MAX_OUTPUT_TOKENS) });
 		}
-		localStorage.setItem(SETTINGS_STORAGE_KEYS.MAX_TOKENS, maxOutputTokensComponent.value);
 	}, 1000);
 });
+
+onSettingsChange(["maxTokens"], renderMaxOutputTokens);
+renderMaxOutputTokens();
