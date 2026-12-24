@@ -41,6 +41,9 @@ export interface EnableSyncOptions {
 	strategy?: "push-local" | "pull-remote";
 }
 
+/** `message` is shown to the user as is, so it always says what happened to their data. */
+export type SyncActionResult = { ok: true } | { ok: false; message: string };
+
 export interface SyncQuota {
 	usedBytes: number;
 	quotaBytes: number;
@@ -85,6 +88,11 @@ let syncStatus: SyncStatus = "idle";
 let offlineQueue: QueuedOperation[] = [];
 let syncPrefsCache: SyncPreferences | null = null;
 let suppressSyncHooksDepth = 0;
+/**
+ * Set while setupSync uploads. Sync still counts as off for the rest of the app until that upload has finished, so
+ * anything written meanwhile lands in IndexedDB, where a failed setup leaves it untouched.
+ */
+let setupUpload: { localDataChanged: boolean; quotaExceeded: boolean } | null = null;
 const hydratedChats = new Set<string>();
 const remoteMessageCountByChatId = new Map<string, number>();
 
@@ -101,6 +109,8 @@ const MESSAGE_DECRYPT_CONCURRENCY = 4;
 const MAX_OFFLINE_RETRIES = 5;
 const QUOTA_TOAST_DEDUP_MS = 30_000;
 export const SETTINGS_PUSH_DEBOUNCE_MS = 2_000;
+/** AES-GCM tag plus IV, stored with every encrypted row and counted against the quota. */
+const ENCRYPTION_OVERHEAD_BYTES = 28;
 /** Client-side page size for reading messages from Supabase. Independent of
  *  the server-side PostgREST max-rows setting (typically 1000 on hosted
  *  Supabase). Cursor-based paging handles lower server caps safely. */
@@ -187,6 +197,8 @@ function saveOfflineQueue(): void {
 }
 
 function enqueue(op: Omit<QueuedOperation, "id" | "timestamp">): void {
+	// A setup that fails is undone and starts over, so it leaves nothing to retry.
+	if (setupUpload) return;
 	offlineQueue.push({
 		...op,
 		id: globalThis.crypto.randomUUID(),
@@ -241,6 +253,10 @@ export function getCachedSyncPreferences(): SyncPreferences | null {
  */
 export function isSyncActive(): boolean {
 	return syncPrefsCache?.syncEnabled === true && crypto.isUnlocked();
+}
+
+function canUpload(): boolean {
+	return isSyncActive() || (setupUpload !== null && crypto.isUnlocked());
 }
 
 export function isOnlineSyncEnabled(): boolean {
@@ -299,7 +315,8 @@ export function isSyncQuotaExceededError(error: unknown): boolean {
 }
 
 export function buildSyncQuotaExceededToastText(quota: SyncQuota | null): string {
-	const commitText = "Your latest change was saved on this device, but it was not committed to cloud sync.";
+	const commitText =
+		"Your latest change was not committed to cloud sync and may be lost when you close or reload this page.";
 	if (!quota || quota.quotaBytes <= 0) {
 		return `${commitText} Your cloud storage quota is full.`;
 	}
@@ -347,6 +364,11 @@ async function notifyIfSyncQuotaExceeded(error: unknown): Promise<void> {
 	if (!isSyncQuotaExceededError(error)) {
 		return;
 	}
+	if (setupUpload) {
+		// setupSync reports this itself: the toast describes a lost change, and setup loses nothing.
+		setupUpload.quotaExceeded = true;
+		return;
+	}
 	try {
 		await showSyncQuotaExceededToast();
 	} catch (toastError) {
@@ -369,69 +391,191 @@ function formatBytes(bytes: number): string {
 // ── First-time setup ───────────────────────────────────────────────────────
 
 /**
+ * The least space the local chats and personas can take up in the cloud. Media is counted at its raw size, although
+ * small files are uploaded as larger base64 text, so setup is only refused when the data clearly does not fit.
+ */
+async function estimateLocalUploadBytes(): Promise<number> {
+	let total = 0;
+	const addRow = (value: unknown) => {
+		const text = JSON.stringify(value, (key, field: unknown) => {
+			if (field instanceof Blob) {
+				total += field.size;
+				return undefined;
+			}
+			if (key === "base64" && typeof field === "string") {
+				total += estimateBase64ByteLength(field);
+				return undefined;
+			}
+			return field;
+		});
+		total += utf8Encode(text).byteLength + ENCRYPTION_OVERHEAD_BYTES;
+	};
+
+	await db.chats.each((chat) => {
+		total += utf8Encode(serializeChatMetadata(chat)).byteLength + ENCRYPTION_OVERHEAD_BYTES;
+		chat.content.forEach(addRow);
+	});
+	await db.personalities.each(addRow);
+	return total;
+}
+
+/** Deletes everything synced for this account, including the encryption material. */
+async function purgeRemoteSyncData(): Promise<boolean> {
+	const { data, error } = await supabase.functions.invoke("purge-my-sync-data", {
+		method: "POST"
+	});
+	if (error || data?.success !== true) {
+		console.error("Failed to purge synced data:", error ?? data);
+		return false;
+	}
+	return true;
+}
+
+/**
+ * Turns Cloud Sync off again after a failed setup and deletes what it uploaded: the next attempt uses a new key, which
+ * could not read those rows. `createdAt` identifies the preferences row of this attempt, so a setup that another
+ * device started in the meantime is left alone.
+ */
+async function undoSetup(userId: string, createdAt: string): Promise<void> {
+	syncPrefsCache = null;
+	crypto.clearCachedKey();
+	blobStore.clearCache();
+	hydratedChats.clear();
+	remoteMessageCountByChatId.clear();
+
+	const { data, error } = await supabase
+		.from("user_sync_preferences")
+		.update({ sync_enabled: false, encryption_salt: null, key_verification: null, key_verification_iv: null })
+		.eq("user_id", userId)
+		.eq("created_at", createdAt)
+		.select("user_id")
+		.maybeSingle();
+	if (error || !data) {
+		console.error("Sync setup: could not undo the upload, the next attempt will clean it up", error);
+		return;
+	}
+	await purgeRemoteSyncData();
+}
+
+/**
  * Set up cloud sync for the first time.
  * Called after the user creates their encryption password.
  *
- * 1. Derives a key from the password
- * 2. Creates verification blob
- * 3. Upserts sync preferences to Supabase
- * 4. Caches the key in memory
- * 5. Triggers initial upload
+ * The account's preferences row says sync is off until everything has uploaded, so a setup that stops halfway, even
+ * because the tab was closed, leaves the user on their local data.
+ *
+ * 1. Clears what an unfinished setup left behind and checks that the local data fits
+ * 2. Derives a key from the password and uploads everything
+ * 3. Turns sync on and only then deletes the local copy
  */
-export async function setupSync(password: string): Promise<boolean> {
-	const user = await getCurrentUser();
-	if (!user) return false;
+export async function setupSync(password: string): Promise<SyncActionResult> {
+	const fail = (message: string): SyncActionResult => {
+		setSyncStatus("error", message);
+		return { ok: false, message };
+	};
+	const unreachable =
+		"Couldn't reach Cloud Sync. Nothing was uploaded, and all your data is still on this device. Please try again.";
 
+	let userId: string;
+	let createdAt: string;
 	try {
+		const user = await getCurrentUser();
+		if (!user) return fail("Sign in to set up Cloud Sync.");
+		userId = user.id;
 		setSyncStatus("syncing");
 
-		// 1. Generate salt and derive key
-		const salt = crypto.generateSalt();
-		const key = await crypto.deriveKey(password, salt);
+		const existing = await fetchSyncPreferences({ throwOnError: true });
+		if (existing?.encryptionSalt) {
+			// A new key would make the data already in the cloud unreadable.
+			return fail(
+				"Cloud Sync is already set up for this account. Nothing was changed. Reload the page and enter your encryption password."
+			);
+		}
+		// A preferences row without a key belongs to a setup that never finished.
+		if (existing && !(await purgeRemoteSyncData())) return fail(unreachable);
 
-		// 2. Create verification blob
-		const verification = await crypto.createVerification(key);
-
-		// 3. Upsert preferences to Supabase
-		const { error } = await supabase.from("user_sync_preferences").upsert({
-			user_id: user.id,
-			sync_enabled: true,
-			encryption_salt: crypto.toHex(salt),
-			key_verification: crypto.toHex(verification.ciphertext),
-			key_verification_iv: crypto.toHex(verification.iv)
-		});
-
+		// The database creates the storage quota together with this row.
+		const { data: prefs, error } = await supabase
+			.from("user_sync_preferences")
+			.insert({ user_id: userId, sync_enabled: false })
+			.select("created_at")
+			.single();
 		if (error) {
 			console.error("Sync setup: failed to save preferences", error);
-			setSyncStatus("error", error.message);
-			return false;
+			return fail(unreachable);
 		}
+		createdAt = prefs.created_at;
 
-		// 4. Cache key
+		const quota = await fetchSyncQuota();
+		if (quota) {
+			const neededBytes = await estimateLocalUploadBytes();
+			const availableBytes = Math.max(0, quota.quotaBytes - quota.usedBytes);
+			if (neededBytes > availableBytes) {
+				return fail(
+					`Your chats and personas need at least ${formatBytes(neededBytes)}, but your cloud storage has ${formatBytes(availableBytes)} available. Nothing was uploaded, Cloud Sync is off, and all your data is still on this device.`
+				);
+			}
+		}
+	} catch (err) {
+		console.error("Sync setup failed before uploading:", err);
+		return fail(unreachable);
+	}
+
+	const upload = { localDataChanged: false, quotaExceeded: false };
+	setupUpload = upload;
+	try {
+		const salt = crypto.generateSalt();
+		const key = await crypto.deriveKey(password, salt);
+		const verification = await crypto.createVerification(key);
 		crypto.cacheKey(key);
 
-		// 5. Update local cache
-		syncPrefsCache = {
-			syncEnabled: true,
-			encryptionSalt: salt,
-			keyVerification: verification.ciphertext,
-			keyVerificationIv: verification.iv
-		};
+		if (!(await pushAll())) throw new Error("Not everything was uploaded");
 
-		// 6. Initial upload
-		await pushAll();
+		const { data: enabled, error } = await supabase
+			.from("user_sync_preferences")
+			.update({
+				sync_enabled: true,
+				encryption_salt: crypto.toHex(salt),
+				key_verification: crypto.toHex(verification.ciphertext),
+				key_verification_iv: crypto.toHex(verification.iv)
+			})
+			.eq("user_id", userId)
+			.eq("created_at", createdAt)
+			.select("user_id")
+			.maybeSingle();
+		if (error || !enabled) throw error ?? new Error("Another device started setting up Cloud Sync");
 
-		// 7. Online-only mode: remove all local synced data after successful migration.
-		await clearAllLocalSyncedData();
-
-		dispatchAppEvent("sync-setup-complete", { enabled: true });
-		setSyncStatus("synced");
-		return true;
+		// Checking and deleting in one transaction leaves no gap for a chat to be saved in between and lost.
+		await db.transaction("rw", db.chats, db.personalities, async () => {
+			// The first request only runs once earlier writes have finished, so the check below sees them.
+			await db.chats.count();
+			if (upload.localDataChanged) throw new Error("Local data changed during the upload");
+			syncPrefsCache = {
+				syncEnabled: true,
+				encryptionSalt: salt,
+				keyVerification: verification.ciphertext,
+				keyVerificationIv: verification.iv
+			};
+			await clearAllLocalSyncedData();
+		});
 	} catch (err) {
 		console.error("Sync setup failed:", err);
-		setSyncStatus("error", String(err));
-		return false;
+		await undoSetup(userId, createdAt).catch((undoError) => console.error("Sync setup: undo failed", undoError));
+		const outcome = "Cloud Sync is off, and all your data is still on this device.";
+		if (upload.quotaExceeded) {
+			return fail(`Your cloud storage filled up before everything was uploaded. ${outcome}`);
+		}
+		const reason = upload.localDataChanged
+			? "Your chats or personas changed while they were being uploaded."
+			: "Some of your data couldn't be uploaded.";
+		return fail(`${reason} ${outcome} Please try again.`);
+	} finally {
+		setupUpload = null;
 	}
+
+	dispatchAppEvent("sync-setup-complete", { enabled: true });
+	setSyncStatus("synced");
+	return { ok: true };
 }
 
 // ── Unlock (returning user) ────────────────────────────────────────────────
@@ -558,13 +702,7 @@ export async function wipeRemoteData(options?: { keepLocalCopy?: boolean }): Pro
 			await clearAllLocalSyncedData();
 		}
 
-		const { data, error } = await supabase.functions.invoke("purge-my-sync-data", {
-			method: "POST"
-		});
-		if (error || data?.success !== true) {
-			console.error("Failed to wipe synced data:", error ?? data);
-			return false;
-		}
+		if (!(await purgeRemoteSyncData())) return false;
 
 		if (options?.keepLocalCopy) {
 			dispatchAppEvent("sync-data-pulled", {});
@@ -1334,7 +1472,7 @@ function parseChatMetadata(chatId: string, raw: any): { chat: DbChat; messageCou
  * Encrypt and push chat metadata to Supabase.
  */
 export async function pushChat(chat: DbChat, messageCountOverride?: number): Promise<boolean> {
-	if (!isSyncActive()) return false;
+	if (!canUpload()) return false;
 	const key = crypto.getCachedKey()!;
 	const user = await getCurrentUser();
 	if (!user) return false;
@@ -1368,7 +1506,7 @@ export async function pushChat(chat: DbChat, messageCountOverride?: number): Pro
 }
 
 async function pushChatMessagesRange(chat: DbChat, startInclusive: number, endExclusive: number): Promise<number> {
-	if (!isSyncActive()) return endExclusive - startInclusive;
+	if (!canUpload()) return endExclusive - startInclusive;
 
 	const key = crypto.getCachedKey();
 	const user = await getCurrentUser();
@@ -1823,7 +1961,7 @@ export async function deleteSyncedChat(chatId: string): Promise<boolean> {
  * Encrypt and push a single persona to Supabase.
  */
 export async function pushPersona(persona: DbPersonality): Promise<boolean> {
-	if (!isSyncActive()) return false;
+	if (!canUpload()) return false;
 	const key = crypto.getCachedKey()!;
 	const user = await getCurrentUser();
 	if (!user) return false;
@@ -1888,7 +2026,7 @@ export async function deleteSyncedPersona(personaId: string): Promise<boolean> {
  * Encrypt and push user settings to Supabase.
  */
 export async function pushSettings(settings: Record<string, string>): Promise<boolean> {
-	if (!isSyncActive()) return false;
+	if (!canUpload()) return false;
 	const key = crypto.getCachedKey()!;
 	const user = await getCurrentUser();
 	if (!user) return false;
@@ -1921,9 +2059,10 @@ export async function pushSettings(settings: Record<string, string>): Promise<bo
 
 /**
  * Push ALL local data to Supabase (used on first sync setup or manual "Sync Now").
+ * Returns whether everything was uploaded. Setup stops at the first failure, because it then undoes the upload.
  */
-export async function pushAll(): Promise<void> {
-	if (!isSyncActive()) return;
+export async function pushAll(): Promise<boolean> {
+	if (!canUpload()) return false;
 	setSyncStatus("syncing");
 
 	let chatFailures = 0;
@@ -1937,6 +2076,7 @@ export async function pushAll(): Promise<void> {
 			const failures = await pushChatMessagesRange(chat, 0, chat.content.length);
 			const ok = metadataOk && failures === 0;
 			if (!ok) chatFailures++;
+			if (!ok && setupUpload) return false;
 			hydratedChats.add(chat.id);
 		}
 
@@ -1945,10 +2085,11 @@ export async function pushAll(): Promise<void> {
 		for (const persona of personas) {
 			const ok = await pushPersona(persona);
 			if (!ok) personaFailures++;
+			if (!ok && setupUpload) return false;
 		}
 
 		// Push settings
-		await pushCurrentSettings();
+		const settingsOk = await pushCurrentSettings();
 
 		// Update quota once after all uploads rather than per-item
 		await fetchSyncQuota();
@@ -1965,9 +2106,11 @@ export async function pushAll(): Promise<void> {
 		} else {
 			setSyncStatus("synced");
 		}
+		return chatFailures === 0 && personaFailures === 0 && settingsOk;
 	} catch (err) {
 		console.error("pushAll failed:", err);
 		setSyncStatus("error", String(err));
+		return false;
 	}
 }
 
@@ -2823,8 +2966,13 @@ export function initialize(): void {
  * pushed to Supabase without modifying every call site.
  */
 function attachDexieHooks(): void {
+	const noteChangeDuringSetup = () => {
+		if (setupUpload) setupUpload.localDataChanged = true;
+	};
+
 	// ── Chats ──────────────────────────────────────────────────────────
 	db.chats.hook("creating", function (_primKey, obj) {
+		noteChangeDuringSetup();
 		// 'this' context has onsuccess callback
 		(this as any).onsuccess = (key: any) => {
 			if (!isSyncActive() || areSyncHooksSuppressed()) return;
@@ -2835,6 +2983,7 @@ function attachDexieHooks(): void {
 	});
 
 	db.chats.hook("updating", function (_mods, primKey, obj) {
+		noteChangeDuringSetup();
 		(this as any).onsuccess = async () => {
 			if (!isSyncActive() || areSyncHooksSuppressed()) return;
 			const previous = obj as DbChat;
@@ -2845,6 +2994,7 @@ function attachDexieHooks(): void {
 	});
 
 	db.chats.hook("deleting", function (primKey) {
+		noteChangeDuringSetup();
 		(this as any).onsuccess = () => {
 			if (!isSyncActive() || areSyncHooksSuppressed()) return;
 			deleteSyncedChat(primKey).catch((err) => console.warn("Sync hook (chat delete):", err));
@@ -2853,6 +3003,7 @@ function attachDexieHooks(): void {
 
 	// ── Personas ───────────────────────────────────────────────────────
 	db.personalities.hook("creating", function (_primKey, obj) {
+		noteChangeDuringSetup();
 		(this as any).onsuccess = () => {
 			if (!isSyncActive() || areSyncHooksSuppressed()) return;
 			pushPersona(obj as DbPersonality).catch((err) => console.warn("Sync hook (persona create):", err));
@@ -2860,6 +3011,7 @@ function attachDexieHooks(): void {
 	});
 
 	db.personalities.hook("updating", function (_mods, _primKey, obj) {
+		noteChangeDuringSetup();
 		(this as any).onsuccess = () => {
 			if (!isSyncActive() || areSyncHooksSuppressed()) return;
 			const updated = { ...obj, ..._mods } as DbPersonality;
@@ -2868,6 +3020,7 @@ function attachDexieHooks(): void {
 	});
 
 	db.personalities.hook("deleting", function (primKey) {
+		noteChangeDuringSetup();
 		(this as any).onsuccess = () => {
 			if (!isSyncActive() || areSyncHooksSuppressed()) return;
 			deleteSyncedPersona(String(primKey)).catch((err) => console.warn("Sync hook (persona delete):", err));

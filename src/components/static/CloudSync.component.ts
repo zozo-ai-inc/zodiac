@@ -315,9 +315,9 @@ btnSyncConfirm?.addEventListener(
 				btnSyncConfirm!.textContent = "Setting up…";
 
 				try {
-					const success = await syncService.setupSync(password);
+					const result = await syncService.setupSync(password);
 
-					if (success) {
+					if (result.ok) {
 						hideModal(syncModal);
 						info({
 							title: "Cloud sync enabled",
@@ -326,7 +326,7 @@ btnSyncConfirm?.addEventListener(
 						updateSettingsUI(true);
 						settleSyncStartup();
 					} else {
-						showError("Setup failed. Please try again.");
+						showError(result.message);
 					}
 				} finally {
 					btnSyncConfirm!.disabled = false;

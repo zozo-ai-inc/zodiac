@@ -1555,9 +1555,9 @@ function setupCloudSyncSetup(): void {
 				showCloudSyncStatus("Setting up cloud sync...", "loading");
 
 				try {
-					const success = await syncService.setupSync(password);
-					if (!success) {
-						showCloudSyncStatus("Setup failed. Please try again.", "error");
+					const result = await syncService.setupSync(password);
+					if (!result.ok) {
+						showCloudSyncStatus(result.message, "error");
 						return;
 					}
 
