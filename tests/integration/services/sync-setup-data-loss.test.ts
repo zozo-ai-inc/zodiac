@@ -139,4 +139,60 @@ describe("Cloud Sync setup keeps local data when the upload does not finish", ()
 			"the size is checked before anything is uploaded"
 		).toEqual([]);
 	});
+
+	it.each([
+		{ moment: "while other data is uploading", table: "user_synced_personas", operation: "upsert" },
+		{ moment: "right before local data is deleted", table: "user_sync_preferences", operation: "update" }
+	])("keeps a chat that is edited $moment", async ({ table, operation }) => {
+		let edit: PromiseLike<unknown> | null = null;
+		backend.state.failRequest = (request) => {
+			if (!edit && request.table === table && request.operation === operation) {
+				edit = db.chats.update(FIRST_CHAT, { title: "Edited title" });
+			}
+			return null;
+		};
+
+		const result = await sync.setupSync(PASSWORD);
+		await edit;
+
+		expect((await db.chats.get(FIRST_CHAT))?.title, "the edit must not be deleted with the local data").toBe(
+			"Edited title"
+		);
+		expect(await db.chats.count()).toBe(2);
+		expectSyncOff();
+		expect(result).toMatchObject({ ok: false, message: expect.stringContaining("changed while") });
+		expect(backend.usedBytes()).toBe(0);
+	});
+
+	it("does not replace the encryption key of an account that already has one", async () => {
+		await sync.setupSync(PASSWORD);
+		const preferences = structuredClone(backend.rowsOf("user_sync_preferences"));
+
+		const result = await sync.setupSync("another password");
+
+		expect(
+			backend.rowsOf("user_sync_preferences"),
+			"a new key would make the data in the cloud unreadable"
+		).toEqual(preferences);
+		expect(await sync.fetchAllSyncedChatMessages(FIRST_CHAT)).toHaveLength(2);
+		expect(result).toMatchObject({ ok: false, message: expect.stringContaining("already set up") });
+	});
+
+	it("does not purge what another device finished setting up in the meantime", async () => {
+		const otherDevice = { created_at: "2026-01-01T00:00:00.000Z", sync_enabled: true, encryption_salt: "\\x01" };
+		backend.state.failRequest = (request) => {
+			if (request.table === "user_sync_preferences" && request.operation === "update") {
+				Object.assign(backend.rowsOf("user_sync_preferences")[0], otherDevice);
+			}
+			return null;
+		};
+
+		const result = await sync.setupSync(PASSWORD);
+
+		expect(backend.state.purgeCount, "the other device's cloud copy may be the only one").toBe(0);
+		expect(backend.rowsOf("user_sync_preferences")).toEqual([expect.objectContaining(otherDevice)]);
+		await expectEverythingStillLocal();
+		expect(sync.isOnlineSyncEnabled()).toBe(false);
+		expect(result.ok).toBe(false);
+	});
 });

@@ -139,4 +139,17 @@ describe("wiping cloud data while keeping a local copy", () => {
 		expect(backend.usedBytes()).toBe(0);
 		expect(sync.isOnlineSyncEnabled()).toBe(false);
 	});
+
+	it("leaves Cloud Sync on when disabling it cannot save a complete local copy", async () => {
+		backend.state.failRequest = (request) =>
+			request.table === "user_synced_messages" ? { message: "network request failed" } : null;
+
+		const result = await sync.disableSync({ keepLocalCopy: true });
+
+		expect(backend.rowsOf("user_sync_preferences")[0].sync_enabled, "turning it off would hide the data").toBe(
+			true
+		);
+		expect(sync.isSyncActive()).toBe(true);
+		expect(result).toMatchObject({ ok: false, message: expect.stringContaining("Cloud Sync is still on") });
+	});
 });
