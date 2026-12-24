@@ -7,7 +7,7 @@
  * Contributors: Treat this as READ-ONLY.
  * If you need schema changes, open an issue describing the required modifications.
  *
- * Generated: 2026-12-13
+ * Generated: 2026-12-24
  */
 
 export type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[];
@@ -524,6 +524,7 @@ export type Database = {
 					reason: string;
 					request_slug: string | null;
 					requested_model: string;
+					status: string;
 					tier_snapshot: string | null;
 					user_id: string;
 				};
@@ -544,6 +545,7 @@ export type Database = {
 					reason: string;
 					request_slug?: string | null;
 					requested_model: string;
+					status?: string;
 					tier_snapshot?: string | null;
 					user_id: string;
 				};
@@ -563,6 +565,7 @@ export type Database = {
 					reason?: string;
 					request_slug?: string | null;
 					requested_model?: string;
+					status?: string;
 					tier_snapshot?: string | null;
 					user_id?: string;
 				};
@@ -1613,7 +1616,19 @@ export type Database = {
 				Args: { new_quota_bytes: number; target_user_id: string };
 				Returns: undefined;
 			};
+			synced_message_copy_retention: {
+				Args: Record<PropertyKey, never>;
+				Returns: string;
+			};
+			synced_message_id: {
+				Args: { chat_id: string; message_index: number };
+				Returns: string;
+			};
 			verify_purge_sync_cron_secret: {
+				Args: { candidate: string };
+				Returns: boolean;
+			};
+			verify_settle_usage_cron_secret: {
 				Args: { candidate: string };
 				Returns: boolean;
 			};
