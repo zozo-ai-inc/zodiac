@@ -5,7 +5,7 @@ import type { MessageDebugInfo, ReasoningDetailMetadata } from "./Message";
  * A message as the app stores and shows it, whichever provider wrote it. Messages stored up to v1.8.19 have Gemini's
  * shape and are read through convertLegacyMessage().
  *
- * With Cloud Sync on, media and very long signatures are kept in encrypted storage. A BlobReference then stands where
+ * With Cloud Storage on, media and very long signatures are kept in encrypted storage. A BlobReference then stands where
  * the bytes would be; src/utils/blobResolver.ts loads them.
  */
 export interface ChatMessage {

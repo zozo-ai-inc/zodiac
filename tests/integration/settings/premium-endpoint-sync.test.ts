@@ -14,7 +14,7 @@ vi.mock("../../../src/services/ApiKeyValidation.service", () => ({
 }));
 
 vi.mock("../../../src/services/CloudSettings.service", () => ({
-	isSyncActive: vi.fn(() => true),
+	isCloudStorageOpen: vi.fn(() => true),
 	applySyncedSettingsToLocalStorage: vi.fn(async () => {
 		localStorage.setItem(SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_ENDPOINT, "false");
 		return true;
@@ -77,7 +77,7 @@ describe("premium endpoint synced settings", () => {
 		expect(localStorage.getItem(SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_ENDPOINT)).toBeNull();
 		expect(cloudSettings.queueSettingsPush).not.toHaveBeenCalled();
 
-		window.dispatchEvent(new CustomEvent("sync-data-pulled", { detail: {} }));
+		window.dispatchEvent(new CustomEvent("cloud-settings-applied", { detail: {} }));
 
 		expect(apiKeyInputComponent.shouldPreferPremiumEndpoint()).toBe(true);
 		expect(localStorage.getItem(SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_ENDPOINT)).toBe("true");
@@ -91,7 +91,7 @@ describe("premium endpoint synced settings", () => {
 
 		window.dispatchEvent(new CustomEvent("auth-state-changed", { detail: { loggedIn: true, subscription: {} } }));
 		localStorage.setItem(SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_ENDPOINT, "false");
-		window.dispatchEvent(new CustomEvent("sync-data-pulled", { detail: {} }));
+		window.dispatchEvent(new CustomEvent("cloud-settings-applied", { detail: {} }));
 
 		expect(apiKeyInputComponent.shouldPreferPremiumEndpoint()).toBe(false);
 		expect(cloudSettings.queueSettingsPush).not.toHaveBeenCalled();

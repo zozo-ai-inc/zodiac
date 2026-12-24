@@ -5,13 +5,13 @@ import { makePersona } from "../../fixtures/personas";
 import { useCloneableFiles } from "../../helpers/cloneableFiles";
 import { openFreshTestDb } from "../../helpers/db";
 import { bootstrapAppDom } from "../../helpers/dom";
-import { createFakeSyncBackend, FAKE_USER_ID, type FakeSyncBackend } from "../../helpers/fakeSyncBackend";
+import { createFakeCloudBackend, FAKE_USER_ID, type FakeCloudBackend } from "../../helpers/fakeCloudBackend";
 import type { ToastOptions } from "../../../src/types/Toast";
 import { createTakeoutDocument } from "../../../src/utils/takeout";
 
 // What personas and takeouts do while the library is in the cloud, with their real services, encryption and IndexedDB
 // against an in-memory Supabase. The marketplace is a stub.
-const backendRef = vi.hoisted(() => ({ current: null as FakeSyncBackend | null }));
+const backendRef = vi.hoisted(() => ({ current: null as FakeCloudBackend | null }));
 const toasts = vi.hoisted(() => [] as Array<Omit<ToastOptions, "severity">>);
 const MARKETPLACE_ID = vi.hoisted(() => "00000000-0000-4000-8000-0000000000aa");
 
@@ -37,7 +37,7 @@ vi.mock("../../../src/services/Lora.service", () => ({ initialize: async () => u
 
 const PASSWORD = "correct horse battery";
 
-let backend: FakeSyncBackend;
+let backend: FakeCloudBackend;
 
 async function openCloudDevice() {
 	vi.resetModules();
@@ -83,7 +83,7 @@ beforeEach(async () => {
 	vi.spyOn(console, "warn").mockImplementation(() => undefined);
 	toasts.length = 0;
 	localStorage.clear();
-	backend = createFakeSyncBackend();
+	backend = createFakeCloudBackend();
 	backendRef.current = backend;
 	await openFreshTestDb().then((db) => db.close());
 });
@@ -161,11 +161,11 @@ describe("takeouts of a library in the cloud", () => {
 
 it("stays in the cloud when checking the account fails", async () => {
 	const { db, personas, cloudPersonas } = await openCloudDevice();
-	const { fetchSyncPreferences } = await import("../../../src/services/CloudAccount.service");
+	const { fetchCloudPreferences } = await import("../../../src/services/CloudAccount.service");
 	backend.state.failRequest = ({ table }) =>
 		table === "user_sync_preferences" ? { message: "network request failed" } : null;
 	// The app checks again whenever the session is refreshed.
-	await fetchSyncPreferences();
+	await fetchCloudPreferences();
 	backend.state.failRequest = () => null;
 
 	expect(await personas.add(makePersona({ name: "Added afterwards" }))).toBe(true);

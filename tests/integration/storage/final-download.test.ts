@@ -4,14 +4,14 @@ import { makeChat } from "../../fixtures/chats";
 import { makeUserMessage } from "../../fixtures/messages";
 import { makePersona } from "../../fixtures/personas";
 import { openFreshTestDb, readAllChats } from "../../helpers/db";
-import { createFakeSyncBackend, FAKE_USER_ID, type FakeSyncBackend } from "../../helpers/fakeSyncBackend";
+import { createFakeCloudBackend, FAKE_USER_ID, type FakeCloudBackend } from "../../helpers/fakeCloudBackend";
 import type * as LocalChats from "../../../src/services/LocalChats.service";
 import type * as CloudAccount from "../../../src/services/CloudAccount.service";
 import type * as LibraryMove from "../../../src/services/LibraryMove.service";
 import type { Db } from "../../../src/types/Db";
 
-// Sync-implementation test: real encryption, IndexedDB and download code against an in-memory Supabase.
-const backendRef = vi.hoisted(() => ({ current: null as FakeSyncBackend | null }));
+// Cloud implementation test: real encryption, IndexedDB and download code against an in-memory Supabase.
+const backendRef = vi.hoisted(() => ({ current: null as FakeCloudBackend | null }));
 
 vi.mock("../../../src/services/Supabase.service", () => ({
 	get supabase() {
@@ -29,7 +29,7 @@ const SECOND_CHAT = "00000000-0000-4000-8000-00000000000b";
 /** Above the size at which media moves out of the message into the encrypted bucket. */
 const LARGE_IMAGE = "A".repeat(80_000);
 
-let backend: FakeSyncBackend;
+let backend: FakeCloudBackend;
 let db: Db;
 let account: typeof CloudAccount;
 let move: typeof LibraryMove;
@@ -45,7 +45,7 @@ describe("downloading the library and deleting it from the cloud", () => {
 		vi.resetModules();
 		vi.spyOn(console, "error").mockImplementation(() => undefined);
 		vi.spyOn(console, "warn").mockImplementation(() => undefined);
-		backend = createFakeSyncBackend();
+		backend = createFakeCloudBackend();
 		backendRef.current = backend;
 
 		await openFreshTestDb().then((opened) => opened.close());
@@ -124,7 +124,7 @@ describe("downloading the library and deleting it from the cloud", () => {
 
 		expect(backend.usedBytes(), "the only complete copy must stay in the cloud").toBe(cloudBytes);
 		expect(backend.state.purgeCount).toBe(0);
-		expect(account.isSyncActive(), "Cloud Sync stays on, so the data can still be reached").toBe(true);
+		expect(account.isCloudStorageOpen(), "Cloud Storage stays on, so the data can still be reached").toBe(true);
 		expect(result).toMatchObject({ ok: false, message: expect.stringMatching(unsaved) });
 	});
 
@@ -140,7 +140,7 @@ describe("downloading the library and deleting it from the cloud", () => {
 		expect(chats[1].content[0].content).toMatchObject([{ type: "image", data: LARGE_IMAGE }]);
 		expect((await db.personalities.toArray()).map((persona) => persona.name)).toEqual(["Cloud persona"]);
 		expect(backend.usedBytes()).toBe(0);
-		expect(account.isOnlineSyncEnabled()).toBe(false);
+		expect(account.isCloudStorageOn()).toBe(false);
 	});
 
 	it("stays in the cloud when moving back cannot save a complete copy, and leaves no part of one here", async () => {
@@ -152,8 +152,8 @@ describe("downloading the library and deleting it from the cloud", () => {
 		expect(backend.rowsOf("user_sync_preferences")[0].sync_enabled, "turning it off would hide the data").toBe(
 			true
 		);
-		expect(account.isSyncActive()).toBe(true);
-		expect(result).toMatchObject({ ok: false, message: expect.stringContaining("Cloud Sync is still on") });
+		expect(account.isCloudStorageOpen()).toBe(true);
+		expect(result).toMatchObject({ ok: false, message: expect.stringContaining("Cloud Storage is still on") });
 		expect([await db.chats.count(), await db.personalities.count()], "it would be there unencrypted").toEqual([
 			0, 0
 		]);

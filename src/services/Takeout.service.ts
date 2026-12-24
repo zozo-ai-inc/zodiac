@@ -164,27 +164,27 @@ export async function buildTakeoutExport(
 
 export async function getTakeoutImportDestinations(): Promise<TakeoutImportDestinations> {
 	const user = await supabaseService.getCurrentUser();
-	// Migration defers sync startup UI, so its preference cache may not be populated yet.
+	// Migration defers the unlock prompt, so its preference cache may not be populated yet.
 	if (user) {
-		await cloudAccount.fetchSyncPreferences({ throwOnError: true });
+		await cloudAccount.fetchCloudPreferences({ throwOnError: true });
 	}
-	const syncEnabled = cloudAccount.isOnlineSyncEnabled();
+	const isOn = cloudAccount.isCloudStorageOn();
 	const subscription = user ? await supabaseService.getUserSubscription() : null;
 	const tier = supabaseService.getSubscriptionTier(subscription);
 	const cloudEligible = !!user && (tier === "pro" || tier === "pro_plus" || tier === "max");
 
 	return {
-		local: syncEnabled
+		local: isOn
 			? {
 					available: false,
-					reason: "Your library is in Cloud Sync. Move it back to this device to import only here."
+					reason: "Your library is in Cloud Storage. Move it back to this device to import only here."
 				}
 			: { available: true },
 		cloud: cloudEligible
-			? { available: true, ready: cloudAccount.isSyncActive() }
+			? { available: true, ready: cloudAccount.isCloudStorageOpen() }
 			: {
 					available: false,
-					reason: user ? "Cloud Sync requires an eligible plan." : "Sign in to use Cloud Sync."
+					reason: user ? "Cloud Storage requires an eligible plan." : "Sign in to use Cloud Storage."
 				}
 	};
 }
@@ -243,7 +243,7 @@ async function getImportStorage(destination: TakeoutDestination): Promise<Librar
 	const option = destinations[destination];
 	if (!option.available) throw new Error(option.reason ?? `${destination} import is unavailable.`);
 	if (destination === "cloud" && !option.ready) {
-		throw new Error("Set up or unlock Cloud Sync before importing to it.");
+		throw new Error("Set up or unlock Cloud Storage before importing to it.");
 	}
 	return getStorage();
 }

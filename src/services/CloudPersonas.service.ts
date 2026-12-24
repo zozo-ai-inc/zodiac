@@ -1,5 +1,5 @@
 /**
- * Personas in Cloud Sync: one encrypted row each. Every read has the changes on top that wait to be uploaded, see
+ * Personas in Cloud Storage: one encrypted row each. Every read has the changes on top that wait to be uploaded, see
  * PendingSaves.service.ts.
  */
 
@@ -8,10 +8,10 @@ import type { DbPersonality } from "../types/Personality";
 import { runExclusively } from "../utils/exclusive";
 import {
 	canUpload,
-	isSyncQuotaExceededError,
+	isCloudQuotaExceededError,
 	notifyChangeKept,
 	notifyChangeRefused,
-	notifyIfSyncQuotaExceeded
+	notifyIfCloudQuotaExceeded
 } from "./CloudAccount.service";
 import * as crypto from "./Crypto.service";
 import * as pendingSaves from "./PendingSaves.service";
@@ -24,14 +24,14 @@ const PERSONAS_LOCK = "zodiac-synced-personas";
 const READ_PAGE_SIZE = 500;
 const CACHE_TTL_MS = 5000;
 
-interface SyncedPersonaRow extends EncryptedRow {
+interface PersonaRow extends EncryptedRow {
 	id: string;
 	deleted: boolean;
 }
 
 /** Every persona row, deleted ones included. Throws when they cannot all be read. */
-async function fetchPersonaRows(userId: string): Promise<SyncedPersonaRow[]> {
-	const rows: SyncedPersonaRow[] = [];
+async function fetchPersonaRows(userId: string): Promise<PersonaRow[]> {
+	const rows: PersonaRow[] = [];
 	while (true) {
 		let query = supabase
 			.from("user_synced_personas")
@@ -82,7 +82,7 @@ export const isNewer = (a: DbPersonality, b: DbPersonality) =>
 async function getAccess(): Promise<{ userId: string; key: CryptoKey }> {
 	const user = canUpload() ? await getCurrentUser() : null;
 	const key = crypto.getCachedKey();
-	if (!user || !key) throw new Error("Cloud Sync is locked. Unlock it and try again.");
+	if (!user || !key) throw new Error("Cloud Storage is locked. Unlock it and try again.");
 	return { userId: user.id, key };
 }
 
@@ -153,10 +153,10 @@ export async function savePersona(
 		}
 
 		const isKept =
-			!!options.keepIfFailed && (isSyncQuotaExceededError(error) || pendingSaves.isWorthRetrying(error));
+			!!options.keepIfFailed && (isCloudQuotaExceededError(error) || pendingSaves.isWorthRetrying(error));
 		if (!isKept) {
-			await notifyIfSyncQuotaExceeded(error);
-			throw new Error(`Couldn't save this persona to Cloud Sync: ${error.message}`, { cause: error });
+			await notifyIfCloudQuotaExceeded(error);
+			throw new Error(`Couldn't save this persona to Cloud Storage: ${error.message}`, { cause: error });
 		}
 		// Only the latest version is worth uploading.
 		if (earlier) await pendingSaves.update({ ...earlier, ...row });

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-// Sync-implementation test: what listChats reports when Supabase fails to return the chats.
+// Cloud implementation test: what listChats reports when Supabase fails to return the chats.
 const supabaseState = vi.hoisted(() => ({ chatsError: { message: "network request failed" } as unknown }));
 
 function query(result: () => unknown) {
@@ -43,12 +43,12 @@ vi.mock("../../../src/services/Toast.service", () => ({ warn: vi.fn() }));
 vi.mock("../../../src/services/Db.service", () => ({ db: {} }));
 vi.mock("../../../src/events", () => ({ dispatchAppEvent: vi.fn() }));
 
-describe("synced chat metadata", () => {
+describe("the list of chats in the cloud", () => {
 	it("reports a failed read as missing rather than as an empty chat list", async () => {
 		vi.spyOn(console, "error").mockImplementation(() => undefined);
 		const cloudAccount = await import("../../../src/services/CloudAccount.service");
-		await cloudAccount.fetchSyncPreferences();
-		expect(cloudAccount.isSyncActive()).toBe(true);
+		await cloudAccount.fetchCloudPreferences();
+		expect(cloudAccount.isCloudStorageOpen()).toBe(true);
 
 		const { listChats } = await import("../../../src/services/CloudChats.service");
 

@@ -4,14 +4,14 @@ import { makeChat } from "../../fixtures/chats";
 import { makeUserMessage } from "../../fixtures/messages";
 import { useCloneableFiles } from "../../helpers/cloneableFiles";
 import { openFreshTestDb } from "../../helpers/db";
-import { createFakeSyncBackend, FAKE_USER_ID, type FakeSyncBackend } from "../../helpers/fakeSyncBackend";
+import { createFakeCloudBackend, FAKE_USER_ID, type FakeCloudBackend } from "../../helpers/fakeCloudBackend";
 import { messageFiles, messageText } from "../../../src/utils/messageContent";
 import type * as CloudChats from "../../../src/services/CloudChats.service";
 import type * as CryptoService from "../../../src/services/Crypto.service";
 import type * as LibraryMove from "../../../src/services/LibraryMove.service";
 
-// Sync-implementation test: real encryption, IndexedDB and sync code against an in-memory Supabase.
-const backendRef = vi.hoisted(() => ({ current: null as FakeSyncBackend | null }));
+// Cloud implementation test: real encryption, IndexedDB and move code against an in-memory Supabase.
+const backendRef = vi.hoisted(() => ({ current: null as FakeCloudBackend | null }));
 
 vi.mock("../../../src/services/Supabase.service", () => ({
 	get supabase() {
@@ -28,7 +28,7 @@ const CHAT_ID = "00000000-0000-4000-8000-00000000000a";
 const PASSWORD = "correct horse battery";
 const ATTACHMENT_BASE64 = Buffer.from("attached note").toString("base64");
 
-let backend: FakeSyncBackend;
+let backend: FakeCloudBackend;
 let move: typeof LibraryMove;
 let cloudChats: typeof CloudChats;
 let crypto: typeof CryptoService;
@@ -36,8 +36,8 @@ let crypto: typeof CryptoService;
 const chatRow = () => backend.rowsOf("user_synced_chats").find((row) => row.id === CHAT_ID)!;
 
 /**
- * Turns the synced chat into a single row that holds its messages. No commit in this repo writes that format, so this
- * is built by hand in the shape the sync code reads, not taken from a released version.
+ * Turns the cloud chat into a single row that holds its messages. No commit in this repo writes that format, so this
+ * is built by hand in the shape the app reads, not taken from a released version.
  */
 async function storeChatAsSingleRow(): Promise<void> {
 	const { ciphertext, iv } = await crypto.encrypt(
@@ -72,7 +72,7 @@ async function expectMessagesReadable(texts = ["one", "two"]): Promise<void> {
 	expect([attachment.name, await (attachment.data as Blob).text()]).toEqual(["note.txt", "attached note"]);
 }
 
-describe("Cloud Sync with a chat stored as a single row", () => {
+describe("Cloud Storage with a chat stored as a single row", () => {
 	beforeAll(useCloneableFiles);
 	afterAll(() => {
 		vi.unstubAllGlobals();
@@ -81,7 +81,7 @@ describe("Cloud Sync with a chat stored as a single row", () => {
 		vi.resetModules();
 		vi.spyOn(console, "error").mockImplementation(() => undefined);
 		vi.spyOn(console, "warn").mockImplementation(() => undefined);
-		backend = createFakeSyncBackend();
+		backend = createFakeCloudBackend();
 		backendRef.current = backend;
 
 		await openFreshTestDb().then((opened) => opened.close());

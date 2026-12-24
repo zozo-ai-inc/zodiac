@@ -16,7 +16,7 @@ import { makeTextFile } from "../../fixtures/files";
 import { makeModelMessage, makeUserMessage } from "../../fixtures/messages";
 import { useCloneableFiles } from "../../helpers/cloneableFiles";
 
-// Only the network edge is faked: reading a synced message's media stays real, so these tests follow the same
+// Only the network edge is faked: reading a message's media stays real, so these tests follow the same
 // blob-to-bytes path the app takes.
 vi.mock("../../../src/services/CloudChats.service", async (importOriginal) => ({
 	...(await importOriginal<typeof cloudChats>()),
@@ -25,9 +25,9 @@ vi.mock("../../../src/services/CloudChats.service", async (importOriginal) => ({
 }));
 vi.mock("../../../src/services/CloudAccount.service", async (importOriginal) => ({
 	...(await importOriginal<typeof cloudAccount>()),
-	isOnlineSyncEnabled: vi.fn(),
-	isSyncActive: vi.fn(),
-	getSyncStatus: vi.fn()
+	isCloudStorageOn: vi.fn(),
+	isCloudStorageOpen: vi.fn(),
+	getCloudStatus: vi.fn()
 }));
 vi.mock("../../../src/services/PendingSaves.service", async (importOriginal) => ({
 	...(await importOriginal<typeof pendingSaves>()),
@@ -45,8 +45,8 @@ vi.mock("../../../src/components/dynamic/message", () => ({ messageElement: vi.f
 
 const blobRef = (blobId: string) => ({ __blob: true as const, blobId, mimeType: "image/png", size: 4, iv: "00" });
 
-/** A synced message, whose media is in encrypted storage. */
-function makeSyncedMessage(): ChatMessage {
+/** A cloud message, whose media is in encrypted storage. */
+function makeCloudMessage(): ChatMessage {
 	return makeModelMessage("", {
 		content: [
 			{ type: "text", text: "here" },
@@ -63,13 +63,13 @@ function makeSyncedMessage(): ChatMessage {
 	});
 }
 
-function enableCloudSync(chatId: string): void {
-	vi.mocked(cloudAccount.isOnlineSyncEnabled).mockReturnValue(true);
-	vi.mocked(cloudAccount.isSyncActive).mockReturnValue(true);
-	vi.mocked(cloudAccount.getSyncStatus).mockReturnValue("synced");
+function turnOnCloudStorage(chatId: string): void {
+	vi.mocked(cloudAccount.isCloudStorageOn).mockReturnValue(true);
+	vi.mocked(cloudAccount.isCloudStorageOpen).mockReturnValue(true);
+	vi.mocked(cloudAccount.getCloudStatus).mockReturnValue("ready");
 	vi.mocked(pendingSaves.getCount).mockReturnValue(0);
 	vi.mocked(cloudChats.getChat).mockResolvedValue(makeChat({ id: chatId, content: [] }));
-	vi.mocked(cloudChats.loadCompleteMessages).mockImplementation(() => cloudChats.loadMedia([makeSyncedMessage()]));
+	vi.mocked(cloudChats.loadCompleteMessages).mockImplementation(() => cloudChats.loadMedia([makeCloudMessage()]));
 	vi.mocked(blobStore.downloadDecryptedBlob).mockResolvedValue({
 		data: new Uint8Array([137, 80, 78, 71]),
 		mimeType: "image/png"
@@ -112,7 +112,7 @@ describe("exportChat", () => {
 	});
 
 	it("writes local attachment bytes into the file so a deleted chat can be restored from it", async () => {
-		vi.mocked(cloudAccount.isOnlineSyncEnabled).mockReturnValue(false);
+		vi.mocked(cloudAccount.isCloudStorageOn).mockReturnValue(false);
 		const attachment = makeTextFile("hello from the attachment", "note.txt");
 		await localChats.putChats([
 			makeChat({
@@ -131,7 +131,7 @@ describe("exportChat", () => {
 	});
 
 	it("writes cloud media bytes into the file instead of blob references", async () => {
-		enableCloudSync("cloud-chat");
+		turnOnCloudStorage("cloud-chat");
 
 		const text = await exportedText("cloud-chat");
 
@@ -142,7 +142,7 @@ describe("exportChat", () => {
 	});
 
 	it("leaves the chat id out of the file so importing always creates a new chat", async () => {
-		vi.mocked(cloudAccount.isOnlineSyncEnabled).mockReturnValue(false);
+		vi.mocked(cloudAccount.isCloudStorageOn).mockReturnValue(false);
 		await localChats.putChats([makeChat({ id: "exported-chat" })]);
 
 		const text = await exportedText("exported-chat");
@@ -161,7 +161,7 @@ describe("exportChat", () => {
 	});
 
 	it("exports the rest of a chat and names what is gone when a blob no longer exists", async () => {
-		enableCloudSync("lost-blob-chat");
+		turnOnCloudStorage("lost-blob-chat");
 		vi.mocked(blobStore.downloadDecryptedBlob).mockRejectedValue(new blobStore.BlobNotFoundError("image-blob"));
 
 		const text = await exportedText("lost-blob-chat");
@@ -176,7 +176,7 @@ describe("exportChat", () => {
 	});
 
 	it("refuses to export when media cannot be downloaded right now", async () => {
-		enableCloudSync("offline-blob-chat");
+		turnOnCloudStorage("offline-blob-chat");
 		vi.mocked(blobStore.downloadDecryptedBlob).mockRejectedValue(new Error("BlobStore: download failed"));
 
 		await exportChat("offline-blob-chat");
@@ -186,7 +186,7 @@ describe("exportChat", () => {
 	});
 
 	it("refuses to export while local changes have not reached the cloud", async () => {
-		enableCloudSync("pending-chat");
+		turnOnCloudStorage("pending-chat");
 		vi.mocked(pendingSaves.getCount).mockReturnValue(1);
 
 		await exportChat("pending-chat");
@@ -196,7 +196,7 @@ describe("exportChat", () => {
 	});
 
 	it("refuses to export a cloud chat whose message history came back incomplete", async () => {
-		enableCloudSync("partial-chat");
+		turnOnCloudStorage("partial-chat");
 		vi.mocked(cloudChats.loadCompleteMessages).mockRejectedValue(new Error("Not all messages could be read."));
 
 		await exportChat("partial-chat");

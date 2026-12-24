@@ -107,7 +107,7 @@ test("does not repeat the cleanup toast when cloud settings contain the same dup
 	await page.evaluate(
 		(urls) => {
 			localStorage.setItem("loras", JSON.stringify(urls));
-			window.dispatchEvent(new CustomEvent("sync-data-pulled", { detail: {} }));
+			window.dispatchEvent(new CustomEvent("cloud-settings-applied", { detail: {} }));
 		},
 		[LORA_URL, EQUIVALENT_LORA_URL]
 	);

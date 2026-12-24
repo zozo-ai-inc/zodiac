@@ -86,7 +86,7 @@ test("settings pulled from the cloud update an open settings panel", async ({ pa
 		localStorage.setItem("uiScale", "0.75");
 		localStorage.setItem("model", "anthropic/claude-opus-4.8");
 		localStorage.setItem("TEMPERATURE", "90");
-		dispatchAppEvent("sync-data-pulled", {});
+		dispatchAppEvent("cloud-settings-applied", {});
 	});
 
 	await expect(page.locator("#autoscroll"), "the open panel still shows the old value").not.toBeChecked();

@@ -11,7 +11,7 @@ import { createFakeStorage, type FakeStorage } from "../../helpers/fakeStorage";
 // Where the library is: on this device, or in memory when a test puts it in the cloud.
 const cloud = vi.hoisted(() => ({ current: null as FakeStorage | null }));
 
-vi.mock("../../../src/services/CloudAccount.service", () => ({ isOnlineSyncEnabled: () => cloud.current !== null }));
+vi.mock("../../../src/services/CloudAccount.service", () => ({ isCloudStorageOn: () => cloud.current !== null }));
 vi.mock("../../../src/services/CloudStorage.service", () => ({
 	get cloudStorage() {
 		return cloud.current?.storage;
@@ -263,25 +263,25 @@ describe("Personality.service persona CRUD", () => {
 		).toBe(true);
 	});
 
-	it("deletes a selected synced persona and falls back to the default persona", async () => {
+	it("deletes a selected cloud persona and falls back to the default persona", async () => {
 		cloud.current = createFakeStorage();
 		const { personas } = cloud.current;
 		personas.set(
-			"persona-synced-delete",
+			"persona-cloud-delete",
 			makePersona({
-				id: "persona-synced-delete",
-				name: "Delete Synced Persona",
-				description: "This synced persona should be removed.",
+				id: "persona-cloud-delete",
+				name: "Delete Cloud Persona",
+				description: "This cloud persona should be removed.",
 				syncedFrom: "market-delete",
 				version: 3
 			})
 		);
 		personas.set(
-			"persona-synced-keep",
+			"persona-cloud-keep",
 			makePersona({
-				id: "persona-synced-keep",
-				name: "Keep Synced Persona",
-				description: "This synced persona should remain.",
+				id: "persona-cloud-keep",
+				name: "Keep Cloud Persona",
+				description: "This cloud persona should remain.",
 				syncedFrom: "market-keep",
 				version: 5
 			})
@@ -291,31 +291,31 @@ describe("Personality.service persona CRUD", () => {
 		db = testDb;
 
 		document
-			.querySelector<HTMLInputElement>("#personality-persona-synced-delete input[name='personality']")
+			.querySelector<HTMLInputElement>("#personality-persona-cloud-delete input[name='personality']")
 			?.click();
-		expect((await personalityService.getSelected())?.name).toBe("Delete Synced Persona");
+		expect((await personalityService.getSelected())?.name).toBe("Delete Cloud Persona");
 
-		document.querySelector<HTMLButtonElement>("#personality-persona-synced-delete .btn-delete-card")?.click();
+		document.querySelector<HTMLButtonElement>("#personality-persona-cloud-delete .btn-delete-card")?.click();
 
 		await waitForCondition(
-			() => !personas.has("persona-synced-delete"),
-			"Timed out waiting for synced persona deletion"
+			() => !personas.has("persona-cloud-delete"),
+			"Timed out waiting for cloud persona deletion"
 		);
 
 		expect(await testDb.personalities.toArray()).toEqual([]);
-		expect(personas.get("persona-synced-keep")).toMatchObject({
-			id: "persona-synced-keep",
-			name: "Keep Synced Persona"
+		expect(personas.get("persona-cloud-keep")).toMatchObject({
+			id: "persona-cloud-keep",
+			name: "Keep Cloud Persona"
 		});
 
 		const allPersonas = await personalityService.getAll();
 		expect(allPersonas).toEqual([
-			expect.objectContaining({ id: "persona-synced-keep", name: "Keep Synced Persona" })
+			expect.objectContaining({ id: "persona-cloud-keep", name: "Keep Cloud Persona" })
 		]);
 		expect((await personalityService.getSelected())?.name).toBe("Zozo Chat");
 
-		expect(document.querySelector("#personality-persona-synced-delete")).toBeNull();
-		expect(document.querySelector("#personality-persona-synced-keep")).not.toBeNull();
+		expect(document.querySelector("#personality-persona-cloud-delete")).toBeNull();
+		expect(document.querySelector("#personality-persona-cloud-keep")).not.toBeNull();
 		expect(
 			document.querySelector<HTMLInputElement>(
 				"#personalitiesDiv .card-personality:not([id]) input[name='personality']"
@@ -323,7 +323,7 @@ describe("Personality.service persona CRUD", () => {
 		).toBe(true);
 	});
 
-	it("keeps a synced persona's card and selection when deleting it fails", async () => {
+	it("keeps a cloud persona's card and selection when deleting it fails", async () => {
 		const toastService = await import("../../../src/services/Toast.service");
 		cloud.current = createFakeStorage();
 		cloud.current.personas.set(

@@ -41,7 +41,7 @@ async function hydrateAuthenticatedSession(session: Session): Promise<void> {
 	document.querySelectorAll(".logged-out-component").forEach((el) => {
 		(el as HTMLElement).classList.add("hidden");
 	});
-	// Cloud Sync startup only needs the subscription, so release it before the profile and credit loads.
+	// Cloud Storage startup only needs the subscription, so release it before the profile and credit loads.
 	const sub = await getUserSubscription(session);
 	try {
 		dispatchAppEvent("auth-session-ready", { session, subscription: sub });

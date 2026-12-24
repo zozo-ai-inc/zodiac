@@ -5,14 +5,14 @@ import { makeModelMessage, makeUserMessage } from "../../fixtures/messages";
 import { makePersona } from "../../fixtures/personas";
 import { useCloneableFiles } from "../../helpers/cloneableFiles";
 import { openFreshTestDb } from "../../helpers/db";
-import { createFakeSyncBackend, FAKE_USER_ID, type FakeSyncBackend } from "../../helpers/fakeSyncBackend";
+import { createFakeCloudBackend, FAKE_USER_ID, type FakeCloudBackend } from "../../helpers/fakeCloudBackend";
 import type { ChatMessage } from "../../../src/types/ChatMessage";
 import type { LibraryStorage } from "../../../src/types/LibraryStorage";
 import { messageText } from "../../../src/utils/messageContent";
 
 // What the app may rely on wherever the library is, checked against both places: IndexedDB, and an in-memory Supabase
 // with real encryption. What only one of them does is tested with cloud-chats, pending-saves and released-indexeddb.
-const backendRef = vi.hoisted(() => ({ current: null as FakeSyncBackend | null }));
+const backendRef = vi.hoisted(() => ({ current: null as FakeCloudBackend | null }));
 
 vi.mock("../../../src/services/Supabase.service", () => ({
 	get supabase() {
@@ -29,7 +29,7 @@ const OTHER_CHAT = "00000000-0000-4000-8000-00000000000b";
 const PERSONA = "00000000-0000-4000-8000-00000000000c";
 const OTHER_PERSONA = "00000000-0000-4000-8000-00000000000d";
 
-let backend: FakeSyncBackend;
+let backend: FakeCloudBackend;
 
 async function openStorage(kind: LibraryStorage["kind"]): Promise<LibraryStorage> {
 	vi.resetModules();
@@ -57,7 +57,7 @@ beforeEach(async () => {
 	vi.spyOn(console, "error").mockImplementation(() => undefined);
 	vi.spyOn(console, "warn").mockImplementation(() => undefined);
 	localStorage.clear();
-	backend = createFakeSyncBackend();
+	backend = createFakeCloudBackend();
 	backendRef.current = backend;
 	await openFreshTestDb().then((db) => db.close());
 });

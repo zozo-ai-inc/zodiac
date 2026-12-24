@@ -73,7 +73,7 @@ vi.mock("../../../src/services/Toast.service", () => ({
 // Where the library is: on this device, or in memory when a test puts it in the cloud.
 const cloud = vi.hoisted(() => ({ current: null as FakeStorage | null }));
 
-vi.mock("../../../src/services/CloudAccount.service", () => ({ isOnlineSyncEnabled: () => cloud.current !== null }));
+vi.mock("../../../src/services/CloudAccount.service", () => ({ isCloudStorageOn: () => cloud.current !== null }));
 vi.mock("../../../src/services/CloudStorage.service", () => ({
 	get cloudStorage() {
 		return cloud.current?.storage;
@@ -284,123 +284,123 @@ describe("chat deletion behavior", () => {
 		expect(document.querySelector("label[for='chatchat-current-keep']")?.textContent).toContain("Current Chat");
 	});
 
-	it("deletes an unselected synced chat without changing the current synced chat", async () => {
+	it("deletes an unselected cloud chat without changing the current cloud chat", async () => {
 		cloud.current = createFakeStorage();
 		const { db: testDb, chatsService } = await loadServices();
 		db = testDb;
 
-		const syncedCurrentChatMetadata = makeChat({
-			id: "chat-synced-current-keep",
-			title: "Current Synced Chat",
+		const cloudCurrentChatMetadata = makeChat({
+			id: "chat-cloud-current-keep",
+			title: "Current Cloud Chat",
 			content: []
 		});
-		const syncedDeletedChatMetadata = makeChat({
-			id: "chat-synced-delete-me",
-			title: "Delete Synced Chat",
+		const cloudDeletedChatMetadata = makeChat({
+			id: "chat-cloud-delete-me",
+			title: "Delete Cloud Chat",
 			content: []
 		});
-		const syncedCurrentMessages = [makeUserMessage("Current synced message")];
+		const cloudCurrentMessages = [makeUserMessage("Current cloud message")];
 		await chatsService.addChatRecord(
 			makeChat({
-				id: syncedCurrentChatMetadata.id,
-				title: syncedCurrentChatMetadata.title,
-				content: syncedCurrentMessages
+				id: cloudCurrentChatMetadata.id,
+				title: cloudCurrentChatMetadata.title,
+				content: cloudCurrentMessages
 			})
 		);
 		await chatsService.addChatRecord(
 			makeChat({
-				id: syncedDeletedChatMetadata.id,
-				title: syncedDeletedChatMetadata.title,
-				content: [makeUserMessage("Delete synced message")]
+				id: cloudDeletedChatMetadata.id,
+				title: cloudDeletedChatMetadata.title,
+				content: [makeUserMessage("Delete cloud message")]
 			})
 		);
 
-		const currentRadio = document.querySelector<HTMLInputElement>(`#chat${syncedCurrentChatMetadata.id}`);
+		const currentRadio = document.querySelector<HTMLInputElement>(`#chat${cloudCurrentChatMetadata.id}`);
 		if (!currentRadio) {
-			throw new Error("Missing current synced chat radio");
+			throw new Error("Missing current cloud chat radio");
 		}
 
 		currentRadio.click();
-		await chatsService.loadChat(syncedCurrentChatMetadata.id);
+		await chatsService.loadChat(cloudCurrentChatMetadata.id);
 
-		expect(chatsService.getCurrentChatId()).toBe(syncedCurrentChatMetadata.id);
-		expect((await chatsService.getCurrentChat())?.title).toBe("Current Synced Chat");
-		expect((await chatsService.getCurrentChat())?.content.map(messageText)).toEqual(["Current synced message"]);
-		expect(document.querySelector("#chat-title")?.textContent).toBe("Current Synced Chat");
-		expect(getVisibleMessageTexts()).toEqual(["Current synced message"]);
+		expect(chatsService.getCurrentChatId()).toBe(cloudCurrentChatMetadata.id);
+		expect((await chatsService.getCurrentChat())?.title).toBe("Current Cloud Chat");
+		expect((await chatsService.getCurrentChat())?.content.map(messageText)).toEqual(["Current cloud message"]);
+		expect(document.querySelector("#chat-title")?.textContent).toBe("Current Cloud Chat");
+		expect(getVisibleMessageTexts()).toEqual(["Current cloud message"]);
 
-		await chatsService.deleteChat(syncedDeletedChatMetadata.id);
+		await chatsService.deleteChat(cloudDeletedChatMetadata.id);
 
 		const currentChat = await chatsService.getCurrentChat();
 
-		expect(cloud.current.chats.has(syncedDeletedChatMetadata.id)).toBe(false);
+		expect(cloud.current.chats.has(cloudDeletedChatMetadata.id)).toBe(false);
 		expect(await testDb.chats.toArray()).toEqual([]);
-		expect(chatsService.getCurrentChatId()).toBe(syncedCurrentChatMetadata.id);
+		expect(chatsService.getCurrentChatId()).toBe(cloudCurrentChatMetadata.id);
 		expect(currentChat).toMatchObject({
-			id: syncedCurrentChatMetadata.id,
-			title: "Current Synced Chat"
+			id: cloudCurrentChatMetadata.id,
+			title: "Current Cloud Chat"
 		});
-		expect(currentChat?.content.map(messageText)).toEqual(["Current synced message"]);
+		expect(currentChat?.content.map(messageText)).toEqual(["Current cloud message"]);
 		expect(document.querySelector<HTMLInputElement>("input[name='currentChat']:checked")?.id).toBe(
-			`chat${syncedCurrentChatMetadata.id}`
+			`chat${cloudCurrentChatMetadata.id}`
 		);
-		expect(document.querySelector("#chat-title")?.textContent).toBe("Current Synced Chat");
-		expect(getVisibleMessageTexts()).toEqual(["Current synced message"]);
-		expect(document.querySelector(`#chat${syncedDeletedChatMetadata.id}`)).toBeNull();
-		expect(document.querySelector(`label[for='chat${syncedDeletedChatMetadata.id}']`)).toBeNull();
-		expect(document.querySelector(`#chat${syncedCurrentChatMetadata.id}`)).not.toBeNull();
-		expect(document.querySelector(`label[for='chat${syncedCurrentChatMetadata.id}']`)?.textContent).toContain(
-			"Current Synced Chat"
+		expect(document.querySelector("#chat-title")?.textContent).toBe("Current Cloud Chat");
+		expect(getVisibleMessageTexts()).toEqual(["Current cloud message"]);
+		expect(document.querySelector(`#chat${cloudDeletedChatMetadata.id}`)).toBeNull();
+		expect(document.querySelector(`label[for='chat${cloudDeletedChatMetadata.id}']`)).toBeNull();
+		expect(document.querySelector(`#chat${cloudCurrentChatMetadata.id}`)).not.toBeNull();
+		expect(document.querySelector(`label[for='chat${cloudCurrentChatMetadata.id}']`)?.textContent).toContain(
+			"Current Cloud Chat"
 		);
 	});
 
-	it("deletes the selected synced chat and returns to the new-chat state", async () => {
+	it("deletes the selected cloud chat and returns to the new-chat state", async () => {
 		cloud.current = createFakeStorage();
 		const { db: testDb, chatsService } = await loadServices();
 		db = testDb;
 
-		const syncedSelectedChatMetadata = makeChat({
-			id: "chat-synced-selected-delete",
-			title: "Selected Synced Chat",
+		const cloudSelectedChatMetadata = makeChat({
+			id: "chat-cloud-selected-delete",
+			title: "Selected Cloud Chat",
 			content: []
 		});
-		const syncedNeighborChatMetadata = makeChat({
-			id: "chat-synced-neighbor-keep",
-			title: "Neighbor Synced Chat",
+		const cloudNeighborChatMetadata = makeChat({
+			id: "chat-cloud-neighbor-keep",
+			title: "Neighbor Cloud Chat",
 			content: []
 		});
-		const syncedSelectedMessages = [makeUserMessage("Selected synced message")];
+		const cloudSelectedMessages = [makeUserMessage("Selected cloud message")];
 		await chatsService.addChatRecord(
 			makeChat({
-				id: syncedSelectedChatMetadata.id,
-				title: syncedSelectedChatMetadata.title,
-				content: syncedSelectedMessages
+				id: cloudSelectedChatMetadata.id,
+				title: cloudSelectedChatMetadata.title,
+				content: cloudSelectedMessages
 			})
 		);
 		await chatsService.addChatRecord(
 			makeChat({
-				id: syncedNeighborChatMetadata.id,
-				title: syncedNeighborChatMetadata.title,
-				content: [makeUserMessage("Neighbor synced message")]
+				id: cloudNeighborChatMetadata.id,
+				title: cloudNeighborChatMetadata.title,
+				content: [makeUserMessage("Neighbor cloud message")]
 			})
 		);
 
-		const selectedRadio = document.querySelector<HTMLInputElement>(`#chat${syncedSelectedChatMetadata.id}`);
+		const selectedRadio = document.querySelector<HTMLInputElement>(`#chat${cloudSelectedChatMetadata.id}`);
 		if (!selectedRadio) {
-			throw new Error("Missing selected synced chat radio");
+			throw new Error("Missing selected cloud chat radio");
 		}
 
 		selectedRadio.click();
-		await chatsService.loadChat(syncedSelectedChatMetadata.id);
+		await chatsService.loadChat(cloudSelectedChatMetadata.id);
 
-		expect(chatsService.getCurrentChatId()).toBe(syncedSelectedChatMetadata.id);
-		expect((await chatsService.getCurrentChat())?.id).toBe(syncedSelectedChatMetadata.id);
-		expect(document.querySelector("#chat-title")?.textContent).toBe("Selected Synced Chat");
-		expect(getVisibleMessageTexts()).toEqual(["Selected synced message"]);
+		expect(chatsService.getCurrentChatId()).toBe(cloudSelectedChatMetadata.id);
+		expect((await chatsService.getCurrentChat())?.id).toBe(cloudSelectedChatMetadata.id);
+		expect(document.querySelector("#chat-title")?.textContent).toBe("Selected Cloud Chat");
+		expect(getVisibleMessageTexts()).toEqual(["Selected cloud message"]);
 
-		await chatsService.deleteChat(syncedSelectedChatMetadata.id);
+		await chatsService.deleteChat(cloudSelectedChatMetadata.id);
 
-		expect(cloud.current.chats.has(syncedSelectedChatMetadata.id)).toBe(false);
+		expect(cloud.current.chats.has(cloudSelectedChatMetadata.id)).toBe(false);
 		expect(await testDb.chats.toArray()).toEqual([]);
 		expect(chatsService.getCurrentChatId()).toBeNull();
 		expect(await chatsService.getCurrentChat()).toBeNull();
@@ -410,11 +410,11 @@ describe("chat deletion behavior", () => {
 		expect(document.querySelectorAll(".message")).toHaveLength(0);
 		expect(getVisibleMessageTexts()).toEqual([]);
 
-		expect(document.querySelector(`#chat${syncedSelectedChatMetadata.id}`)).toBeNull();
-		expect(document.querySelector(`label[for='chat${syncedSelectedChatMetadata.id}']`)).toBeNull();
-		expect(document.querySelector(`#chat${syncedNeighborChatMetadata.id}`)).not.toBeNull();
-		expect(document.querySelector(`label[for='chat${syncedNeighborChatMetadata.id}']`)?.textContent).toContain(
-			"Neighbor Synced Chat"
+		expect(document.querySelector(`#chat${cloudSelectedChatMetadata.id}`)).toBeNull();
+		expect(document.querySelector(`label[for='chat${cloudSelectedChatMetadata.id}']`)).toBeNull();
+		expect(document.querySelector(`#chat${cloudNeighborChatMetadata.id}`)).not.toBeNull();
+		expect(document.querySelector(`label[for='chat${cloudNeighborChatMetadata.id}']`)?.textContent).toContain(
+			"Neighbor Cloud Chat"
 		);
 	});
 

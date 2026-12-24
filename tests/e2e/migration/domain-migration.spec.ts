@@ -61,15 +61,15 @@ test("confirmation can continue with an export to Import or without an export to
 	await expect(page.locator("#takeout-import-sheet")).toBeHidden();
 });
 
-test("enabled but locked Cloud Sync redirects without fetching data or showing unlock", async ({ page }) => {
-	const requests = await serveApp(page, { syncEnabled: true });
+test("enabled but locked Cloud Storage redirects without fetching data or showing unlock", async ({ page }) => {
+	const requests = await serveApp(page, { cloudStorageOn: true });
 	const migrationPresentations = await observeMigrationBeforeRedirect(page);
 	await seed(page, { signedIn: true, chat: true });
 	await page.goto(oldOrigin);
 	await expect(page).toHaveURL(`${newOrigin}/`);
 	await expect(page.locator("#migration-arrival-notice")).toHaveCount(0);
 	await expect(page.locator("#takeout-import-sheet")).toBeHidden();
-	await expect(page.locator("#sync-modal")).toBeHidden();
+	await expect(page.locator("#cloud-storage-modal")).toBeHidden();
 	expect(migrationPresentations, "The old-domain migration sheet must never flash before a cloud redirect").toEqual(
 		[]
 	);
@@ -78,8 +78,8 @@ test("enabled but locked Cloud Sync redirects without fetching data or showing u
 	expect(await page.evaluate(() => localStorage.getItem("sb-hglcltvwunzynnzduauy-auth-token"))).toBeNull();
 });
 
-test("migration import respects Cloud Sync already enabled on the destination account", async ({ page }) => {
-	await serveApp(page, { syncEnabled: true });
+test("migration import respects Cloud Storage already enabled on the destination account", async ({ page }) => {
+	await serveApp(page, { cloudStorageOn: true });
 	await page.route("**/rest/v1/user_subscriptions*", async (route) => {
 		await route.fulfill({
 			status: 200,
@@ -107,46 +107,46 @@ test("migration import respects Cloud Sync already enabled on the destination ac
 	await expect(page.locator("#takeout-import-sheet")).toBeVisible();
 	await expect(
 		page.locator("#takeout-destination-local"),
-		"Migration must not offer local import for a synced account"
+		"Migration must not offer local import for an account in the cloud"
 	).toBeDisabled();
 	await expect(page.locator("#takeout-destination-cloud")).toBeChecked();
-	await expect(page.locator("#sync-modal")).toBeHidden();
+	await expect(page.locator("#cloud-storage-modal")).toBeHidden();
 	await page
 		.locator("#takeout-import-files")
 		.setInputFiles({ name: "takeout.json", mimeType: "application/json", buffer: bytes });
 	await page.locator("#btn-takeout-import").click();
-	await expect(page.locator("#takeout-import-status")).toContainText("Set up or unlock Cloud Sync");
+	await expect(page.locator("#takeout-import-status")).toContainText("Set up or unlock Cloud Storage");
 	const destination = await page.evaluate(async () => {
 		const { db } = await window.importModule<typeof DbService>("/services/Db.service.ts");
-		const { isOnlineSyncEnabled } = await window.importModule<typeof CloudAccount>(
+		const { isCloudStorageOn } = await window.importModule<typeof CloudAccount>(
 			"/services/CloudAccount.service.ts"
 		);
-		return { syncEnabled: isOnlineSyncEnabled(), localChats: await db.chats.count() };
+		return { cloudStorageOn: isCloudStorageOn(), localChats: await db.chats.count() };
 	});
-	expect(destination).toEqual({ syncEnabled: true, localChats: 0 });
+	expect(destination).toEqual({ cloudStorageOn: true, localChats: 0 });
 	await page.locator("#btn-takeout-prepare-cloud").click();
-	await expect(page.locator("#sync-modal")).toBeVisible();
-	await expect(page.locator("#sync-password-confirm")).toBeHidden();
+	await expect(page.locator("#cloud-storage-modal")).toBeVisible();
+	await expect(page.locator("#cloud-storage-password-confirm")).toBeHidden();
 });
 
 test("disabled sync still protects local data even when old encrypted cloud data exists", async ({ page }) => {
-	await serveApp(page, { syncEnabled: false });
+	await serveApp(page, { cloudStorageOn: false });
 	await seed(page, { signedIn: true, chat: true, settings: { onboardingCompleted: "true" } });
 	await page.goto(oldOrigin);
 	await expect(page.locator("#btn-migration-export")).toBeEnabled();
-	await expect(page.locator("#sync-modal")).toBeHidden();
+	await expect(page.locator("#cloud-storage-modal")).toBeHidden();
 	await expect(page).toHaveURL(`${oldOrigin}/`);
 	await page.locator("#btn-migration-export").click();
 	await expect(page.locator("#takeout-export-source")).toContainText("this browser");
 });
 
 test("a failed preference check offers retry and cannot redirect as empty", async ({ page }) => {
-	const source = { syncEnabled: false, failPreference: true };
+	const source = { cloudStorageOn: false, failPreference: true };
 	await serveApp(page, source);
 	await seed(page, { signedIn: true, chat: true });
 	await page.goto(oldOrigin);
 	await expect(page.locator("#domain-migration-status")).toContainText(
-		/Unable to check whether Cloud Sync|data check took too long/,
+		/Unable to check whether Cloud Storage|data check took too long/,
 		{ timeout: 20_000 }
 	);
 	await expect(page.locator("#btn-migration-continue")).toBeDisabled();

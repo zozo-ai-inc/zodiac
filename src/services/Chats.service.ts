@@ -904,7 +904,7 @@ async function refreshChat(id: string): Promise<void> {
 	else loadedMessages.delete(id);
 }
 
-window.addEventListener("synced-chat-changed", (event) => {
+window.addEventListener("cloud-chat-changed", (event) => {
 	const { chatId } = (event as CustomEvent<{ chatId: string }>).detail;
 	refreshChat(chatId).catch((error) => console.error(`Failed to refresh chat ${chatId}`, error));
 });
@@ -1281,7 +1281,7 @@ export async function exportChat(id: string): Promise<void> {
 		if (!chat) throw new Error("Chat not found.");
 		chatForExport = { ...chat, content: await storage.loadCompleteMessages(id, { media: true }) };
 
-		// Uses the takeout format so the file embeds media bytes: synced media is otherwise only a reference
+		// Uses the takeout format so the file embeds media bytes: media in the cloud is otherwise only a reference
 		// to a blob that deleting the chat destroys. The id stays out so an import is always a new chat, which
 		// never conflicts with or overwrites the original.
 		const { id: _omit, ...portableChat } = chatForExport;

@@ -1,14 +1,14 @@
 /**
- * Changes to synced chats and personas that could not be uploaded, kept in IndexedDB until they are.
+ * Changes to chats and personas in the cloud that could not be uploaded, kept in IndexedDB until they are.
  *
  * Only what would have been sent is kept: rows that are already encrypted with the user's key. They show as saved in
- * the meantime, because reading synced data puts them on top of what the cloud has. CloudStorage.service.ts retries them.
+ * the meantime, because reading from the cloud puts them on top of what the cloud has. CloudStorage.service.ts retries them.
  */
 import type { PendingChatSave, PendingPersonaSave, PendingSave } from "../types/PendingSave";
 import * as crypto from "./Crypto.service";
 import { db } from "./Db.service";
 import { getCurrentUser } from "./Supabase.service";
-import { getCachedSyncPreferences } from "./CloudAccount.service";
+import { getCachedCloudPreferences } from "./CloudAccount.service";
 
 type Kinds = { chat: PendingChatSave; persona: PendingPersonaSave };
 type NewSave<K extends keyof Kinds> = Omit<Kinds[K], "id" | "kind" | "userId" | "keyId">;
@@ -23,7 +23,7 @@ export function getCount(): number {
 /** Whose changes these are and which key they are encrypted with: a new key could neither read nor replace them. */
 async function getOwner(): Promise<{ userId: string; keyId: string } | null> {
 	const user = await getCurrentUser();
-	const salt = getCachedSyncPreferences()?.encryptionSalt;
+	const salt = getCachedCloudPreferences()?.encryptionSalt;
 	return user && salt ? { userId: user.id, keyId: crypto.toHex(salt) } : null;
 }
 
@@ -34,7 +34,7 @@ export async function list<K extends keyof Kinds>(kind: K, entityId?: string): P
 	const saves = (await db.pendingSaves.orderBy("id").toArray()).filter((save) => save.userId === owner.userId);
 	const readable = saves.filter((save) => save.keyId === owner.keyId);
 	if (readable.length < saves.length) {
-		// Cloud Sync was wiped and set up again since, so what these changed is gone.
+		// Cloud Storage was wiped and set up again since, so what these changed is gone.
 		await db.pendingSaves.bulkDelete(saves.filter((save) => !readable.includes(save)).map((save) => save.id));
 	}
 	count = readable.length;
@@ -45,7 +45,7 @@ export async function list<K extends keyof Kinds>(kind: K, entityId?: string): P
 
 export async function add<K extends keyof Kinds>(kind: K, save: NewSave<K>): Promise<void> {
 	const owner = await getOwner();
-	if (!owner) throw new Error("Cloud Sync is locked. Unlock it and try again.");
+	if (!owner) throw new Error("Cloud Storage is locked. Unlock it and try again.");
 	await db.pendingSaves.add({ ...save, ...owner, kind } as unknown as PendingSave);
 	count++;
 }

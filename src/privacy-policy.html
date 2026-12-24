@@ -35,10 +35,10 @@
 			<div class="policy-summary" aria-label="Privacy overview">
 				<p><strong>The key distinctions:</strong></p>
 				<ul>
-					<li>Without Cloud Sync, your chat library is stored in your browser.</li>
+					<li>Without Cloud Storage, your chat library is stored in your browser.</li>
 					<li>AI requests still send the content needed for a response to the services processing it.</li>
 					<li>
-						Cloud Sync encrypts supported content on your device; account and billing data are separate.
+						Cloud Storage encrypts supported content on your device; account and billing data are separate.
 					</li>
 					<li>Zozo does not use your chats or images to train models or sell your personal information.</li>
 					<li>We use Google Analytics for site-usage analytics, not targeted advertising.</li>
@@ -49,7 +49,7 @@
 				<ol>
 					<li><a href="#information">Information we process</a></li>
 					<li><a href="#ai-processing">AI requests and provider processing</a></li>
-					<li><a href="#cloud-sync">Cloud Sync and encryption</a></li>
+					<li><a href="#cloud-storage">Cloud Storage and encryption</a></li>
 					<li><a href="#takeout">Takeout and the domain transition</a></li>
 					<li><a href="#purposes">Purposes and legal bases</a></li>
 					<li><a href="#recipients">Who receives information</a></li>
@@ -76,7 +76,7 @@
 					<li>
 						<strong>Content and preferences:</strong> prompts, conversation context, personas, files,
 						images, generated results, selected models, LoRAs, and customizations used by the features you
-						choose. Where these are stored or transmitted depends on local storage, Cloud Sync, and the
+						choose. Where these are stored or transmitted depends on local storage, Cloud Storage, and the
 						particular request.
 					</li>
 					<li>
@@ -142,32 +142,35 @@
 				</p>
 			</section>
 
-			<section aria-labelledby="cloud-sync">
-				<h2 id="cloud-sync">3. Cloud Sync and encryption</h2>
+			<section aria-labelledby="cloud-storage">
+				<!-- Other pages link to #cloud-sync. -->
+				<span id="cloud-sync"></span>
+				<h2 id="cloud-storage">3. Cloud Storage and encryption</h2>
 				<p>
-					Cloud Sync is optional and requires an eligible plan. It encrypts supported chats, personas,
+					Cloud Storage is optional and requires an eligible plan. It encrypts supported chats, personas,
 					settings, and media on your device before uploading them. Your separate encryption password derives
-					the key used to unlock this content; the Cloud Sync service does not receive that password or store
-					the decryption key. We cannot recover the encryption password for you.
+					the key used to unlock this content; the Cloud Storage service does not receive that password or
+					store the decryption key. We cannot recover the encryption password for you.
 				</p>
 				<p>
 					Some settings, including saved BYOK API keys, are included in encrypted settings sync. Locally saved
 					settings and keys remain accessible to the browser profile and are not necessarily encrypted on the
-					device. When Cloud Sync is enabled, chat and persona content is normally loaded into memory after
-					unlocking rather than kept as a full permanent local copy. Turning sync off offers separate choices
-					for retaining a local copy.
+					device. When Cloud Storage is enabled, chat and persona content is normally loaded into memory after
+					unlocking rather than kept as a full permanent local copy. Moving your library back to your device
+					saves a readable copy in that browser and turns Cloud Storage off. The encrypted copy stays in the
+					cloud until you delete it or it is removed after your plan ends.
 				</p>
 				<p>
-					Encryption of synced content does not cover everything in your account. Account and profile fields,
-					subscriptions, operational logs, and sync metadata remain separately processed. Sync metadata can
-					include record and account identifiers, timestamps, deletion markers, encrypted file sizes, usage
-					totals, and encryption verification information. Uploading a profile picture or submitting an image
-					for editing is separate from encrypted Cloud Sync.
+					Encryption of content in Cloud Storage does not cover everything in your account. Account and
+					profile fields, subscriptions, operational logs, and storage metadata remain separately processed.
+					Storage metadata can include record and account identifiers, timestamps, deletion markers, encrypted
+					file sizes, usage totals, and encryption verification information. Uploading a profile picture or
+					submitting an image for editing is separate from encrypted Cloud Storage.
 				</p>
 				<p>
-					Cloud encryption also does not prevent the AI processing described above: sending a synced message
-					for generation requires the app to decrypt the relevant content and submit it. Keep your device,
-					login, and encryption password secure.
+					Cloud encryption also does not prevent the AI processing described above: sending a message kept in
+					Cloud Storage for generation requires the app to decrypt the relevant content and submit it. Keep
+					your device, login, and encryption password secure.
 				</p>
 			</section>
 
@@ -176,19 +179,19 @@
 				<p>
 					<strong>Settings → Data Management</strong> lets you export selected data categories into a unified
 					takeout file and import supported takeout or legacy chat/persona files. Exports are assembled in
-					your browser; exporting from Cloud Sync first downloads and decrypts the selected information. A
-					takeout is a readable backup, not an encrypted Cloud Sync copy. API keys are excluded by default and
-					require a separate choice to include them.
+					your browser; exporting from Cloud Storage first downloads and decrypts the selected information. A
+					takeout is a readable backup, not an encrypted Cloud Storage copy. API keys are excluded by default
+					and require a separate choice to include them.
 				</p>
 				<p>
-					Importing to local storage saves data in that browser. Choosing a Cloud Sync destination uploads the
-					imported content through encrypted sync. Exporting does not itself publish content or delete the
+					Importing to local storage saves data in that browser. Choosing a Cloud Storage destination uploads
+					the imported content in encrypted form. Exporting does not itself publish content or delete the
 					source. Anyone who receives a readable takeout may be able to read its contents and use any keys it
 					contains.
 				</p>
 				<p>
 					Zozo Chat's new domain and Zodiac's old domain have separate browser storage and login sessions.
-					Users with local data can use takeout to carry it across. Cloud Sync users can sign in and unlock
+					Users with local data can use takeout to carry it across. Cloud Storage users can sign in and unlock
 					their existing data at the new domain. The migration URL carries a flow indicator, not your chats,
 					backup file, or authentication credentials. Moving to the new domain does not itself erase data
 					stored under the old one.
@@ -208,7 +211,7 @@
 				</ul>
 				<p>
 					Where the EEA or UK data-protection rules apply, the legal bases depend on the activity: performance
-					of our contract for requested account, AI, billing, and sync services; legitimate interests in
+					of our contract for requested account, AI, billing, and storage services; legitimate interests in
 					maintaining, securing, and improving the Service where those interests are not overridden by your
 					rights; compliance with legal obligations; and consent where the law requires it, including for
 					non-essential browser storage or analytics where applicable. You may withdraw consent without
@@ -225,7 +228,7 @@
 				<h2 id="recipients">6. Who receives information</h2>
 				<ul>
 					<li>
-						<strong>Supabase:</strong> account authentication, profiles, databases, encrypted sync storage,
+						<strong>Supabase:</strong> account authentication, profiles, databases, encrypted cloud storage,
 						backend processing, and associated operational records.
 					</li>
 					<li>
@@ -297,11 +300,11 @@
 						downloaded.
 					</li>
 					<li>
-						<strong>Cloud Sync:</strong> encrypted content remains until you delete or wipe it, close the
+						<strong>Cloud Storage:</strong> encrypted content remains until you delete or wipe it, close the
 						account, or it is removed under the subscription-expiry process, subject to necessary legal
-						retention. Disabling sync alone does not erase the cloud copy. The current expiry flow provides
-						seven days from an ended subscription's recorded period end for final download, after which its
-						cloud data is eligible for deletion.
+						retention. Moving your library back to your device does not erase the cloud copy. The current
+						expiry flow provides seven days from an ended subscription's recorded period end for final
+						download, after which its cloud data is eligible for deletion.
 					</li>
 					<li>
 						<strong>Temporary processing files:</strong> image-editing inputs are uploaded for the request
@@ -322,7 +325,7 @@
 					</li>
 				</ul>
 				<p>
-					Deletion from the active interface is not always immediate erasure from every system. Sync deletion
+					Deletion from the active interface is not always immediate erasure from every system. Deletion
 					markers, scheduled cleanup, and backups can persist until cleanup or backup rotation completes.
 					Copies held independently by a provider or a person with whom you shared information may require a
 					separate request.
@@ -349,7 +352,7 @@
 				<h2 id="rights">10. Your choices and rights</h2>
 				<p>
 					You can update account information, use the export/import controls, delete local items, or manage
-					encrypted sync using the available app controls. To request account closure or help with information
+					Cloud Storage using the available app controls. To request account closure or help with information
 					held by us, email
 					<a href="mailto:support@chat.zozo.sh">support@chat.zozo.sh</a>. A shared Zozo account may be used by
 					more than one product, so tell us whether you want to remove Chat data or close the entire account.
@@ -364,8 +367,8 @@
 				<p>
 					We may need information reasonably necessary to verify your identity or an agent's authority. Some
 					requests are subject to exceptions, including other people's rights and records we must retain. We
-					cannot decrypt your Cloud Sync content without the encryption password, which you should not send to
-					support. Use the app's unlock and takeout controls for a readable copy.
+					cannot decrypt your Cloud Storage content without the encryption password, which you should not send
+					to support. Use the app's unlock and takeout controls for a readable copy.
 				</p>
 				<p>
 					You may complain to your local data-protection authority, including an EEA supervisory authority or

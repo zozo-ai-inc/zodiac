@@ -1,6 +1,6 @@
 /**
  * Encrypted Blob Store service — manages E2E-encrypted media blobs
- * in Supabase Storage for cloud sync.
+ * in Supabase Storage for a library in the cloud.
  *
  * Large media (images, attachments) are extracted from messages, encrypted
  * client-side with AES-256-GCM (the key in Crypto.service), and uploaded to
@@ -94,7 +94,7 @@ async function sleep(ms: number): Promise<void> {
 }
 
 /**
- * Encrypt raw binary data with AES-256-GCM using the sync encryption key.
+ * Encrypt raw binary data with AES-256-GCM using the user's encryption key.
  * Returns the ciphertext and IV as Uint8Arrays.
  */
 async function encryptBlob(key: CryptoKey, data: Uint8Array): Promise<{ ciphertext: Uint8Array; iv: Uint8Array }> {
@@ -106,7 +106,7 @@ async function encryptBlob(key: CryptoKey, data: Uint8Array): Promise<{ cipherte
 }
 
 /**
- * Decrypt a ciphertext blob with AES-256-GCM using the sync encryption key.
+ * Decrypt a ciphertext blob with AES-256-GCM using the user's encryption key.
  */
 async function decryptBlob(key: CryptoKey, ciphertext: Uint8Array, iv: Uint8Array): Promise<Uint8Array> {
 	const decrypted = await globalThis.crypto.subtle.decrypt(
@@ -139,7 +139,7 @@ export async function uploadEncryptedBlob(data: Uint8Array, mimeType: string): P
 
 	const quotaCheck = await getServerQuotaHeadroom(blob.size);
 	if (quotaCheck && !quotaCheck.allowed) {
-		throw new Error("Cloud sync storage quota exceeded");
+		throw new Error("Cloud Storage quota exceeded");
 	}
 
 	let lastError: unknown;
@@ -164,7 +164,7 @@ export async function uploadEncryptedBlob(data: Uint8Array, mimeType: string): P
 
 		lastError = error;
 		if (isStorageQuotaExceededError(error)) {
-			throw new Error("Cloud sync storage quota exceeded");
+			throw new Error("Cloud Storage quota exceeded");
 		}
 		console.warn(`BlobStore: upload attempt ${attempt + 1} failed for ${blobId}:`, error);
 		if (attempt < UPLOAD_MAX_RETRIES - 1) {

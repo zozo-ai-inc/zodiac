@@ -1364,7 +1364,7 @@ onAppEvent("chat-loaded", () => {
 settingsService.onSettingsChange(["roleplaySuggestionModels", "isPremiumMode"], renderSuggestionModelOptions);
 settingsService.onSettingsChange(["roleplaySuggestionModel"], renderSelectedSuggestionModel);
 
-onAppEvent("sync-data-pulled", () => {
+onAppEvent("cloud-settings-applied", () => {
 	loadActionState();
 	renderActions();
 	updateSelectedActionsSummary();

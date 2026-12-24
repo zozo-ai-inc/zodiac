@@ -21,9 +21,9 @@ const supabaseServiceMock = vi.hoisted(() => ({
 }));
 
 const accountMock = vi.hoisted(() => ({
-	fetchSyncPreferences: vi.fn(),
-	isOnlineSyncEnabled: vi.fn(),
-	isSyncActive: vi.fn()
+	fetchCloudPreferences: vi.fn(),
+	isCloudStorageOn: vi.fn(),
+	isCloudStorageOpen: vi.fn()
 }));
 const reloadLibrary = vi.hoisted(() => vi.fn());
 
@@ -53,8 +53,8 @@ describe("Takeout service source and destination routing", () => {
 		for (const mock of Object.values(accountMock)) mock.mockReset();
 		for (const mock of Object.values(supabaseServiceMock)) mock.mockReset();
 		reloadLibrary.mockReset();
-		accountMock.isOnlineSyncEnabled.mockReturnValue(false);
-		accountMock.isSyncActive.mockReturnValue(false);
+		accountMock.isCloudStorageOn.mockReturnValue(false);
+		accountMock.isCloudStorageOpen.mockReturnValue(false);
 		supabaseServiceMock.getCurrentUser.mockResolvedValue(null);
 		supabaseServiceMock.getUserSubscription.mockResolvedValue(null);
 		supabaseServiceMock.getSubscriptionTier.mockReturnValue("free");
@@ -69,8 +69,8 @@ describe("Takeout service source and destination routing", () => {
 	}
 
 	function useCloud(): void {
-		accountMock.isOnlineSyncEnabled.mockReturnValue(true);
-		accountMock.isSyncActive.mockReturnValue(true);
+		accountMock.isCloudStorageOn.mockReturnValue(true);
+		accountMock.isCloudStorageOpen.mockReturnValue(true);
 		supabaseServiceMock.getCurrentUser.mockResolvedValue({ id: "user-1" });
 		supabaseServiceMock.getUserSubscription.mockResolvedValue({ subscription_status: "active" });
 		supabaseServiceMock.getSubscriptionTier.mockReturnValue("pro");
@@ -169,7 +169,7 @@ describe("Takeout service source and destination routing", () => {
 
 	it("refuses to export while the library cannot be read completely", async () => {
 		library.current.storage.assertReadyForExport = () => {
-			throw new Error("Cloud Sync has pending changes.");
+			throw new Error("Cloud Storage has pending changes.");
 		};
 		const listChats = vi.spyOn(library.current.storage, "listChats");
 
@@ -178,7 +178,7 @@ describe("Takeout service source and destination routing", () => {
 		expect(listChats).not.toHaveBeenCalled();
 	});
 
-	it("offers Cloud Sync only to an authenticated eligible user and does not present Local while sync is enabled", async () => {
+	it("offers Cloud Storage only to an authenticated eligible user and does not present Local while sync is enabled", async () => {
 		supabaseServiceMock.getCurrentUser.mockResolvedValue({ id: "user-1" });
 		supabaseServiceMock.getUserSubscription.mockResolvedValue({ subscription_status: "active" });
 		supabaseServiceMock.getSubscriptionTier.mockReturnValue("pro");
@@ -189,12 +189,12 @@ describe("Takeout service source and destination routing", () => {
 			cloud: { available: true, ready: false }
 		});
 
-		accountMock.isOnlineSyncEnabled.mockReturnValue(true);
-		accountMock.isSyncActive.mockReturnValue(true);
+		accountMock.isCloudStorageOn.mockReturnValue(true);
+		accountMock.isCloudStorageOpen.mockReturnValue(true);
 		await expect(getTakeoutImportDestinations()).resolves.toEqual({
 			local: {
 				available: false,
-				reason: "Your library is in Cloud Sync. Move it back to this device to import only here."
+				reason: "Your library is in Cloud Storage. Move it back to this device to import only here."
 			},
 			cloud: { available: true, ready: true }
 		});

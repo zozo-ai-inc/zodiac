@@ -59,8 +59,8 @@ async function readLocalInventory(): Promise<LocalInventory> {
 	return { chats, personas, preferences, apiKeys };
 }
 
-async function hasEnabledCloudSync(signal: AbortSignal): Promise<boolean> {
-	// Loading the client alone does not start profile hydration or sync prompts.
+async function hasCloudStorageOn(signal: AbortSignal): Promise<boolean> {
+	// Loading the client alone does not start profile hydration or cloud prompts.
 	const { supabase } = await import("./SupabaseClient");
 	const {
 		data: { session },
@@ -74,8 +74,8 @@ async function hasEnabledCloudSync(signal: AbortSignal): Promise<boolean> {
 		.eq("user_id", session.user.id)
 		.abortSignal(signal)
 		.maybeSingle();
-	if (error) throw new Error("Unable to check whether Cloud Sync is enabled — please reconnect and retry");
-	if (data && typeof data.sync_enabled !== "boolean") throw new Error("Cloud Sync returned an invalid preference");
+	if (error) throw new Error("Unable to check whether Cloud Storage is on — please reconnect and retry");
+	if (data && typeof data.sync_enabled !== "boolean") throw new Error("Cloud Storage returned an invalid preference");
 	return data?.sync_enabled === true;
 }
 
@@ -85,7 +85,7 @@ async function checkSource(): Promise<"cloud" | LocalInventory> {
 	try {
 		return await Promise.race([
 			(async () => {
-				if (await hasEnabledCloudSync(controller.signal)) return "cloud" as const;
+				if (await hasCloudStorageOn(controller.signal)) return "cloud" as const;
 				return await readLocalInventory();
 			})(),
 			new Promise<never>((_, reject) => {

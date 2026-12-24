@@ -21,7 +21,7 @@ function jsonResponse(body: unknown, status = 200) {
 }
 
 async function stubSupabaseQuotaFull(page: Page): Promise<void> {
-	let syncPreferences: unknown = null;
+	let preferences: unknown = null;
 
 	await page.route(`https://${SUPABASE_HOST}/**/*`, async (route: Route) => {
 		const request = route.request();
@@ -102,7 +102,7 @@ async function stubSupabaseQuotaFull(page: Page): Promise<void> {
 				const postData = request.postData();
 				if (postData) {
 					const body = JSON.parse(postData) as Record<string, unknown>;
-					syncPreferences = {
+					preferences = {
 						sync_enabled: body.sync_enabled,
 						encryption_salt: body.encryption_salt,
 						key_verification: body.key_verification,
@@ -114,7 +114,7 @@ async function stubSupabaseQuotaFull(page: Page): Promise<void> {
 				return;
 			}
 
-			await route.fulfill(jsonResponse(syncPreferences));
+			await route.fulfill(jsonResponse(preferences));
 			return;
 		}
 
@@ -178,28 +178,28 @@ async function seedSupabaseSession(page: Page): Promise<void> {
 	);
 }
 
-async function enableCloudSync(page: Page): Promise<void> {
+async function turnOnCloudStorage(page: Page): Promise<void> {
 	await page.evaluate(async () => {
 		const { moveToCloud } = await window.importModule<typeof LibraryMove>("/services/LibraryMove.service.ts");
-		const result = await moveToCloud("playwright-sync-password");
+		const result = await moveToCloud("playwright-encryption-password");
 		if (!result.ok) {
-			throw new Error(`Failed to enable cloud sync for quota regression test: ${result.message}`);
+			throw new Error(`Failed to enable Cloud Storage for quota regression test: ${result.message}`);
 		}
 	});
 }
 
-test("cloud sync quota failure after sending shows quota toast with upgrade action", async ({ page }) => {
+test("Cloud Storage quota failure after sending shows quota toast with upgrade action", async ({ page }) => {
 	await stubExternalTraffic(page, [{ text: "Quota Regression Thread" }, { text: "Mocked quota reply." }]);
 	await stubSupabaseQuotaFull(page);
 	await seedLocalSettings(page);
 	await seedSupabaseSession(page);
 	await page.goto("/");
-	await enableCloudSync(page);
+	await turnOnCloudStorage(page);
 
-	await page.locator("#messageInput").fill("Trigger cloud sync quota failure");
+	await page.locator("#messageInput").fill("Trigger Cloud Storage quota failure");
 	await page.locator("#btn-send").click();
 
-	const toast = page.locator(".toast", { hasText: "Cloud sync storage is full" });
+	const toast = page.locator(".toast", { hasText: "Cloud Storage is full" });
 	await expect(toast).toBeVisible();
 	await expect(toast).toContainText("kept on this device and will upload once there is space");
 	await expect(toast).toContainText("9.5 MB of 10 MB used (95% filled)");

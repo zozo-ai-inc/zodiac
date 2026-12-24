@@ -5,7 +5,7 @@ import { makeModelMessage, makeUserMessage } from "../../fixtures/messages";
 import { makePersona } from "../../fixtures/personas";
 import { useCloneableFiles } from "../../helpers/cloneableFiles";
 import { openFreshTestDb, readAllChats } from "../../helpers/db";
-import { createFakeSyncBackend, FAKE_USER_ID, type FakeSyncBackend } from "../../helpers/fakeSyncBackend";
+import { createFakeCloudBackend, FAKE_USER_ID, type FakeCloudBackend } from "../../helpers/fakeCloudBackend";
 import type * as CloudChats from "../../../src/services/CloudChats.service";
 import type * as CloudPersonas from "../../../src/services/CloudPersonas.service";
 import type * as LocalChats from "../../../src/services/LocalChats.service";
@@ -16,9 +16,9 @@ import type { Db } from "../../../src/types/Db";
 import type { ToastOptions } from "../../../src/types/Toast";
 import { messageText } from "../../../src/utils/messageContent";
 
-// Sync-implementation test: changes that could not be uploaded, with real encryption and IndexedDB against an in-memory
+// Cloud implementation test: changes that could not be uploaded, with real encryption and IndexedDB against an in-memory
 // Supabase. How the app shows them is covered by tests/e2e/messages/pending-saves.spec.ts.
-const backendRef = vi.hoisted(() => ({ current: null as FakeSyncBackend | null }));
+const backendRef = vi.hoisted(() => ({ current: null as FakeCloudBackend | null }));
 const toasts = vi.hoisted(() => [] as Array<Omit<ToastOptions, "severity">>);
 
 vi.mock("../../../src/services/Supabase.service", () => ({
@@ -37,7 +37,7 @@ const CHAT = "00000000-0000-4000-8000-00000000000a";
 const PERSONA = "00000000-0000-4000-8000-00000000000b";
 const PASSWORD = "correct horse battery";
 
-let backend: FakeSyncBackend;
+let backend: FakeCloudBackend;
 
 type Device = {
 	storage: typeof CloudStorage;
@@ -59,8 +59,8 @@ async function openDevice(): Promise<Device> {
 	const personas = await import("../../../src/services/CloudPersonas.service");
 	const localChats = await import("../../../src/services/LocalChats.service");
 	storage.initialize();
-	await account.fetchSyncPreferences();
-	if (account.isOnlineSyncEnabled()) expect(await storage.unlock(PASSWORD)).toBe(true);
+	await account.fetchCloudPreferences();
+	if (account.isCloudStorageOn()) expect(await storage.unlock(PASSWORD)).toBe(true);
 	return { storage, move, chats, personas, localChats, db };
 }
 
@@ -110,7 +110,7 @@ beforeEach(async () => {
 	vi.spyOn(console, "warn").mockImplementation(() => undefined);
 	toasts.length = 0;
 	localStorage.clear();
-	backend = createFakeSyncBackend();
+	backend = createFakeCloudBackend();
 	backendRef.current = backend;
 	await openFreshTestDb().then((db) => db.close());
 });
@@ -224,7 +224,7 @@ describe("changes that could not be uploaded", () => {
 		const { quotaBytes } = backend.state;
 		backend.state.quotaBytes = backend.usedBytes();
 		await device.chats.changeChat(CHAT, add("Too much", 1e12), [], keepIfFailed);
-		await vi.waitFor(() => expect(toasts.at(-1)?.title).toBe("Cloud sync storage is full"));
+		await vi.waitFor(() => expect(toasts.at(-1)?.title).toBe("Cloud Storage is full"));
 		expect(toasts.at(-1)?.text).toMatch(/kept on this device.*upload once there is space/);
 
 		const reopened = await openDevice();

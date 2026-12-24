@@ -1,15 +1,15 @@
-.cloud-sync-actions {
+.cloud-storage-actions {
 	display: flex;
 	flex-direction: column;
 	gap: var(--space-1-5);
 	width: 100%;
 }
 
-.cloud-sync-actions > .btn {
+.cloud-storage-actions > .btn {
 	width: 100%;
 }
 
-/* Sync status badges */
+/* Marketplace version badges */
 .sync-badge {
 	display: inline-flex;
 	padding: 0.15rem 0.4rem;
@@ -56,7 +56,7 @@
 	border: 1px solid rgba(239, 68, 68, 0.4);
 }
 
-/* Sync Update Modal */
+/* Marketplace update modal */
 #modal-sync-update {
 	max-width: 380px;
 	text-align: center;
@@ -103,14 +103,14 @@
 }
 
 /* ========================================
-   Cloud Sync Styles
+   Cloud Storage Styles
    ======================================== */
 
-/* -- Sync modals (reuse dialog positioning) -- */
+/* -- Modals (reuse dialog positioning) -- */
 
-#sync-modal,
-#sync-prompt-modal,
-#sync-media-migration-modal {
+#cloud-storage-modal,
+#cloud-storage-prompt-modal,
+#cloud-storage-media-migration-modal {
 	position: fixed;
 	inset: 0;
 	z-index: var(--layer-dialog);
@@ -122,9 +122,9 @@
 	box-sizing: border-box;
 }
 
-#sync-modal-content,
-#sync-prompt-content,
-#sync-media-migration-content {
+#cloud-storage-modal-content,
+#cloud-storage-prompt-content,
+#cloud-storage-media-migration-content {
 	display: flex;
 	flex-direction: column;
 	gap: var(--space-4);
@@ -137,76 +137,76 @@
 	padding: 1.5rem;
 }
 
-#sync-modal-content h3,
-#sync-prompt-content h3 {
+#cloud-storage-modal-content h3,
+#cloud-storage-prompt-content h3 {
 	margin: 0;
 }
 
-.sync-modal-description {
+.cloud-storage-modal-description {
 	font-size: 0.9rem;
 	opacity: 0.75;
 	margin: 0;
 	line-height: 1.5;
 }
 
-.sync-modal-disclaimer {
+.cloud-storage-modal-disclaimer {
 	font-size: 0.8rem;
 	opacity: 0.55;
 	font-style: italic;
 }
 
-#sync-media-migration-progress-wrapper {
+#cloud-storage-media-migration-progress-wrapper {
 	display: flex;
 	flex-direction: column;
 	gap: var(--space-1-5);
 }
 
-.sync-media-migration-progress-bar {
+.cloud-storage-media-migration-progress-bar {
 	margin-top: 0.25rem;
 }
 
-.sync-modal-error {
+.cloud-storage-modal-error {
 	color: var(--danger);
 	font-size: 0.85rem;
 	margin: 0;
 }
 
-.sync-prompt-icon {
+.cloud-storage-prompt-icon {
 	font-size: 2.5rem;
 	opacity: 0.7;
 }
 
-#sync-modal-fields {
+#cloud-storage-modal-fields {
 	display: flex;
 	flex-direction: column;
 	gap: var(--space-2);
 }
 
-#sync-modal-fields .input-field {
+#cloud-storage-modal-fields .input-field {
 	text-align: center;
 }
 
-/* -- Settings: Cloud Sync card -- */
+/* -- Settings: Cloud Storage card -- */
 
-.cloud-sync-card {
+.cloud-storage-card {
 	display: flex;
 	flex-direction: column;
 	gap: var(--space-3);
 }
 
-.cloud-sync-card.settings-item {
+.cloud-storage-card.settings-item {
 	justify-content: flex-start;
 	align-items: stretch;
 }
 
-.cloud-sync-status {
+.cloud-storage-status {
 	display: flex;
 	align-items: center;
 	gap: var(--space-2);
 	font-size: 0.9rem;
 }
 
-.sync-status-dot {
+.cloud-storage-status-dot {
 	flex-shrink: 0;
 	width: 8px;
 	height: 8px;
@@ -214,29 +214,29 @@
 	display: inline-block;
 }
 
-.sync-status-idle {
+.cloud-storage-status-idle {
 	background-color: #888;
 }
 
-.sync-status-syncing {
+.cloud-storage-status-busy {
 	background-color: #f0a030;
-	animation: sync-pulse 1.5s ease-in-out infinite;
+	animation: cloud-storage-pulse 1.5s ease-in-out infinite;
 }
 
-.sync-status-synced {
+.cloud-storage-status-ready {
 	background-color: #30c050;
 }
 
-.sync-status-error {
+.cloud-storage-status-error {
 	background-color: #e04040;
 }
 
-.sync-status-offline {
+.cloud-storage-status-offline {
 	background-color: #888;
 	opacity: 0.5;
 }
 
-@keyframes sync-pulse {
+@keyframes cloud-storage-pulse {
 	0%,
 	100% {
 		opacity: 1;
@@ -246,7 +246,7 @@
 	}
 }
 
-.cloud-sync-left {
+.cloud-storage-left {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
@@ -254,13 +254,13 @@
 	font-size: 0.85rem;
 }
 
-.cloud-sync-quota {
+.cloud-storage-quota {
 	display: flex;
 	flex-direction: column;
 	gap: var(--space-1-5);
 }
 
-.cloud-sync-quota-bar {
+.cloud-storage-quota-bar {
 	width: 100%;
 	height: 6px;
 	/* Follows the text colour, so the empty track shows on light and dark cards alike. */
@@ -269,7 +269,7 @@
 	overflow: hidden;
 }
 
-.cloud-sync-quota-fill {
+.cloud-storage-quota-fill {
 	height: 100%;
 	background-color: var(--primary);
 	border-radius: 3px;
@@ -277,17 +277,17 @@
 	width: 0%;
 }
 
-.cloud-sync-quota-fill:not([style*="width: 0%"]):not([style*="width: 0px"]) {
+.cloud-storage-quota-fill:not([style*="width: 0%"]):not([style*="width: 0px"]) {
 	min-width: 2px;
 }
 
-.cloud-sync-quota-label {
+.cloud-storage-quota-label {
 	font-size: 0.8rem;
 	opacity: 0.6;
 	text-align: right;
 }
 
-.sync-upgrade-hint {
+.cloud-storage-upgrade-hint {
 	font-size: 0.85rem;
 	opacity: 0.6;
 	margin-top: 0.25rem;

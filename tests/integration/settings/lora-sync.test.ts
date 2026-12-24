@@ -4,7 +4,7 @@ import { SETTINGS_STORAGE_KEYS } from "../../../src/constants/SettingsStorageKey
 import type { LoRAInfo } from "../../../src/types/Lora";
 
 const cloudSettingsMock = vi.hoisted(() => ({
-	isSyncActive: vi.fn(() => true),
+	isCloudStorageOpen: vi.fn(() => true),
 	queueSettingsPush: vi.fn()
 }));
 
@@ -37,7 +37,7 @@ describe("LoRA synced settings", () => {
 	beforeEach(() => {
 		vi.resetModules();
 		localStorage.clear();
-		cloudSettingsMock.isSyncActive.mockReturnValue(true);
+		cloudSettingsMock.isCloudStorageOpen.mockReturnValue(true);
 		cloudSettingsMock.queueSettingsPush.mockClear();
 		supabaseMock.functions.invoke.mockReset();
 		supabaseMock.functions.invoke.mockResolvedValue({ data: [loraFixture], error: null });

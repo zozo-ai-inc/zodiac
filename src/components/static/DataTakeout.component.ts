@@ -148,7 +148,7 @@ function resetExportSheet(): void {
 	setExportBusy(false);
 	refreshCategoryState();
 	const isLocal = exportOptions.source === "local" || getStorage().kind === "local";
-	const source = isLocal ? "this browser" : "Cloud Sync";
+	const source = isLocal ? "this browser" : "Cloud Storage";
 	exportSource.textContent = `Authoritative source: ${source}.`;
 }
 
@@ -219,7 +219,7 @@ function formatImportResult(result: takeoutService.TakeoutImportResult): string 
 	const failedText = failed > 0 ? ` Failed ${plural(failed, "item")}: ${result.errors.join(" ")}` : "";
 	const warningText = result.warnings.length > 0 ? ` Warnings: ${result.warnings.join(" ")}` : "";
 	const categories = result.categories.map((category) => (category === "apiKeys" ? "API keys" : category)).join(", ");
-	return `${imported}${contents}${settings} to ${result.destination === "cloud" ? "Cloud Sync" : "this browser"}. Categories: ${categories}.${skippedText}${failedText}${warningText}`;
+	return `${imported}${contents}${settings} to ${result.destination === "cloud" ? "Cloud Storage" : "this browser"}. Categories: ${categories}.${skippedText}${failedText}${warningText}`;
 }
 
 async function refreshImportDestinations(): Promise<void> {
@@ -242,7 +242,7 @@ async function refreshImportDestinations(): Promise<void> {
 		cloudDestinationNote.textContent = destinations.cloud.available
 			? destinations.cloud.ready
 				? "Ready and unlocked"
-				: "Set up or unlock Cloud Sync before importing"
+				: "Set up or unlock Cloud Storage before importing"
 			: destinations.cloud.reason || "Unavailable";
 		prepareCloudButton.classList.toggle(
 			"hidden",
@@ -395,14 +395,14 @@ prepareCloudButton.addEventListener(
 	() =>
 		void (async () => {
 			await closeSurfaceAndWait(importSheet);
-			const preferences = cloudAccount.getCachedSyncPreferences();
-			if (preferences?.syncEnabled) {
-				dispatchAppEvent("sync-unlock-required", { isFirstSetup: false, mode: "unlock" });
+			const preferences = cloudAccount.getCachedCloudPreferences();
+			if (preferences?.isOn) {
+				dispatchAppEvent("cloud-unlock-required", { isFirstSetup: false, mode: "unlock" });
 				return;
 			}
 			const hasEncryptionMaterial =
 				!!preferences?.encryptionSalt && !!preferences.keyVerification && !!preferences.keyVerificationIv;
-			dispatchAppEvent("sync-unlock-required", {
+			dispatchAppEvent("cloud-unlock-required", {
 				isFirstSetup: !hasEncryptionMaterial,
 				mode: hasEncryptionMaterial ? "enable" : "setup"
 			});
@@ -431,9 +431,9 @@ document.addEventListener(
 	true
 );
 
-onAppEvent("sync-setup-complete", () => {
+onAppEvent("library-moved", () => {
 	if (!importSheet.classList.contains("hidden")) void refreshImportDestinations();
 });
-onAppEvent("sync-state-changed", () => {
+onAppEvent("cloud-state-changed", () => {
 	if (!importSheet.classList.contains("hidden")) void refreshImportDestinations();
 });

@@ -44,7 +44,7 @@ export interface ChatDetails {
 }
 
 export interface Chat extends ChatDetails {
-	/** In order. A list of chats leaves it empty, and a synced chat may only have its latest messages loaded. */
+	/** In order. A list of chats leaves it empty, and an open chat may only have its latest messages loaded. */
 	content: ChatMessage[];
 }
 

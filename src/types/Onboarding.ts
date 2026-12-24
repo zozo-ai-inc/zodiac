@@ -20,7 +20,7 @@ export enum OnboardingStep {
 	PLAN_SELECTION = "plan-selection",
 	SUBSCRIPTION_SETUP = "subscription-setup",
 	REGISTRATION = "registration",
-	CLOUD_SYNC_SETUP = "cloud-sync-setup",
+	CLOUD_STORAGE_SETUP = "cloud-storage-setup",
 	ADVANCED_SETTINGS_PRIMARY = "advanced-settings-primary",
 	ADVANCED_SETTINGS_BEHAVIOR = "advanced-settings-behavior",
 	SUMMARY = "summary"

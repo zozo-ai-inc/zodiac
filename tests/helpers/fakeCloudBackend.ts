@@ -1,5 +1,5 @@
 /**
- * In-memory stand-in for the parts of Supabase that Cloud Sync talks to: the sync tables with their storage quota,
+ * In-memory stand-in for the parts of Supabase that Cloud Storage talks to: the tables with their storage quota,
  * the encrypted media bucket, the purge function and the functions that save and delete chats. Encryption and IndexedDB
  * stay real in the tests that use it. What the database functions do is tested against Postgres in the backend's
  * repository; here they keep to the same contract.
@@ -40,7 +40,7 @@ function hexByteLength(value: unknown): number {
 	return typeof value === "string" ? (value.length - 2) / 2 : 0;
 }
 
-export function createFakeSyncBackend() {
+export function createFakeCloudBackend() {
 	const state = {
 		tables: new Map<string, Row[]>(),
 		blobs: new Map<string, Blob>(),
@@ -333,4 +333,4 @@ export function createFakeSyncBackend() {
 	return { state, supabase, rowsOf, usedBytes };
 }
 
-export type FakeSyncBackend = ReturnType<typeof createFakeSyncBackend>;
+export type FakeCloudBackend = ReturnType<typeof createFakeCloudBackend>;

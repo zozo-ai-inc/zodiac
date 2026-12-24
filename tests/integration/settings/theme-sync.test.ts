@@ -4,7 +4,7 @@ import { SETTINGS_STORAGE_KEYS } from "../../../src/constants/SettingsStorageKey
 import { addHighlightThemeLink, bootstrapAppDom } from "../../helpers/dom";
 
 const cloudSettingsMock = vi.hoisted(() => ({
-	isSyncActive: vi.fn(() => true),
+	isCloudStorageOpen: vi.fn(() => true),
 	queueSettingsPush: vi.fn()
 }));
 
@@ -28,7 +28,7 @@ function bootstrapThemeControlsDom(): void {
 describe("synced theme settings", () => {
 	beforeEach(() => {
 		vi.resetModules();
-		cloudSettingsMock.isSyncActive.mockReturnValue(true);
+		cloudSettingsMock.isCloudStorageOpen.mockReturnValue(true);
 		cloudSettingsMock.queueSettingsPush.mockClear();
 		bootstrapThemeControlsDom();
 		addHighlightThemeLink();

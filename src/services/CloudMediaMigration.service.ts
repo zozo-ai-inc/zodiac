@@ -1,10 +1,10 @@
-/** The one-time move of large media out of synced messages and into encrypted storage. */
+/** The one-time move of large media out of messages in the cloud and into encrypted storage. */
 
 import { SETTINGS_STORAGE_KEYS } from "../constants/SettingsStorageKeys";
 import type { ChatMessage } from "../types/ChatMessage";
 import { base64Size } from "../utils/messageContent";
 import * as blobStore from "./BlobStore.service";
-import { fetchSyncQuota, isSyncActive } from "./CloudAccount.service";
+import { fetchCloudQuota, isCloudStorageOpen } from "./CloudAccount.service";
 import * as cloudChats from "./CloudChats.service";
 import { applySyncedSettingsToLocalStorage, pushCurrentSettings } from "./CloudSettings.service";
 
@@ -51,16 +51,16 @@ function hasInlineMediaAboveThreshold(message: ChatMessage): boolean {
 }
 
 export async function shouldRunLegacyMediaMigration(): Promise<boolean> {
-	if (!isSyncActive()) return false;
+	if (!isCloudStorageOpen()) return false;
 	return !(await hasCompletedLegacyMediaMigration());
 }
 
-/** Moves large media that is still inside synced messages into encrypted storage, by saving those messages again. */
-export async function migrateLegacySyncedMediaToBlobs(
+/** Moves large media that is still inside messages in the cloud into encrypted storage, by saving those messages again. */
+export async function migrateLegacyMediaToBlobs(
 	onProgress?: (progress: LegacyMediaMigrationProgress) => void
 ): Promise<void> {
-	if (!isSyncActive()) {
-		throw new Error("Cloud sync is not active. Unlock sync before running migration.");
+	if (!isCloudStorageOpen()) {
+		throw new Error("Unlock Cloud Storage first.");
 	}
 	const chats = await cloudChats.listChats();
 
@@ -94,6 +94,6 @@ export async function migrateLegacySyncedMediaToBlobs(
 
 	markLegacyMediaMigrationCompleteLocally();
 	await pushCurrentSettings();
-	await fetchSyncQuota();
+	await fetchCloudQuota();
 	onProgress?.({ totalChats: chats.length, scannedChats: chats.length, message: "Migration complete." });
 }

@@ -11,14 +11,14 @@ import type { DbPersonality } from "../types/Personality";
 import { mergeChats } from "../utils/mergeChats";
 import { base64Size } from "../utils/messageContent";
 import {
-	fetchSyncPreferences,
-	fetchSyncQuota,
+	fetchCloudPreferences,
+	fetchCloudQuota,
 	formatBytes,
-	getCachedSyncPreferences,
-	isSyncActive,
-	isSyncQuotaExceededError,
-	setCachedSyncPreferences,
-	setSyncStatus,
+	getCachedCloudPreferences,
+	isCloudStorageOpen,
+	isCloudQuotaExceededError,
+	setCachedCloudPreferences,
+	setCloudStatus,
 	setUploadingLibrary
 } from "./CloudAccount.service";
 import * as cloudChats from "./CloudChats.service";
@@ -40,7 +40,7 @@ const ENCRYPTION_OVERHEAD_BYTES = 28;
 const MAX_COPY_ROUNDS = 10;
 
 const WRONG_PASSWORD = "Incorrect password. Please try again.";
-const STILL_ON_DEVICE = "Cloud Sync is off, and all your data is still on this device.";
+const STILL_ON_DEVICE = "Cloud Storage is off, and all your data is still on this device.";
 
 // ── To the cloud ────────────────────────────────────────────────────────────
 
@@ -84,7 +84,7 @@ async function uploadDeviceLibrary(commit?: () => Promise<void>, onDelete?: () =
 }
 
 function describeUploadFailure(error: unknown): string {
-	if (isSyncQuotaExceededError(error)) return "Your cloud storage filled up before everything was uploaded.";
+	if (isCloudQuotaExceededError(error)) return "Your cloud storage filled up before everything was uploaded.";
 	if (error instanceof LibraryChangedError) return "Your chats or personas changed while they were being uploaded.";
 	return "Some of your data couldn't be uploaded.";
 }
@@ -131,12 +131,12 @@ async function purgeCloudData(): Promise<boolean> {
 }
 
 /**
- * Turns Cloud Sync off again after a failed setup and deletes what it uploaded: the next attempt uses a new key, which
+ * Turns Cloud Storage off again after a failed setup and deletes what it uploaded: the next attempt uses a new key, which
  * could not read those rows. `createdAt` identifies the preferences row of this attempt, so a setup that another
  * device started in the meantime is left alone.
  */
 async function undoSetup(userId: string, createdAt: string): Promise<void> {
-	setCachedSyncPreferences(null);
+	setCachedCloudPreferences(null);
 	closeCloudLibrary();
 
 	const { data, error } = await supabase
@@ -161,25 +161,25 @@ async function undoSetup(userId: string, createdAt: string): Promise<void> {
  */
 export async function moveToCloud(password: string): Promise<MoveResult> {
 	const fail = (message: string): MoveResult => {
-		setSyncStatus("error", message);
+		setCloudStatus("error", message);
 		return { ok: false, message };
 	};
 	const unreachable =
-		"Couldn't reach Cloud Sync. Nothing was uploaded, and all your data is still on this device. Please try again.";
+		"Couldn't reach Cloud Storage. Nothing was uploaded, and all your data is still on this device. Please try again.";
 
 	let userId: string;
 	let createdAt: string;
 	try {
 		const user = await getCurrentUser();
-		if (!user) return fail("Sign in to set up Cloud Sync.");
+		if (!user) return fail("Sign in to set up Cloud Storage.");
 		userId = user.id;
-		setSyncStatus("syncing");
+		setCloudStatus("busy");
 
-		const existing = await fetchSyncPreferences({ throwOnError: true });
+		const existing = await fetchCloudPreferences({ throwOnError: true });
 		if (existing?.encryptionSalt) {
 			// A new key would make the data already in the cloud unreadable.
 			return fail(
-				"Cloud Sync is already set up for this account. Nothing was changed. Reload the page and enter your encryption password."
+				"Cloud Storage is already set up for this account. Nothing was changed. Reload the page and enter your encryption password."
 			);
 		}
 		// A preferences row without a key belongs to a setup that never finished.
@@ -197,7 +197,7 @@ export async function moveToCloud(password: string): Promise<MoveResult> {
 		}
 		createdAt = prefs.created_at;
 
-		const quota = await fetchSyncQuota();
+		const quota = await fetchCloudQuota();
 		if (quota) {
 			const neededBytes = await estimateUploadBytes();
 			const availableBytes = Math.max(0, quota.quotaBytes - quota.usedBytes);
@@ -234,11 +234,11 @@ export async function moveToCloud(password: string): Promise<MoveResult> {
 					.eq("created_at", createdAt)
 					.select("user_id")
 					.maybeSingle();
-				if (error || !enabled) throw error ?? new Error("Another device started setting up Cloud Sync");
+				if (error || !enabled) throw error ?? new Error("Another device started setting up Cloud Storage");
 			},
 			() =>
-				setCachedSyncPreferences({
-					syncEnabled: true,
+				setCachedCloudPreferences({
+					isOn: true,
 					encryptionSalt: salt,
 					keyVerification: verification.ciphertext,
 					keyVerificationIv: verification.iv
@@ -252,8 +252,8 @@ export async function moveToCloud(password: string): Promise<MoveResult> {
 		setUploadingLibrary(false);
 	}
 
-	setSyncStatus("synced");
-	dispatchAppEvent("sync-setup-complete", { enabled: true });
+	setCloudStatus("ready");
+	dispatchAppEvent("library-moved", { enabled: true });
 	return { ok: true };
 }
 
@@ -272,16 +272,16 @@ async function setEnabled(isEnabled: boolean): Promise<void> {
  * cloud stays off. What was uploaded until then stays there, since the next attempt continues with it.
  */
 export async function turnOnAgain(password: string): Promise<MoveResult> {
-	const prefs = await fetchSyncPreferences();
+	const prefs = await fetchCloudPreferences();
 	if (!prefs?.encryptionSalt || !prefs.keyVerification || !prefs.keyVerificationIv) {
-		return { ok: false, message: "Couldn't reach Cloud Sync. Please try again." };
+		return { ok: false, message: "Couldn't reach Cloud Storage. Please try again." };
 	}
 	const key = await crypto.deriveKey(password, prefs.encryptionSalt);
 	if (!(await crypto.verifyKey(key, prefs.keyVerification, prefs.keyVerificationIv))) {
 		return { ok: false, message: WRONG_PASSWORD };
 	}
 
-	setSyncStatus("syncing");
+	setCloudStatus("busy");
 	setUploadingLibrary(true);
 	let isEnabled = false;
 	try {
@@ -291,24 +291,24 @@ export async function turnOnAgain(password: string): Promise<MoveResult> {
 				await setEnabled(true);
 				isEnabled = true;
 			},
-			() => setCachedSyncPreferences({ ...prefs, syncEnabled: true })
+			() => setCachedCloudPreferences({ ...prefs, isOn: true })
 		);
 	} catch (error) {
-		console.error("Turning Cloud Sync on again failed:", error);
+		console.error("Turning Cloud Storage on again failed:", error);
 		closeCloudLibrary();
 		// If this fails too, the next start asks to unlock and then offers to move what is still here.
 		if (isEnabled) await setEnabled(false).catch((undo) => console.error("Could not turn it off again", undo));
 		const message = `${describeUploadFailure(error)} ${STILL_ON_DEVICE} Please try again.`;
-		setSyncStatus("error", message);
+		setCloudStatus("error", message);
 		return { ok: false, message };
 	} finally {
 		setUploadingLibrary(false);
 	}
 
-	setSyncStatus("synced");
-	if (await cloudSettings.applySyncedSettingsToLocalStorage()) dispatchAppEvent("sync-data-pulled", {});
+	setCloudStatus("ready");
+	if (await cloudSettings.applySyncedSettingsToLocalStorage()) dispatchAppEvent("cloud-settings-applied", {});
 	void retryWaitingChanges();
-	dispatchAppEvent("sync-setup-complete", { enabled: true });
+	dispatchAppEvent("library-moved", { enabled: true });
 	return { ok: true };
 }
 
@@ -332,7 +332,7 @@ export async function countLeftOnDevice(): Promise<{ chats: number; personas: nu
 
 /** Moves what countLeftOnDevice() found. When that fails, all of it stays on this device. */
 export async function moveLeftToCloud(): Promise<MoveResult> {
-	setSyncStatus("syncing");
+	setCloudStatus("busy");
 	setUploadingLibrary(true);
 	try {
 		await uploadDeviceLibrary();
@@ -345,8 +345,8 @@ export async function moveLeftToCloud(): Promise<MoveResult> {
 		};
 	} finally {
 		setUploadingLibrary(false);
-		setSyncStatus("synced");
-		dispatchAppEvent("sync-setup-complete", { enabled: true });
+		setCloudStatus("ready");
+		dispatchAppEvent("library-moved", { enabled: true });
 	}
 }
 
@@ -478,7 +478,7 @@ async function copySettings(): Promise<string | null> {
 
 /** Why this browser cannot hold the cloud's library, or null when it might. Media can only take more space here. */
 async function describeMissingSpace(): Promise<string | null> {
-	const [quota, estimate] = await Promise.all([fetchSyncQuota(), navigator.storage?.estimate?.()]);
+	const [quota, estimate] = await Promise.all([fetchCloudQuota(), navigator.storage?.estimate?.()]);
 	if (!quota || estimate?.quota === undefined) return null;
 	const availableBytes = Math.max(0, estimate.quota - (estimate.usage ?? 0));
 	if (quota.usedBytes <= availableBytes) return null;
@@ -486,49 +486,49 @@ async function describeMissingSpace(): Promise<string | null> {
 }
 
 /**
- * Moves the library back to this device and turns Cloud Sync off for the account. The encrypted copy stays in the cloud
+ * Moves the library back to this device and turns Cloud Storage off for the account. The encrypted copy stays in the cloud
  * until the user deletes it, because a browser can lose what it stores.
  */
 export async function moveToDevice(): Promise<MoveResult> {
-	if (!isSyncActive()) return { ok: false, message: "Unlock Cloud Sync first." };
+	if (!isCloudStorageOpen()) return { ok: false, message: "Unlock Cloud Storage first." };
 	const missingSpace = await describeMissingSpace();
 	if (missingSpace) return { ok: false, message: missingSpace };
 
-	setSyncStatus("syncing");
+	setCloudStatus("busy");
 	const copy = createCloudCopy();
 	const isMissing = (what: string) =>
-		`${what} couldn't be saved to this device, so Cloud Sync is still on. Please try again.`;
+		`${what} couldn't be saved to this device, so Cloud Storage is still on. Please try again.`;
 	const run = async (): Promise<string | null> => {
 		const unsaved = (await copy.update()) ?? (await copySettings());
 		if (unsaved) return isMissing(unsaved);
 		try {
 			await setEnabled(false);
 		} catch (error) {
-			console.error("Failed to turn Cloud Sync off:", error);
-			return "Couldn't turn off Cloud Sync. Your library is still in the cloud. Please try again.";
+			console.error("Failed to turn Cloud Storage off:", error);
+			return "Couldn't turn off Cloud Storage. Your library is still in the cloud. Please try again.";
 		}
 		// Whatever was saved while the account was updated.
 		const unsavedSince = await copy.update();
 		if (!unsavedSince) return null;
-		await setEnabled(true).catch((error) => console.error("Could not turn Cloud Sync on again", error));
+		await setEnabled(true).catch((error) => console.error("Could not turn Cloud Storage on again", error));
 		return isMissing(unsavedSince);
 	};
 	const message = await run();
 	if (message) {
 		// Otherwise an unencrypted part of the library would stay behind, and look like something still to be moved.
 		await copy.discard().catch((error) => console.error("Could not delete an incomplete copy", error));
-		setSyncStatus("synced");
+		setCloudStatus("ready");
 		return { ok: false, message };
 	}
 
 	// At once, so the next change is saved on this device.
-	setCachedSyncPreferences({ ...getCachedSyncPreferences()!, syncEnabled: false });
+	setCachedCloudPreferences({ ...getCachedCloudPreferences()!, isOn: false });
 	closeCloudLibrary();
 	// They are part of the copy now.
 	await pendingSaves.clear();
-	setSyncStatus("idle");
-	dispatchAppEvent("sync-data-pulled", {});
-	dispatchAppEvent("sync-setup-complete", { enabled: false });
+	setCloudStatus("idle");
+	dispatchAppEvent("cloud-settings-applied", {});
+	dispatchAppEvent("library-moved", { enabled: false });
 	return { ok: true };
 }
 
@@ -545,7 +545,7 @@ export async function downloadAndDelete(): Promise<MoveResult> {
 		};
 	}
 	const deleted = await deleteCloudData();
-	if (deleted.ok) dispatchAppEvent("sync-data-pulled", {});
+	if (deleted.ok) dispatchAppEvent("cloud-settings-applied", {});
 	return deleted;
 }
 
@@ -559,9 +559,9 @@ export async function deleteCloudData(): Promise<MoveResult> {
 	}
 	// Without the key they can no longer be read.
 	await pendingSaves.clear();
-	setCachedSyncPreferences(null);
+	setCachedCloudPreferences(null);
 	closeCloudLibrary();
-	setSyncStatus("idle");
-	dispatchAppEvent("sync-setup-complete", { enabled: false });
+	setCloudStatus("idle");
+	dispatchAppEvent("library-moved", { enabled: false });
 	return { ok: true };
 }

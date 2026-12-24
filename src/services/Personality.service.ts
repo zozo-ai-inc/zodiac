@@ -105,7 +105,7 @@ export async function initialize() {
 	//setup marketplace banner dismiss
 	setupMarketplaceBanner();
 
-	onAppEvent("synced-personas-changed", () => void reloadFromDb());
+	onAppEvent("cloud-personas-changed", () => void reloadFromDb());
 
 	await reloadFromDb();
 }

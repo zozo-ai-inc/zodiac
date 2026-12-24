@@ -1,5 +1,5 @@
 /**
- * Chats in Cloud Sync: one encrypted row per chat with its details, and one per message.
+ * Chats in Cloud Storage: one encrypted row per chat with its details, and one per message.
  *
  * A chat is in `message_format` 2 while its messages are where versions up to v1.8.19 keep them, one row per position
  * in `user_synced_messages`. The first change made here moves it to format 3, one row per message id in
@@ -30,10 +30,10 @@ import * as pendingSaves from "./PendingSaves.service";
 import { getCurrentUser, supabase } from "./Supabase.service";
 import {
 	canUpload,
-	isSyncQuotaExceededError,
+	isCloudQuotaExceededError,
 	notifyChangeKept,
 	notifyChangeRefused,
-	notifyIfSyncQuotaExceeded
+	notifyIfCloudQuotaExceeded
 } from "./CloudAccount.service";
 
 /** Independent of the server's own limit on rows per request, which is higher. */
@@ -55,7 +55,7 @@ interface ChatState {
 	format: number;
 	/** The number of messages released versions expect, which they read from the old rows. */
 	messageCount: number;
-	/** Messages kept in the chat's own row, as the first version of Cloud Sync did, until the chat is next saved. */
+	/** Messages kept in the chat's own row, as the first version of Cloud Storage did, until the chat is next saved. */
 	inlineContent?: unknown[];
 	/** The chat's details as this device last saw them, and the version that was. */
 	details?: DbChat;
@@ -85,7 +85,7 @@ export function clearCache(): void {
 async function getAccess(): Promise<{ userId: string; key: CryptoKey }> {
 	const user = canUpload() ? await getCurrentUser() : null;
 	const key = crypto.getCachedKey();
-	if (!user || !key) throw new Error("Cloud Sync is locked. Unlock it and try again.");
+	if (!user || !key) throw new Error("Cloud Storage is locked. Unlock it and try again.");
 	return { userId: user.id, key };
 }
 
@@ -155,7 +155,7 @@ const toDetails = (id: string, json: any): DbChat => ({
 /** Decrypts a chat's details. Its messages are loaded separately. */
 export async function readChatRow(row: ChatRow): Promise<DbChat> {
 	const key = crypto.getCachedKey();
-	if (!key) throw new Error("Cloud Sync is locked. Unlock it and try again.");
+	if (!key) throw new Error("Cloud Storage is locked. Unlock it and try again.");
 	const json = await decryptJson(key, row);
 	const inlineContent = Array.isArray(json?.content) ? json.content : undefined;
 	const details = toDetails(row.id, json);
@@ -175,7 +175,7 @@ export async function listChats(): Promise<DbChat[]> {
 	const results = await Promise.allSettled(rows.map(readChatRow));
 	return results.flatMap((result) => {
 		if (result.status === "fulfilled") return result.value;
-		console.error("Failed to decrypt a synced chat", result.reason);
+		console.error("Failed to decrypt a chat", result.reason);
 		return [];
 	});
 }
@@ -195,7 +195,7 @@ async function fetchChatRow(chatId: string): Promise<ChatRow | null> {
 		.eq("id", chatId)
 		.eq("deleted", false)
 		.maybeSingle();
-	if (error) throw new Error(`Failed to read synced chat: ${error.message}`);
+	if (error) throw new Error(`Failed to read the chat: ${error.message}`);
 	return data;
 }
 
@@ -333,7 +333,7 @@ export async function loadMessages(
 		const size = Math.min(READ_PAGE_SIZE, limit + 1 - rows.length);
 		const { rows: page, error } = await fetchPage(rows.at(-1) ?? options.before, size);
 		isAborted(signal);
-		if (error || !page) throw new Error(`Failed to read synced messages: ${error?.message}`);
+		if (error || !page) throw new Error(`Failed to read messages: ${error?.message}`);
 		rows.push(...page);
 		if (page.length < size) break;
 	}
@@ -376,7 +376,7 @@ async function loadMessagesById(chatId: string, ids: string[]): Promise<ChatMess
 		.eq("user_id", userId)
 		.eq("chat_id", chatId)
 		.in("id", ids);
-	if (error) throw new Error(`Failed to read synced messages: ${error.message}`);
+	if (error) throw new Error(`Failed to read messages: ${error.message}`);
 	const rows = withPendingMessages(data, await pendingSaves.list("chat", chatId));
 	return await Promise.all(rows.filter((row) => ids.includes(row.id)).map((row) => readMessageRow(key, row)));
 }
@@ -520,11 +520,11 @@ async function save(args: {
 				// Only the database's own errors have a code. After any other, the change may have been saved all the
 				// same, and its messages would point to media that is gone.
 				if (!error.code) uploadedBlobIds = [];
-				const isQuotaExceeded = isSyncQuotaExceededError(error);
+				const isQuotaExceeded = isCloudQuotaExceededError(error);
 				isKeeping = !!keepIfFailed && (isQuotaExceeded || pendingSaves.isWorthRetrying(error));
 				if (!isKeeping) {
-					await notifyIfSyncQuotaExceeded(error);
-					throw new Error(`Couldn't save this chat to Cloud Sync: ${error.message}`, { cause: error });
+					await notifyIfCloudQuotaExceeded(error);
+					throw new Error(`Couldn't save this chat to Cloud Storage: ${error.message}`, { cause: error });
 				}
 				void notifyChangeKept(error);
 			} else if (result.status !== "saved") {
@@ -697,7 +697,7 @@ export async function createChat(chat: DbChat, options: { keepIfFailed?: boolean
 			upserts: chat.content.map((message) => ({ message })),
 			keepIfFailed: options.keepIfFailed
 		});
-		if (result.status !== "saved") throw new Error("This chat is already in Cloud Sync.");
+		if (result.status !== "saved") throw new Error("This chat is already in Cloud Storage.");
 		return result.stored;
 	} catch (error) {
 		if (states.has(chat.id)) await deleteChat(chat.id).catch((undo) => console.warn("Failed to undo a chat", undo));
@@ -754,7 +754,7 @@ async function deleteChatLocked(chatId: string): Promise<void> {
 		}
 	);
 	const { error } = await supabase.rpc("delete_synced_chat", { p_chat_id: chatId });
-	if (error) throw new Error(`Failed to delete synced chat: ${error.message}`);
+	if (error) throw new Error(`Failed to delete the chat: ${error.message}`);
 	states.delete(chatId);
 	await pendingSaves.removeAllOf(chatId);
 	deleteBlobs(blobIds);
@@ -803,7 +803,7 @@ async function retryPendingSaves(chatId: string): Promise<void> {
 	if (!isChanged) return;
 	if (refused !== "chat-deleted") await getChat(chatId);
 	if (refused) notifyChangeRefused(refused);
-	dispatchAppEvent("synced-chat-changed", { chatId });
+	dispatchAppEvent("cloud-chat-changed", { chatId });
 }
 
 /**

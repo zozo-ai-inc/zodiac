@@ -199,7 +199,7 @@ function isPickOffered(pick: string, isSuitable: (model: ChatModelDefinition) =>
 }
 
 /**
- * Replaces saved models that are gone for good, and returns the settings it changed. Cloud sync can bring picks from a
+ * Replaces saved models that are gone for good, and returns the settings it changed. Cloud Storage can bring picks from a
  * device with a newer catalog, so until a fresh one has arrived, a model that is not listed may only be unknown here.
  */
 function replaceGoneModels(): Array<keyof SavedSettings> {
@@ -231,7 +231,7 @@ function replaceGoneModels(): Array<keyof SavedSettings> {
 	return replaced;
 }
 
-/** Re-reads every setting from storage, after something else wrote to it: cloud sync, an import or onboarding. */
+/** Re-reads every setting from storage, after something else wrote to it: Cloud Storage, an import or onboarding. */
 export function loadSettings() {
 	saved = readSavedSettings();
 	refreshState();
@@ -314,7 +314,7 @@ onAppEvent("model-catalog-updated", () => {
 	if (replaceGoneModels().length > 0) cloudSettings.queueSettingsPush(defaultPush());
 });
 
-onAppEvent("sync-data-pulled", () => {
+onAppEvent("cloud-settings-applied", () => {
 	loadSettings();
 	// Stored for a paid account only after a pull, so it cannot overwrite a choice made on another device.
 	if (hasPremiumAccess && localStorage.getItem(SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_ENDPOINT) === null) {

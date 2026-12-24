@@ -29,46 +29,46 @@ vi.mock("../../../src/events", () => ({
 	dispatchAppEvent: vi.fn()
 }));
 
-describe("sync quota errors", () => {
+describe("cloud quota errors", () => {
 	it("recognizes storage quota failures from thrown errors and Supabase payloads", async () => {
-		const { isSyncQuotaExceededError } = await import("../../../src/services/CloudAccount.service");
+		const { isCloudQuotaExceededError } = await import("../../../src/services/CloudAccount.service");
 
-		expect(isSyncQuotaExceededError(new Error("Cloud sync storage quota exceeded"))).toBe(true);
+		expect(isCloudQuotaExceededError(new Error("Storage quota exceeded"))).toBe(true);
 		expect(
-			isSyncQuotaExceededError({
+			isCloudQuotaExceededError({
 				message: "trg_enforce_quota_synced_messages failed",
 				details: "Storage quota exceeded"
 			})
 		).toBe(true);
-		expect(isSyncQuotaExceededError({ message: "network request failed" })).toBe(false);
+		expect(isCloudQuotaExceededError({ message: "network request failed" })).toBe(false);
 	});
 
 	it("builds user-facing quota copy with usage percentage", async () => {
-		const { buildSyncQuotaExceededToastText } = await import("../../../src/services/CloudAccount.service");
+		const { buildCloudQuotaExceededToastText } = await import("../../../src/services/CloudAccount.service");
 
 		const quota = { usedBytes: 9.5 * 1024 * 1024, quotaBytes: 10 * 1024 * 1024 };
 
-		expect(buildSyncQuotaExceededToastText(quota, true)).toBe(
+		expect(buildCloudQuotaExceededToastText(quota, true)).toBe(
 			"Your latest change is kept on this device and will upload once there is space. Cloud storage is 9.5 MB of 10 MB used (95% filled)."
 		);
-		expect(buildSyncQuotaExceededToastText(quota, false)).toMatch(
-			/^Your latest change was not saved to Cloud Sync\./
+		expect(buildCloudQuotaExceededToastText(quota, false)).toMatch(
+			/^Your latest change was not saved to Cloud Storage\./
 		);
 	});
 
 	it("adds an upgrade action for non-Max subscriptions", async () => {
-		const { buildSyncQuotaExceededToastOptions } = await import("../../../src/services/CloudAccount.service");
+		const { buildCloudQuotaExceededToastOptions } = await import("../../../src/services/CloudAccount.service");
 		const button = document.createElement("button");
 		button.id = "btn-show-subscription-options";
 		const clickSpy = vi.spyOn(button, "click");
 		document.body.appendChild(button);
 
-		const options = buildSyncQuotaExceededToastOptions({ usedBytes: 10, quotaBytes: 10 }, "pro", true);
+		const options = buildCloudQuotaExceededToastOptions({ usedBytes: 10, quotaBytes: 10 }, "pro", true);
 		await options.actions?.[0]?.onClick(() => {});
 
-		expect(options.title).toBe("Cloud sync storage is full");
+		expect(options.title).toBe("Cloud Storage is full");
 		expect(options.actions?.[0]?.label).toBe("See upgrade options");
 		expect(clickSpy).toHaveBeenCalledOnce();
-		expect(buildSyncQuotaExceededToastOptions({ usedBytes: 10, quotaBytes: 10 }, "max", true).actions).toEqual([]);
+		expect(buildCloudQuotaExceededToastOptions({ usedBytes: 10, quotaBytes: 10 }, "max", true).actions).toEqual([]);
 	});
 });

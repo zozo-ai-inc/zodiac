@@ -1,11 +1,11 @@
 /**
- * The user's settings in Cloud Sync: one encrypted row. Settings always stay on the device too, in localStorage, so
+ * The user's settings in Cloud Storage: one encrypted row. Settings always stay on the device too, in localStorage, so
  * unlike chats and personas they really are synced.
  */
 
 import { SYNCABLE_SETTINGS_KEYS } from "../constants/SettingsStorageKeys";
 import { dispatchAppEvent } from "../events";
-import { canUpload, isSyncActive, notifyIfSyncQuotaExceeded } from "./CloudAccount.service";
+import { canUpload, isCloudStorageOpen, notifyIfCloudQuotaExceeded } from "./CloudAccount.service";
 import * as crypto from "./Crypto.service";
 import { getCurrentUser, supabase } from "./Supabase.service";
 
@@ -30,7 +30,7 @@ export function hasSettingsToUpload(): boolean {
 
 function setUnsyncedSettings(value: boolean): void {
 	// A first move to the cloud that fails is undone and starts over, so it leaves nothing to retry.
-	if (!isSyncActive()) return;
+	if (!isCloudStorageOpen()) return;
 	hasUnsyncedSettings = value;
 	if (value) {
 		localStorage.setItem(UNSYNCED_SETTINGS_KEY, JSON.stringify(["settings"]));
@@ -42,9 +42,9 @@ function setUnsyncedSettings(value: boolean): void {
 
 /** The settings in the cloud, or null when there are none yet. Throws when they cannot be read. */
 export async function readSettings(): Promise<Record<string, string> | null> {
-	const user = isSyncActive() ? await getCurrentUser() : null;
+	const user = isCloudStorageOpen() ? await getCurrentUser() : null;
 	const key = crypto.getCachedKey();
-	if (!user || !key) throw new Error("Cloud Sync is locked. Unlock it and try again.");
+	if (!user || !key) throw new Error("Cloud Storage is locked. Unlock it and try again.");
 
 	const { data, error } = await supabase
 		.from("user_synced_settings")
@@ -91,7 +91,7 @@ export async function pushSettings(settings: Record<string, string>): Promise<bo
 
 		if (error) {
 			console.error("pushSettings failed:", error);
-			await notifyIfSyncQuotaExceeded(error);
+			await notifyIfCloudQuotaExceeded(error);
 			setUnsyncedSettings(true);
 			return false;
 		}
@@ -100,7 +100,7 @@ export async function pushSettings(settings: Record<string, string>): Promise<bo
 		return true;
 	} catch (err) {
 		console.error("pushSettings error:", err);
-		await notifyIfSyncQuotaExceeded(err);
+		await notifyIfCloudQuotaExceeded(err);
 		setUnsyncedSettings(true);
 		return false;
 	}
@@ -120,7 +120,7 @@ export async function pushCurrentSettings(): Promise<boolean> {
 }
 
 export function queueSettingsPush(options: { label?: string; debounceMs?: number } = {}): void {
-	if (!isSyncActive()) return;
+	if (!isCloudStorageOpen()) return;
 
 	const label = options.label ?? "settings";
 	const debounceMs = options.debounceMs ?? 0;
@@ -152,7 +152,7 @@ async function drainQueuedSettingsPush(): Promise<void> {
 
 	settingsPushInFlight = true;
 	try {
-		while (settingsPushPending && isSyncActive()) {
+		while (settingsPushPending && isCloudStorageOpen()) {
 			settingsPushPending = false;
 			const label = settingsPushPendingLabel;
 			try {

@@ -6,7 +6,7 @@ import { makeUserMessage } from "../../fixtures/messages";
 import { makePersona } from "../../fixtures/personas";
 import { useCloneableFiles } from "../../helpers/cloneableFiles";
 import { openFreshTestDb, readAllChats } from "../../helpers/db";
-import { createFakeSyncBackend, FAKE_USER_ID, type FakeSyncBackend } from "../../helpers/fakeSyncBackend";
+import { createFakeCloudBackend, FAKE_USER_ID, type FakeCloudBackend } from "../../helpers/fakeCloudBackend";
 import { describeMessage } from "../../helpers/messageFacts";
 import { installIndexedDbSample } from "../../helpers/storedSamples";
 import type { DbChat } from "../../../src/types/Chat";
@@ -14,7 +14,7 @@ import type { ChatMessage } from "../../../src/types/ChatMessage";
 import { messageText } from "../../../src/utils/messageContent";
 
 // Moving a library between this device and the cloud, with real encryption and IndexedDB against an in-memory Supabase.
-const backendRef = vi.hoisted(() => ({ current: null as FakeSyncBackend | null }));
+const backendRef = vi.hoisted(() => ({ current: null as FakeCloudBackend | null }));
 
 vi.mock("../../../src/services/Supabase.service", () => ({
 	get supabase() {
@@ -31,7 +31,7 @@ const NEW_CHAT = "00000000-0000-4000-8000-00000000000b";
 const PERSONA = "00000000-0000-4000-8000-00000000000c";
 const PASSWORD = "correct horse battery";
 
-let backend: FakeSyncBackend;
+let backend: FakeCloudBackend;
 
 async function openDevice() {
 	vi.resetModules();
@@ -42,8 +42,8 @@ async function openDevice() {
 	const localChats = await import("../../../src/services/LocalChats.service");
 	const move = await import("../../../src/services/LibraryMove.service");
 	const { cloudStorage: storage, unlock } = await import("../../../src/services/CloudStorage.service");
-	await account.fetchSyncPreferences();
-	if (account.isOnlineSyncEnabled()) expect(await unlock(PASSWORD)).toBe(true);
+	await account.fetchCloudPreferences();
+	if (account.isCloudStorageOn()) expect(await unlock(PASSWORD)).toBe(true);
 	return { db, account, storage, cloudChats, cloudPersonas, localChats, move };
 }
 type Device = Awaited<ReturnType<typeof openDevice>>;
@@ -84,7 +84,7 @@ beforeEach(async () => {
 	vi.spyOn(console, "error").mockImplementation(() => undefined);
 	vi.spyOn(console, "warn").mockImplementation(() => undefined);
 	localStorage.clear();
-	backend = createFakeSyncBackend();
+	backend = createFakeCloudBackend();
 	backendRef.current = backend;
 	await openFreshTestDb().then((db) => db.close());
 });
@@ -119,7 +119,7 @@ describe("turning Cloud Storage on again", () => {
 		expect(result).toMatchObject({ ok: false, message: expect.stringContaining("still on this device") });
 		expect(await deviceTitles(device)).toEqual(["Made while off", "Original"]);
 		expect(await devicePersonas(device)).toEqual(["Ada"]);
-		expect(device.account.isOnlineSyncEnabled()).toBe(false);
+		expect(device.account.isCloudStorageOn()).toBe(false);
 		expect(backend.rowsOf("user_sync_preferences")[0].sync_enabled, "other devices must not switch either").toBe(
 			false
 		);
@@ -165,7 +165,7 @@ describe("a library that is still on the device while Cloud Storage is on", () =
 });
 
 describe("a device that kept the library of v1.8.19", () => {
-	/** Cloud Sync was turned on from another device, so this one never moved its own library. */
+	/** Cloud Storage was turned on from another device, so this one never moved its own library. */
 	async function openWithOldLibrary() {
 		await openCloudDevice().then(({ db }) => db.close());
 		const { tables } = await installIndexedDbSample("v1.8.19");
@@ -215,7 +215,7 @@ describe("a device that kept the library of v1.8.19", () => {
 
 		expect(result).toMatchObject({ ok: false, message: expect.stringMatching(/filled up.*Nothing was deleted/) });
 		expect(await device.localChats.listChats()).toHaveLength(chats.length);
-		expect(device.account.isSyncActive()).toBe(true);
+		expect(device.account.isCloudStorageOpen()).toBe(true);
 	});
 });
 
@@ -229,7 +229,7 @@ describe("moving back to this device", () => {
 		const result = await device.move.moveToDevice();
 
 		expect(result).toMatchObject({ ok: false, message: expect.stringMatching(/can only store about 50 B more/) });
-		expect(device.account.isSyncActive()).toBe(true);
+		expect(device.account.isCloudStorageOpen()).toBe(true);
 		expect(await deviceTitles(device)).toEqual([]);
 	});
 

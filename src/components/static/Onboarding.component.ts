@@ -120,21 +120,21 @@ const subscriptionAutoLoginButton = document.querySelector<HTMLButtonElement>(
 const subscriptionReturnButton = document.querySelector<HTMLButtonElement>("#onboarding-btn-subscription-return");
 const subscriptionStatus = document.querySelector<HTMLDivElement>("#onboarding-subscription-status");
 
-// Cloud sync setup elements (onboarding)
-const cloudSyncEnableCheckbox = document.querySelector<HTMLInputElement>("#onboarding-cloud-sync-enable");
-const cloudSyncTitle = document.querySelector<HTMLHeadingElement>("#onboarding-cloud-sync-title");
-const cloudSyncSubtitle = document.querySelector<HTMLParagraphElement>("#onboarding-cloud-sync-subtitle");
-const cloudSyncEnableGroup = document.querySelector<HTMLDivElement>("#onboarding-cloud-sync-enable-group");
-const cloudSyncPasswordInput = document.querySelector<HTMLInputElement>("#onboarding-cloud-sync-password");
-const cloudSyncPasswordConfirmGroup = document.querySelector<HTMLDivElement>(
-	"#onboarding-cloud-sync-password-confirm-group"
+// Cloud Storage setup elements (onboarding)
+const cloudStorageEnableCheckbox = document.querySelector<HTMLInputElement>("#onboarding-cloud-storage-enable");
+const cloudStorageTitle = document.querySelector<HTMLHeadingElement>("#onboarding-cloud-storage-title");
+const cloudStorageSubtitle = document.querySelector<HTMLParagraphElement>("#onboarding-cloud-storage-subtitle");
+const cloudStorageEnableGroup = document.querySelector<HTMLDivElement>("#onboarding-cloud-storage-enable-group");
+const cloudStoragePasswordInput = document.querySelector<HTMLInputElement>("#onboarding-cloud-storage-password");
+const cloudStoragePasswordConfirmGroup = document.querySelector<HTMLDivElement>(
+	"#onboarding-cloud-storage-password-confirm-group"
 );
-const cloudSyncPasswordConfirmInput = document.querySelector<HTMLInputElement>(
-	"#onboarding-cloud-sync-password-confirm"
+const cloudStoragePasswordConfirmInput = document.querySelector<HTMLInputElement>(
+	"#onboarding-cloud-storage-password-confirm"
 );
-const cloudSyncStatus = document.querySelector<HTMLDivElement>("#onboarding-cloud-sync-status");
-const cloudSyncContinueButton = document.querySelector<HTMLButtonElement>("#onboarding-btn-cloud-sync-continue");
-const cloudSyncSkipButton = document.querySelector<HTMLButtonElement>("#onboarding-btn-cloud-sync-skip");
+const cloudCloudStatus = document.querySelector<HTMLDivElement>("#onboarding-cloud-storage-status");
+const cloudStorageContinueButton = document.querySelector<HTMLButtonElement>("#onboarding-btn-cloud-storage-continue");
+const cloudStorageSkipButton = document.querySelector<HTMLButtonElement>("#onboarding-btn-cloud-storage-skip");
 
 // Advanced settings elements (Power User Path)
 const advancedModelSelect = document.querySelector<HTMLSelectElement>("#onboarding-model-select");
@@ -228,16 +228,16 @@ const requiredElements = {
 	subscriptionAutoLoginButton,
 	subscriptionReturnButton,
 	subscriptionStatus,
-	cloudSyncEnableCheckbox,
-	cloudSyncTitle,
-	cloudSyncSubtitle,
-	cloudSyncEnableGroup,
-	cloudSyncPasswordInput,
-	cloudSyncPasswordConfirmGroup,
-	cloudSyncPasswordConfirmInput,
-	cloudSyncStatus,
-	cloudSyncContinueButton,
-	cloudSyncSkipButton,
+	cloudStorageEnableCheckbox,
+	cloudStorageTitle,
+	cloudStorageSubtitle,
+	cloudStorageEnableGroup,
+	cloudStoragePasswordInput,
+	cloudStoragePasswordConfirmGroup,
+	cloudStoragePasswordConfirmInput,
+	cloudCloudStatus,
+	cloudStorageContinueButton,
+	cloudStorageSkipButton,
 	advancedModelSelect,
 	advancedTemperature,
 	advancedTemperatureValue,
@@ -270,9 +270,9 @@ for (const [name, element] of Object.entries(requiredElements)) {
 type AuthMode = "register" | "login";
 let activeAuthMode: AuthMode = "register";
 let refreshAdvancedSettingsFromStorage: (() => void) | null = null;
-let hasCloudSyncEnabledForCurrentUser = false;
-type OnboardingCloudSyncMode = "setup" | "unlock" | "enable";
-let onboardingCloudSyncMode: OnboardingCloudSyncMode = "setup";
+let isCloudStorageOnForCurrentUser = false;
+type OnboardingCloudStorageMode = "setup" | "unlock" | "enable";
+let onboardingCloudStorageMode: OnboardingCloudStorageMode = "setup";
 
 function hasAnyValidatedApiKey(): boolean {
 	return onboardingService.getState().apiKeyValidated;
@@ -378,7 +378,7 @@ export function initialize(): void {
 	setupPlanSelection();
 	setupRegistration();
 	setupSubscriptionConfirmation();
-	setupCloudSyncSetup();
+	setupCloudStorageSetup();
 	setupAdvancedSettings();
 	setupSummary();
 }
@@ -486,7 +486,7 @@ function setupAccountSelector(): void {
 				onboardingService.setSetupOption("subscription");
 
 				// Route based on selected path (Easy or Power)
-				await routeToCloudSyncOrSettings();
+				await routeToCloudStorageOrSettings();
 			})()
 	);
 
@@ -519,7 +519,7 @@ function setupAccountConfirmation(): void {
 					onboardingService.goToStep(OnboardingStep.PLAN_SELECTION);
 				} else if (setupOption === "api-key") {
 					// Continue to settings or summary based on path
-					await routeToCloudSyncOrSettings();
+					await routeToCloudStorageOrSettings();
 				}
 			})()
 	);
@@ -885,7 +885,7 @@ function getSubscriptionSummaryFromPurchaseType(
 	}
 }
 
-function isCloudSyncEligibleTier(tier: ReturnType<typeof supabaseService.getSubscriptionTier>): boolean {
+function isCloudStorageEligibleTier(tier: ReturnType<typeof supabaseService.getSubscriptionTier>): boolean {
 	return tier === "pro" || tier === "pro_plus" || tier === "max";
 }
 
@@ -941,7 +941,7 @@ function initializeOnboardingPricing(): void {
 					onboardingService.setSelectedPurchaseType(
 						getSelectedPurchaseTypeForPlan(plan, getOnboardingBillingMode())
 					);
-					await routeToCloudSyncOrSettings();
+					await routeToCloudStorageOrSettings();
 				})();
 			},
 			{ capture: true }
@@ -1092,7 +1092,7 @@ function setupRegistration(): void {
 
 				onboardingService.setRegistrationCompleted(false);
 				onboardingService.setPendingCredentials(null);
-				await routeToCloudSyncOrSettings();
+				await routeToCloudStorageOrSettings();
 			})()
 	);
 
@@ -1138,7 +1138,7 @@ function setupRegistration(): void {
 						onboardingService.goToStep(OnboardingStep.PLAN_SELECTION);
 					}
 				} else {
-					await routeToCloudSyncOrSettings();
+					await routeToCloudStorageOrSettings();
 				}
 			} catch (error) {
 				console.error("Login failed:", error);
@@ -1169,7 +1169,7 @@ function setupSummary(): void {
 
 				// Apply Easy path settings for ALL outcomes
 				const selectedPath = onboardingService.getState().selectedPath;
-				if (selectedPath === OnboardingPath.EASY && !hasCloudSyncEnabledForCurrentUser) {
+				if (selectedPath === OnboardingPath.EASY && !isCloudStorageOnForCurrentUser) {
 					await applyEasyPathSettings();
 				}
 
@@ -1312,15 +1312,15 @@ function renderSummary(): void {
 			? `You'll be redirected to checkout to start ${selectedSubscriptionSummary.planLabel}.`
 			: "You'll be redirected to checkout to complete your subscription.";
 		summarySubscriptionSelection!.textContent = selectedSubscriptionSummary
-			? `${selectedSubscriptionSummary.planLabel} plan - ${selectedSubscriptionSummary.billingLabel} billing - encrypted cloud sync included`
-			: "Encrypted cloud sync is included with your subscription.";
+			? `${selectedSubscriptionSummary.planLabel} plan - ${selectedSubscriptionSummary.billingLabel} billing - encrypted Cloud Storage included`
+			: "Encrypted Cloud Storage is included with your subscription.";
 		summaryFinishButton!.textContent = "Continue to Checkout";
 	} else {
 		// API key flow
 		summaryApiKeyContent!.classList.remove("hidden");
 		summarySubscriptionContent!.classList.add("hidden");
 		summarySubscriptionHeadline!.textContent = "You'll be redirected to checkout to complete your subscription.";
-		summarySubscriptionSelection!.textContent = "Encrypted cloud sync is included with your subscription.";
+		summarySubscriptionSelection!.textContent = "Encrypted Cloud Storage is included with your subscription.";
 		summaryFinishButton!.textContent = "Start Chatting";
 	}
 }
@@ -1382,7 +1382,7 @@ function setupSubscriptionConfirmation(): void {
 								title: "Signed in",
 								text: "Welcome! You're all set."
 							});
-							await routeToCloudSyncOrSettings();
+							await routeToCloudStorageOrSettings();
 						}
 					}
 				} catch (error) {
@@ -1403,231 +1403,232 @@ function setupSubscriptionConfirmation(): void {
 	});
 }
 
-function setupCloudSyncSetup(): void {
-	const updateCloudSyncInputState = () => {
-		if (onboardingCloudSyncMode === "unlock" || onboardingCloudSyncMode === "enable") {
-			cloudSyncPasswordInput!.disabled = false;
-			cloudSyncPasswordConfirmInput!.disabled = true;
-			cloudSyncSkipButton!.classList.remove("hidden");
+function setupCloudStorageSetup(): void {
+	const updateCloudStorageInputState = () => {
+		if (onboardingCloudStorageMode === "unlock" || onboardingCloudStorageMode === "enable") {
+			cloudStoragePasswordInput!.disabled = false;
+			cloudStoragePasswordConfirmInput!.disabled = true;
+			cloudStorageSkipButton!.classList.remove("hidden");
 			return;
 		}
 
-		const enableSync = cloudSyncEnableCheckbox!.checked;
-		cloudSyncPasswordInput!.disabled = !enableSync;
-		cloudSyncPasswordConfirmInput!.disabled = !enableSync;
-		cloudSyncSkipButton!.classList.toggle("hidden", !enableSync);
+		const shouldMove = cloudStorageEnableCheckbox!.checked;
+		cloudStoragePasswordInput!.disabled = !shouldMove;
+		cloudStoragePasswordConfirmInput!.disabled = !shouldMove;
+		cloudStorageSkipButton!.classList.toggle("hidden", !shouldMove);
 	};
 
-	const resetCloudSyncStatus = () => {
-		cloudSyncStatus!.classList.add("hidden");
-		cloudSyncStatus!.classList.remove("status-loading", "status-success", "status-error");
-		cloudSyncStatus!.textContent = "";
+	const resetCloudStorageStatus = () => {
+		cloudCloudStatus!.classList.add("hidden");
+		cloudCloudStatus!.classList.remove("status-loading", "status-success", "status-error");
+		cloudCloudStatus!.textContent = "";
 	};
 
-	const showCloudSyncStatus = (message: string, type: "loading" | "success" | "error") => {
-		resetCloudSyncStatus();
-		cloudSyncStatus!.textContent = message;
-		cloudSyncStatus!.classList.remove("hidden");
-		cloudSyncStatus!.classList.add(`status-${type}`);
+	const showCloudStorageStatus = (message: string, type: "loading" | "success" | "error") => {
+		resetCloudStorageStatus();
+		cloudCloudStatus!.textContent = message;
+		cloudCloudStatus!.classList.remove("hidden");
+		cloudCloudStatus!.classList.add(`status-${type}`);
 	};
 
-	cloudSyncEnableCheckbox!.addEventListener("change", () => {
-		if (onboardingCloudSyncMode !== "setup") {
+	cloudStorageEnableCheckbox!.addEventListener("change", () => {
+		if (onboardingCloudStorageMode !== "setup") {
 			return;
 		}
 
-		updateCloudSyncInputState();
-		resetCloudSyncStatus();
+		updateCloudStorageInputState();
+		resetCloudStorageStatus();
 	});
 
-	cloudSyncPasswordInput!.addEventListener("input", resetCloudSyncStatus);
-	cloudSyncPasswordConfirmInput!.addEventListener("input", resetCloudSyncStatus);
+	cloudStoragePasswordInput!.addEventListener("input", resetCloudStorageStatus);
+	cloudStoragePasswordConfirmInput!.addEventListener("input", resetCloudStorageStatus);
 
-	cloudSyncSkipButton!.addEventListener(
+	cloudStorageSkipButton!.addEventListener(
 		"click",
 		() =>
 			void (async () => {
-				if (onboardingCloudSyncMode === "setup") {
-					cloudAccount.markSyncPromptSeen();
+				if (onboardingCloudStorageMode === "setup") {
+					cloudAccount.markCloudPromptSeen();
 				}
 				await routeToSettingsOrSummary();
 			})()
 	);
 
-	cloudSyncContinueButton!.addEventListener(
+	cloudStorageContinueButton!.addEventListener(
 		"click",
 		() =>
 			void (async () => {
-				if (onboardingCloudSyncMode === "unlock") {
-					const password = cloudSyncPasswordInput!.value;
+				if (onboardingCloudStorageMode === "unlock") {
+					const password = cloudStoragePasswordInput!.value;
 					if (!password) {
-						showCloudSyncStatus("Password is required.", "error");
+						showCloudStorageStatus("Password is required.", "error");
 						return;
 					}
 
-					cloudSyncContinueButton!.disabled = true;
-					cloudSyncContinueButton!.textContent = "Unlocking...";
-					showCloudSyncStatus("Unlocking cloud sync...", "loading");
+					cloudStorageContinueButton!.disabled = true;
+					cloudStorageContinueButton!.textContent = "Unlocking...";
+					showCloudStorageStatus("Unlocking Cloud Storage...", "loading");
 
 					try {
 						const unlockSuccess = await cloudStorage.unlock(password);
 						if (!unlockSuccess) {
-							showCloudSyncStatus("Incorrect password. Please try again.", "error");
+							showCloudStorageStatus("Incorrect password. Please try again.", "error");
 							return;
 						}
 
 						if (await cloudSettings.applySyncedSettingsToLocalStorage()) {
-							dispatchAppEvent("sync-data-pulled", {});
+							dispatchAppEvent("cloud-settings-applied", {});
 						}
 						await reloadLibrary();
 
-						showCloudSyncStatus("Synced settings loaded.", "success");
+						showCloudStorageStatus("Cloud Storage unlocked.", "success");
 						await routeToSettingsOrSummary();
 					} finally {
-						cloudSyncContinueButton!.disabled = false;
-						cloudSyncContinueButton!.textContent = "Unlock and Continue";
+						cloudStorageContinueButton!.disabled = false;
+						cloudStorageContinueButton!.textContent = "Unlock and Continue";
 					}
 					return;
 				}
 
-				if (onboardingCloudSyncMode === "enable") {
-					const password = cloudSyncPasswordInput!.value;
+				if (onboardingCloudStorageMode === "enable") {
+					const password = cloudStoragePasswordInput!.value;
 					if (!password) {
-						showCloudSyncStatus("Password is required.", "error");
+						showCloudStorageStatus("Password is required.", "error");
 						return;
 					}
 
-					cloudSyncContinueButton!.disabled = true;
-					cloudSyncContinueButton!.textContent = "Re-enabling...";
-					showCloudSyncStatus("Re-enabling cloud sync...", "loading");
+					cloudStorageContinueButton!.disabled = true;
+					cloudStorageContinueButton!.textContent = "Moving...";
+					showCloudStorageStatus("Moving to Cloud Storage...", "loading");
 
 					try {
 						const result = await libraryMove.turnOnAgain(password);
 						if (!result.ok) {
-							showCloudSyncStatus(result.message, "error");
+							showCloudStorageStatus(result.message, "error");
 							return;
 						}
 
-						hasCloudSyncEnabledForCurrentUser = true;
-						showCloudSyncStatus("Cloud sync re-enabled.", "success");
+						isCloudStorageOnForCurrentUser = true;
+						showCloudStorageStatus("Moved to Cloud Storage.", "success");
 						await routeToSettingsOrSummary();
 					} finally {
-						cloudSyncContinueButton!.disabled = false;
-						cloudSyncContinueButton!.textContent = "Re-enable and Continue";
+						cloudStorageContinueButton!.disabled = false;
+						cloudStorageContinueButton!.textContent = "Turn on and Continue";
 					}
 					return;
 				}
 
-				if (!cloudSyncEnableCheckbox!.checked) {
-					cloudAccount.markSyncPromptSeen();
+				if (!cloudStorageEnableCheckbox!.checked) {
+					cloudAccount.markCloudPromptSeen();
 					await routeToSettingsOrSummary();
 					return;
 				}
 
-				const password = cloudSyncPasswordInput!.value;
-				const passwordConfirm = cloudSyncPasswordConfirmInput!.value;
+				const password = cloudStoragePasswordInput!.value;
+				const passwordConfirm = cloudStoragePasswordConfirmInput!.value;
 
 				if (!password) {
-					showCloudSyncStatus("Password is required.", "error");
+					showCloudStorageStatus("Password is required.", "error");
 					return;
 				}
 
 				if (password.length < 8) {
-					showCloudSyncStatus("Password must be at least 8 characters.", "error");
+					showCloudStorageStatus("Password must be at least 8 characters.", "error");
 					return;
 				}
 
 				if (password !== passwordConfirm) {
-					showCloudSyncStatus("Passwords do not match.", "error");
+					showCloudStorageStatus("Passwords do not match.", "error");
 					return;
 				}
 
-				cloudSyncContinueButton!.disabled = true;
-				cloudSyncContinueButton!.textContent = "Setting up...";
-				showCloudSyncStatus("Setting up cloud sync...", "loading");
+				cloudStorageContinueButton!.disabled = true;
+				cloudStorageContinueButton!.textContent = "Moving...";
+				showCloudStorageStatus("Moving to Cloud Storage...", "loading");
 
 				try {
 					const result = await libraryMove.moveToCloud(password);
 					if (!result.ok) {
-						showCloudSyncStatus(result.message, "error");
+						showCloudStorageStatus(result.message, "error");
 						return;
 					}
 
-					cloudAccount.markSyncPromptSeen();
-					dispatchAppEvent("sync-data-pulled", {});
-					showCloudSyncStatus("Cloud sync enabled.", "success");
+					cloudAccount.markCloudPromptSeen();
+					dispatchAppEvent("cloud-settings-applied", {});
+					showCloudStorageStatus("Moved to Cloud Storage.", "success");
 					await routeToSettingsOrSummary();
 				} finally {
-					cloudSyncContinueButton!.disabled = false;
-					cloudSyncContinueButton!.textContent = "Continue";
+					cloudStorageContinueButton!.disabled = false;
+					cloudStorageContinueButton!.textContent = "Continue";
 				}
 			})()
 	);
 
-	applyCloudSyncModeUi(onboardingCloudSyncMode);
-	updateCloudSyncInputState();
+	applyCloudStorageModeUi(onboardingCloudStorageMode);
+	updateCloudStorageInputState();
 }
 
-function applyCloudSyncModeUi(mode: OnboardingCloudSyncMode): void {
+function applyCloudStorageModeUi(mode: OnboardingCloudStorageMode): void {
 	if (mode === "unlock") {
-		cloudSyncTitle!.textContent = "Unlock Cloud Sync";
-		cloudSyncSubtitle!.textContent = "Enter your encryption password to load your synced settings";
-		cloudSyncEnableGroup!.classList.add("hidden");
-		cloudSyncPasswordConfirmGroup!.classList.add("hidden");
-		cloudSyncSkipButton!.classList.remove("hidden");
-		cloudSyncSkipButton!.textContent = "Continue without synced settings";
-		cloudSyncContinueButton!.textContent = "Unlock and Continue";
+		cloudStorageTitle!.textContent = "Unlock Cloud Storage";
+		cloudStorageSubtitle!.textContent = "Enter your encryption password to open your chats, personas and settings";
+		cloudStorageEnableGroup!.classList.add("hidden");
+		cloudStoragePasswordConfirmGroup!.classList.add("hidden");
+		cloudStorageSkipButton!.classList.remove("hidden");
+		cloudStorageSkipButton!.textContent = "Continue without unlocking";
+		cloudStorageContinueButton!.textContent = "Unlock and Continue";
 		return;
 	}
 
 	if (mode === "enable") {
-		cloudSyncTitle!.textContent = "Re-enable Cloud Sync";
-		cloudSyncSubtitle!.textContent =
-			"Encrypted cloud data already exists. Re-enable sync with your encryption password.";
-		cloudSyncEnableGroup!.classList.add("hidden");
-		cloudSyncPasswordConfirmGroup!.classList.add("hidden");
-		cloudSyncSkipButton!.classList.remove("hidden");
-		cloudSyncSkipButton!.textContent = "Keep Sync Disabled";
-		cloudSyncContinueButton!.textContent = "Re-enable and Continue";
+		cloudStorageTitle!.textContent = "Turn on Cloud Storage";
+		cloudStorageSubtitle!.textContent =
+			"An encrypted copy of your chats and personas is already in the cloud. Turn Cloud Storage on with your encryption password to merge it with what is on this device.";
+		cloudStorageEnableGroup!.classList.add("hidden");
+		cloudStoragePasswordConfirmGroup!.classList.add("hidden");
+		cloudStorageSkipButton!.classList.remove("hidden");
+		cloudStorageSkipButton!.textContent = "Keep it off";
+		cloudStorageContinueButton!.textContent = "Turn on and Continue";
 		return;
 	}
 
-	cloudSyncTitle!.textContent = "Enable Cloud Sync";
-	cloudSyncSubtitle!.textContent = "Included with Pro, Pro Plus, and Max — set it up now or keep data local";
-	cloudSyncEnableGroup!.classList.remove("hidden");
-	cloudSyncPasswordConfirmGroup!.classList.remove("hidden");
-	cloudSyncSkipButton!.textContent = "Keep Data Local";
-	cloudSyncContinueButton!.textContent = "Continue";
+	cloudStorageTitle!.textContent = "Use Cloud Storage";
+	cloudStorageSubtitle!.textContent =
+		"Included with Pro, Pro Plus, and Max — move your chats there now or keep them on this device";
+	cloudStorageEnableGroup!.classList.remove("hidden");
+	cloudStoragePasswordConfirmGroup!.classList.remove("hidden");
+	cloudStorageSkipButton!.textContent = "Keep on This Device";
+	cloudStorageContinueButton!.textContent = "Continue";
 }
 
-function prepareCloudSyncSetupStep(mode: OnboardingCloudSyncMode): void {
-	onboardingCloudSyncMode = mode;
+function prepareCloudStorageSetupStep(mode: OnboardingCloudStorageMode): void {
+	onboardingCloudStorageMode = mode;
 
-	applyCloudSyncModeUi(onboardingCloudSyncMode);
+	applyCloudStorageModeUi(onboardingCloudStorageMode);
 
-	cloudSyncEnableCheckbox!.checked = true;
-	cloudSyncPasswordInput!.value = "";
-	cloudSyncPasswordConfirmInput!.value = "";
-	cloudSyncPasswordInput!.disabled = false;
-	cloudSyncPasswordConfirmInput!.disabled = onboardingCloudSyncMode !== "setup";
-	cloudSyncSkipButton!.classList.remove("hidden");
-	cloudSyncStatus!.classList.add("hidden");
-	cloudSyncStatus!.classList.remove("status-loading", "status-success", "status-error");
-	cloudSyncStatus!.textContent = "";
+	cloudStorageEnableCheckbox!.checked = true;
+	cloudStoragePasswordInput!.value = "";
+	cloudStoragePasswordConfirmInput!.value = "";
+	cloudStoragePasswordInput!.disabled = false;
+	cloudStoragePasswordConfirmInput!.disabled = onboardingCloudStorageMode !== "setup";
+	cloudStorageSkipButton!.classList.remove("hidden");
+	cloudCloudStatus!.classList.add("hidden");
+	cloudCloudStatus!.classList.remove("status-loading", "status-success", "status-error");
+	cloudCloudStatus!.textContent = "";
 }
 
-async function routeToCloudSyncOrSettings(): Promise<void> {
-	const cloudSyncMode = await getOnboardingCloudSyncMode();
-	if (cloudSyncMode) {
-		prepareCloudSyncSetupStep(cloudSyncMode);
-		onboardingService.goToStep(OnboardingStep.CLOUD_SYNC_SETUP);
+async function routeToCloudStorageOrSettings(): Promise<void> {
+	const cloudStorageMode = await getOnboardingCloudStorageMode();
+	if (cloudStorageMode) {
+		prepareCloudStorageSetupStep(cloudStorageMode);
+		onboardingService.goToStep(OnboardingStep.CLOUD_STORAGE_SETUP);
 		return;
 	}
 
 	const shouldPromptUnlock = await hydrateRemoteSettingsForOnboarding();
 	if (shouldPromptUnlock) {
-		prepareCloudSyncSetupStep("unlock");
-		onboardingService.goToStep(OnboardingStep.CLOUD_SYNC_SETUP);
+		prepareCloudStorageSetupStep("unlock");
+		onboardingService.goToStep(OnboardingStep.CLOUD_STORAGE_SETUP);
 		return;
 	}
 
@@ -1637,21 +1638,21 @@ async function routeToCloudSyncOrSettings(): Promise<void> {
 async function hydrateRemoteSettingsForOnboarding(): Promise<boolean> {
 	const user = await supabaseService.getCurrentUser();
 	if (!user) {
-		hasCloudSyncEnabledForCurrentUser = false;
+		isCloudStorageOnForCurrentUser = false;
 		return false;
 	}
 
 	const subscription = await supabaseService.getUserSubscription();
 	const tier = supabaseService.getSubscriptionTier(subscription);
-	if (!isCloudSyncEligibleTier(tier)) {
-		hasCloudSyncEnabledForCurrentUser = false;
+	if (!isCloudStorageEligibleTier(tier)) {
+		isCloudStorageOnForCurrentUser = false;
 		return false;
 	}
 
-	const preferences = await cloudAccount.fetchSyncPreferences();
-	hasCloudSyncEnabledForCurrentUser = preferences?.syncEnabled === true;
+	const preferences = await cloudAccount.fetchCloudPreferences();
+	isCloudStorageOnForCurrentUser = preferences?.isOn === true;
 
-	if (!hasCloudSyncEnabledForCurrentUser) {
+	if (!isCloudStorageOnForCurrentUser) {
 		return false;
 	}
 
@@ -1948,7 +1949,7 @@ function setAuthMode(mode: AuthMode, options: { focus?: boolean } = {}): void {
 	}
 }
 
-async function getOnboardingCloudSyncMode(): Promise<OnboardingCloudSyncMode | null> {
+async function getOnboardingCloudStorageMode(): Promise<OnboardingCloudStorageMode | null> {
 	const user = await supabaseService.getCurrentUser();
 	if (!user) {
 		return null;
@@ -1956,16 +1957,16 @@ async function getOnboardingCloudSyncMode(): Promise<OnboardingCloudSyncMode | n
 
 	const subscription = await supabaseService.getUserSubscription();
 	const tier = supabaseService.getSubscriptionTier(subscription);
-	if (!isCloudSyncEligibleTier(tier)) {
+	if (!isCloudStorageEligibleTier(tier)) {
 		return null;
 	}
 
-	const preferences = await cloudAccount.fetchSyncPreferences();
+	const preferences = await cloudAccount.fetchCloudPreferences();
 	if (!preferences) {
 		return "setup";
 	}
 
-	if (preferences.syncEnabled === false) {
+	if (preferences.isOn === false) {
 		const hasEncryptionMaterial =
 			!!preferences.encryptionSalt && !!preferences.keyVerification && !!preferences.keyVerificationIv;
 		return hasEncryptionMaterial ? "enable" : "setup";

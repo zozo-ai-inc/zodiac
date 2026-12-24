@@ -23,7 +23,7 @@ vi.mock("../../../src/services/Supabase.service", () => ({
 }));
 
 vi.mock("../../../src/services/CloudSettings.service", () => ({
-	isSyncActive: vi.fn(() => false),
+	isCloudStorageOpen: vi.fn(() => false),
 	queueSettingsPush: vi.fn()
 }));
 

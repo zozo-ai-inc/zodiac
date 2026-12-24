@@ -1,5 +1,5 @@
 /**
- * Client-side encryption service for cloud sync.
+ * Client-side encryption service for Cloud Storage.
  *
  * Uses Web Crypto API exclusively (zero dependencies):
  * - PBKDF2 (SHA-256, 600k iterations) for key derivation
@@ -158,7 +158,7 @@ export function clearCachedKey(): void {
 }
 
 /**
- * Returns true if a key is currently cached (i.e., the user has unlocked sync this session).
+ * Returns true if a key is currently cached (i.e., the user has unlocked Cloud Storage this session).
  */
 export function isUnlocked(): boolean {
 	return cachedKey !== null;

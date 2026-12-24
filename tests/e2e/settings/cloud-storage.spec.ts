@@ -1,8 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
-import { serveCloudSync } from "../helpers/cloudSync";
-import type { FakeSyncBackend } from "../../helpers/fakeSyncBackend";
+import { serveCloudStorage } from "../helpers/cloudStorage";
+import type { FakeCloudBackend } from "../../helpers/fakeCloudBackend";
 import type * as DbService from "../../../src/services/Db.service";
 
 // Type 3: moving a library between this device and the cloud from the page. The cloud is faked at the network.
@@ -13,9 +13,9 @@ async function waitForApp(page: Page): Promise<void> {
 	await expect(page.locator("#main-container")).toHaveAttribute("aria-busy", "false");
 }
 
-async function openApp(page: Page): Promise<FakeSyncBackend> {
+async function openApp(page: Page): Promise<FakeCloudBackend> {
 	await stubExternalTraffic(page, []);
-	const backend = await serveCloudSync(page, () => false);
+	const backend = await serveCloudStorage(page, () => false);
 	await seedLocalSettings(page);
 	await page.goto("/");
 	await waitForApp(page);
@@ -31,7 +31,7 @@ async function addChat(page: Page, title: string): Promise<void> {
 
 async function openDataManagement(page: Page): Promise<void> {
 	await page.evaluate(() => window.dispatchEvent(new CustomEvent("open-settings", { detail: { page: "data" } })));
-	await expect(page.locator("#cloud-sync-section")).toBeVisible();
+	await expect(page.locator("#cloud-storage-section")).toBeVisible();
 }
 
 async function closeSettings(page: Page): Promise<void> {
@@ -53,18 +53,18 @@ const countOnDevice = (page: Page) =>
 
 async function moveToCloud(page: Page): Promise<void> {
 	await openDataManagement(page);
-	await page.locator("#btn-sync-move-to-cloud").click();
-	await page.locator("#sync-password").fill(PASSWORD);
-	await page.locator("#sync-password-confirm").fill(PASSWORD);
-	await page.locator("#btn-sync-confirm").click();
-	await expect(page.locator("#btn-sync-move-to-device")).toBeVisible();
+	await page.locator("#btn-cloud-storage-move-to-cloud").click();
+	await page.locator("#cloud-storage-password").fill(PASSWORD);
+	await page.locator("#cloud-storage-password-confirm").fill(PASSWORD);
+	await page.locator("#btn-cloud-storage-confirm").click();
+	await expect(page.locator("#btn-cloud-storage-move-to-device")).toBeVisible();
 	await closeSettings(page);
 }
 
 async function unlock(page: Page): Promise<void> {
-	await page.locator("#sync-password").fill(PASSWORD);
-	await page.locator("#btn-sync-confirm").click();
-	await expect(page.locator("#sync-modal")).toBeHidden();
+	await page.locator("#cloud-storage-password").fill(PASSWORD);
+	await page.locator("#btn-cloud-storage-confirm").click();
+	await expect(page.locator("#cloud-storage-modal")).toBeHidden();
 }
 
 test("a library moves to the cloud and back from Settings, and the same chats open each time", async ({ page }) => {
@@ -82,17 +82,17 @@ test("a library moves to the cloud and back from Settings, and the same chats op
 	await expectChatOpens(page, "Second chat");
 
 	await openDataManagement(page);
-	await page.locator("#btn-sync-move-to-device").click();
+	await page.locator("#btn-cloud-storage-move-to-device").click();
 	await page.locator("#btn-dialog-ok").click();
-	await expect(page.locator("#btn-sync-move-to-cloud")).toBeVisible();
-	await expect(page.locator("#sync-status-label")).toContainText("encrypted copy is still in the cloud");
+	await expect(page.locator("#btn-cloud-storage-move-to-cloud")).toBeVisible();
+	await expect(page.locator("#cloud-storage-status-label")).toContainText("encrypted copy is still in the cloud");
 	expect(backend.rowsOf("user_synced_chats"), "the encrypted copy stays until it is deleted").toHaveLength(2);
 
 	await page.reload();
 	await waitForApp(page);
 	await expect(chatList(page)).toHaveText(["Second chat", "First chat"]);
 	await expectChatOpens(page, "First chat");
-	await expect(page.locator("#sync-modal")).toBeHidden();
+	await expect(page.locator("#cloud-storage-modal")).toBeHidden();
 });
 
 test("a library left on this device is offered once after unlocking, and moves from Settings", async ({ page }) => {
@@ -117,11 +117,11 @@ test("a library left on this device is offered once after unlocking, and moves f
 	await unlock(page);
 	await expect(chatList(page)).toHaveText(["In the cloud"]);
 	await openDataManagement(page);
-	await expect(page.locator("#sync-left-on-device-label")).toContainText("1 chat");
+	await expect(page.locator("#cloud-storage-left-on-device-label")).toContainText("1 chat");
 	await expect(page.locator("#dialog"), "it only asks once").toBeHidden();
-	await page.locator("#btn-sync-move-left").click();
+	await page.locator("#btn-cloud-storage-move-left").click();
 
-	await expect(page.locator("#sync-left-on-device")).toBeHidden();
+	await expect(page.locator("#cloud-storage-left-on-device")).toBeHidden();
 	await closeSettings(page);
 	await expect(chatList(page)).toHaveText(["In the cloud", "Left behind"]);
 	await expectChatOpens(page, "Left behind");
@@ -135,7 +135,7 @@ for (const key of ["Escape", "Enter"]) {
 		await moveToCloud(page);
 		await openDataManagement(page);
 
-		for (const button of ["#btn-sync-delete", "#btn-sync-move-to-device"]) {
+		for (const button of ["#btn-cloud-storage-delete", "#btn-cloud-storage-move-to-device"]) {
 			await page.locator(button).click();
 			await expect(page.locator("#btn-dialog-cancel")).toBeFocused();
 			await page.keyboard.press(key);

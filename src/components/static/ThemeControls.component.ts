@@ -106,7 +106,7 @@ function rehydrateFromStorage() {
 }
 
 onAppEvent("settings-loaded-from-storage", rehydrateFromStorage);
-onAppEvent("sync-data-pulled", rehydrateFromStorage);
+onAppEvent("cloud-settings-applied", rehydrateFromStorage);
 
 function queueThemeSettingsSync() {
 	cloudSettings.queueSettingsPush({ label: "theme settings" });

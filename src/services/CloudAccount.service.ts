@@ -1,5 +1,5 @@
 /**
- * The account side of Cloud Sync: whether it is on, whether it is unlocked, how much space there is, and what the user
+ * The account side of Cloud Storage: whether it is on, whether it is unlocked, how much space there is, and what the user
  * is told when a change does not get through.
  *
  * Everything in the cloud is encrypted on this device with AES-256-GCM. The key is derived from the user's encryption
@@ -10,65 +10,67 @@ import { supabase, getCurrentUser, getSubscriptionTier, getUserSubscription } fr
 import * as crypto from "./Crypto.service";
 import * as toastService from "./Toast.service";
 import { dispatchAppEvent } from "../events";
-import type { SyncStatus } from "../events";
+import type { CloudStatus } from "../events";
 import type { ToastOptions } from "../types/Toast";
 import type { SubscriptionTier, UserSubscription } from "../types/Supabase";
 
-export interface SyncPreferences {
-	syncEnabled: boolean;
+export interface CloudPreferences {
+	isOn: boolean;
 	encryptionSalt: Uint8Array | null;
 	keyVerification: Uint8Array | null;
 	keyVerificationIv: Uint8Array | null;
 }
 
-export interface SyncQuota {
+export interface CloudQuota {
 	usedBytes: number;
 	quotaBytes: number;
 }
 
 // ── State ──────────────────────────────────────────────────────────────────
 
-let syncStatus: SyncStatus = "idle";
-let syncPrefsCache: SyncPreferences | null = null;
+let cloudStatus: CloudStatus = "idle";
+let cachedPreferences: CloudPreferences | null = null;
 /**
  * Set while this device's library is uploaded. When it is being moved, the cloud still counts as off for the rest of the
  * app until that has finished, so anything written meanwhile lands on this device, where a failed move leaves it.
  */
 let isUploadingLibrary = false;
 
-const SYNC_PROMPT_SEEN_KEY = "zodiac-sync-prompt-seen";
+const PROMPT_SEEN_KEY = "zodiac-sync-prompt-seen";
 const QUOTA_TOAST_DEDUP_MS = 30_000;
 let quotaToastShownAt = 0;
 let keptToastShownAt = 0;
 
 // ── Status management ──────────────────────────────────────────────────────
 
-export function setSyncStatus(status: SyncStatus, error?: string) {
-	syncStatus = status;
-	dispatchAppEvent("sync-state-changed", { status, error });
+export function setCloudStatus(status: CloudStatus, error?: string) {
+	cloudStatus = status;
+	dispatchAppEvent("cloud-state-changed", { status, error });
 }
 
-export function getSyncStatus(): SyncStatus {
-	return syncStatus;
+export function getCloudStatus(): CloudStatus {
+	return cloudStatus;
 }
 
-// ── Sync prompt tracking ───────────────────────────────────────────────────
+// ── First-time offer ───────────────────────────────────────────────────────
 
-export function hasSeenSyncPrompt(): boolean {
-	return localStorage.getItem(SYNC_PROMPT_SEEN_KEY) === "true";
+export function hasSeenCloudPrompt(): boolean {
+	return localStorage.getItem(PROMPT_SEEN_KEY) === "true";
 }
 
-export function markSyncPromptSeen(): void {
-	localStorage.setItem(SYNC_PROMPT_SEEN_KEY, "true");
+export function markCloudPromptSeen(): void {
+	localStorage.setItem(PROMPT_SEEN_KEY, "true");
 }
 
 // ── Preferences ────────────────────────────────────────────────────────────
 
 /**
- * Fetch the user's sync preferences from Supabase.
- * Returns null if no row exists (user never set up sync).
+ * Fetch whether the user's library is in the cloud, and what is needed to unlock it.
+ * Returns null if no row exists (they never set it up).
  */
-export async function fetchSyncPreferences(options: { throwOnError?: boolean } = {}): Promise<SyncPreferences | null> {
+export async function fetchCloudPreferences(
+	options: { throwOnError?: boolean } = {}
+): Promise<CloudPreferences | null> {
 	const user = await getCurrentUser();
 	if (!user) return null;
 
@@ -79,53 +81,53 @@ export async function fetchSyncPreferences(options: { throwOnError?: boolean } =
 		.maybeSingle();
 
 	if (error && options.throwOnError) {
-		throw new Error("Unable to check whether Cloud Sync is enabled. Reconnect and try importing again.");
+		throw new Error("Unable to check whether Cloud Storage is on. Reconnect and try importing again.");
 	}
 	if (error) {
 		// Knowing nothing new is no reason to look for the library somewhere else.
-		console.error("Could not check whether Cloud Sync is on", error);
-		return syncPrefsCache;
+		console.error("Could not check whether Cloud Storage is on", error);
+		return cachedPreferences;
 	}
 	if (!data) {
-		syncPrefsCache = null;
+		cachedPreferences = null;
 		return null;
 	}
 
-	const prefs: SyncPreferences = {
-		syncEnabled: data.sync_enabled,
+	const prefs: CloudPreferences = {
+		isOn: data.sync_enabled,
 		encryptionSalt: data.encryption_salt ? crypto.fromHex(data.encryption_salt) : null,
 		keyVerification: data.key_verification ? crypto.fromHex(data.key_verification) : null,
 		keyVerificationIv: data.key_verification_iv ? crypto.fromHex(data.key_verification_iv) : null
 	};
-	syncPrefsCache = prefs;
+	cachedPreferences = prefs;
 	return prefs;
 }
 
 /**
  * Get cached preferences (avoids network call if already fetched).
  */
-export function getCachedSyncPreferences(): SyncPreferences | null {
-	return syncPrefsCache;
+export function getCachedCloudPreferences(): CloudPreferences | null {
+	return cachedPreferences;
 }
 
 /**
- * Check if sync is currently active (enabled + key unlocked).
+ * Whether the library is in the cloud and can be read: it is on and unlocked.
  */
-export function isSyncActive(): boolean {
-	return syncPrefsCache?.syncEnabled === true && crypto.isUnlocked();
+export function isCloudStorageOpen(): boolean {
+	return cachedPreferences?.isOn === true && crypto.isUnlocked();
 }
 
 /** The cloud also counts as off while a library is being moved to it, although it is unlocked then. */
 export function canUpload(): boolean {
-	return isSyncActive() || (isUploadingLibrary && crypto.isUnlocked());
+	return isCloudStorageOpen() || (isUploadingLibrary && crypto.isUnlocked());
 }
 
-export function isOnlineSyncEnabled(): boolean {
-	return syncPrefsCache?.syncEnabled === true;
+export function isCloudStorageOn(): boolean {
+	return cachedPreferences?.isOn === true;
 }
 
-export function setCachedSyncPreferences(prefs: SyncPreferences | null): void {
-	syncPrefsCache = prefs;
+export function setCachedCloudPreferences(prefs: CloudPreferences | null): void {
+	cachedPreferences = prefs;
 }
 
 export function setUploadingLibrary(value: boolean): void {
@@ -137,11 +139,11 @@ export function setUploadingLibrary(value: boolean): void {
 /**
  * Fetch the user's storage quota from Supabase.
  *
- * Server-side triggers on both the sync tables and storage.objects
+ * Server-side triggers on both the cloud tables and storage.objects
  * (`encrypted-blobs` bucket) keep `storage_used_bytes` up-to-date
  * automatically, so we just read the pre-computed value here.
  */
-export async function fetchSyncQuota(): Promise<SyncQuota | null> {
+export async function fetchCloudQuota(): Promise<CloudQuota | null> {
 	const user = await getCurrentUser();
 	if (!user) return null;
 
@@ -153,15 +155,15 @@ export async function fetchSyncQuota(): Promise<SyncQuota | null> {
 
 	if (error || !data) return null;
 
-	const quota: SyncQuota = {
+	const quota: CloudQuota = {
 		usedBytes: data.storage_used_bytes,
 		quotaBytes: data.storage_quota_bytes
 	};
-	dispatchAppEvent("sync-quota-updated", quota);
+	dispatchAppEvent("cloud-quota-updated", quota);
 	return quota;
 }
 
-export function isSyncQuotaExceededError(error: unknown): boolean {
+export function isCloudQuotaExceededError(error: unknown): boolean {
 	const parts: string[] = [];
 	if (error instanceof Error) {
 		parts.push(error.message, error.name);
@@ -184,10 +186,10 @@ export function isSyncQuotaExceededError(error: unknown): boolean {
 }
 
 /** `isKept` says whether the change waits on this device or was not saved at all. */
-export function buildSyncQuotaExceededToastText(quota: SyncQuota | null, isKept: boolean): string {
+export function buildCloudQuotaExceededToastText(quota: CloudQuota | null, isKept: boolean): string {
 	const commitText = isKept
 		? "Your latest change is kept on this device and will upload once there is space."
-		: "Your latest change was not saved to Cloud Sync.";
+		: "Your latest change was not saved to Cloud Storage.";
 	if (!quota || quota.quotaBytes <= 0) {
 		return `${commitText} Your cloud storage quota is full.`;
 	}
@@ -196,8 +198,8 @@ export function buildSyncQuotaExceededToastText(quota: SyncQuota | null, isKept:
 	return `${commitText} Cloud storage is ${formatBytes(quota.usedBytes)} of ${formatBytes(quota.quotaBytes)} used (${percent}% filled).`;
 }
 
-export function buildSyncQuotaExceededToastOptions(
-	quota: SyncQuota | null,
+export function buildCloudQuotaExceededToastOptions(
+	quota: CloudQuota | null,
 	tier: SubscriptionTier,
 	isKept: boolean
 ): Omit<ToastOptions, "severity"> {
@@ -214,49 +216,49 @@ export function buildSyncQuotaExceededToastOptions(
 				];
 
 	return {
-		title: "Cloud sync storage is full",
-		text: buildSyncQuotaExceededToastText(quota, isKept),
+		title: "Cloud Storage is full",
+		text: buildCloudQuotaExceededToastText(quota, isKept),
 		actions
 	};
 }
 
-async function showSyncQuotaExceededToast(isKept: boolean): Promise<void> {
+async function showCloudQuotaExceededToast(isKept: boolean): Promise<void> {
 	const now = Date.now();
 	if (now - quotaToastShownAt < QUOTA_TOAST_DEDUP_MS) {
 		return;
 	}
 	quotaToastShownAt = now;
 
-	const [quota, subscription] = await Promise.all([fetchSyncQuota(), getUserSubscription()]);
+	const [quota, subscription] = await Promise.all([fetchCloudQuota(), getUserSubscription()]);
 	const tier = getSubscriptionTier(subscription);
-	toastService.warn(buildSyncQuotaExceededToastOptions(quota, tier, isKept));
+	toastService.warn(buildCloudQuotaExceededToastOptions(quota, tier, isKept));
 }
 
-export async function notifyIfSyncQuotaExceeded(error: unknown, isKept = false): Promise<void> {
-	if (!isSyncQuotaExceededError(error)) {
+export async function notifyIfCloudQuotaExceeded(error: unknown, isKept = false): Promise<void> {
+	if (!isCloudQuotaExceededError(error)) {
 		return;
 	}
 	// The move reports this itself: the toast describes a lost change, and a move loses nothing.
 	if (isUploadingLibrary) return;
 	try {
-		await showSyncQuotaExceededToast(isKept);
+		await showCloudQuotaExceededToast(isKept);
 	} catch (toastError) {
-		console.error("Failed to show sync quota toast", toastError);
+		console.error("Failed to show quota toast", toastError);
 	}
 }
 
 /** Tells the user that a change has not reached the cloud but is not lost either, and sees to it being retried. */
 export async function notifyChangeKept(error: unknown): Promise<void> {
 	dispatchAppEvent("cloud-save-waiting", {});
-	if (isSyncQuotaExceededError(error)) {
-		await notifyIfSyncQuotaExceeded(error, true);
+	if (isCloudQuotaExceededError(error)) {
+		await notifyIfCloudQuotaExceeded(error, true);
 		return;
 	}
 	if (Date.now() - keptToastShownAt < QUOTA_TOAST_DEDUP_MS) return;
 	keptToastShownAt = Date.now();
 	toastService.warn({
 		title: "Not uploaded yet",
-		text: "Cloud Sync can't be reached. Your changes are kept on this device, encrypted, and will upload when it can."
+		text: "Cloud Storage can't be reached. Your changes are kept on this device, encrypted, and will upload when it can."
 	});
 }
 
@@ -284,56 +286,56 @@ export function formatBytes(bytes: number): string {
 }
 
 /**
- * Called once a logged-in session is known, with the subscription and sync
+ * Called once a logged-in session is known, with the subscription and
  * preferences the caller already fetched. Emits unlock-required if needed.
  */
-export type SyncLoginCheckResult = "ready" | "interaction-required";
+export type CloudLoginCheckResult = "ready" | "interaction-required";
 
-export function checkSyncOnLogin(
+export function checkCloudOnLogin(
 	subscription: UserSubscription | null,
-	prefs: SyncPreferences | null
-): SyncLoginCheckResult {
+	prefs: CloudPreferences | null
+): CloudLoginCheckResult {
 	const tier = getSubscriptionTier(subscription);
 	if (tier !== "pro" && tier !== "pro_plus" && tier !== "max") {
 		// Downgraded users get one final recovery flow:
-		// unlock once, restore an unencrypted local copy, then disable/revoke sync.
-		if (prefs?.syncEnabled) {
-			dispatchAppEvent("sync-unlock-required", { isFirstSetup: false, mode: "final-download" });
+		// unlock once, restore an unencrypted local copy, then delete the cloud's.
+		if (prefs?.isOn) {
+			dispatchAppEvent("cloud-unlock-required", { isFirstSetup: false, mode: "final-download" });
 			return "interaction-required";
 		}
 		return "ready";
 	}
 
 	if (!prefs) {
-		// No preferences row — user has never set up sync.
+		// No preferences row — user has never set up Cloud Storage.
 		// If they haven't seen the prompt yet, show it.
-		if (!hasSeenSyncPrompt()) {
-			dispatchAppEvent("sync-unlock-required", { isFirstSetup: true, mode: "setup" });
+		if (!hasSeenCloudPrompt()) {
+			dispatchAppEvent("cloud-unlock-required", { isFirstSetup: true, mode: "setup" });
 			return "interaction-required";
 		}
 		return "ready";
 	}
 
-	if (!prefs.syncEnabled) {
-		// Sync is disabled.
+	if (!prefs.isOn) {
+		// It is off.
 		// Show a one-time invite prompt if the local prompt flag is missing
 		// (e.g. fresh browser/device or localStorage was cleared).
-		if (!hasSeenSyncPrompt()) {
+		if (!hasSeenCloudPrompt()) {
 			const hasEncryptionMaterial =
 				!!prefs.encryptionSalt && !!prefs.keyVerification && !!prefs.keyVerificationIv;
 			if (hasEncryptionMaterial) {
-				dispatchAppEvent("sync-unlock-required", { isFirstSetup: false, mode: "enable" });
+				dispatchAppEvent("cloud-unlock-required", { isFirstSetup: false, mode: "enable" });
 			} else {
-				dispatchAppEvent("sync-unlock-required", { isFirstSetup: true, mode: "setup" });
+				dispatchAppEvent("cloud-unlock-required", { isFirstSetup: true, mode: "setup" });
 			}
 			return "interaction-required";
 		}
 		return "ready";
 	}
 
-	// Sync is enabled — they need to enter their encryption password
+	// It is on — they need to enter their encryption password
 	if (!crypto.isUnlocked()) {
-		dispatchAppEvent("sync-unlock-required", { isFirstSetup: false, mode: "unlock" });
+		dispatchAppEvent("cloud-unlock-required", { isFirstSetup: false, mode: "unlock" });
 		return "interaction-required";
 	}
 

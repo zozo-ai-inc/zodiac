@@ -7,7 +7,7 @@ import path from "node:path";
 import Dexie from "dexie";
 
 export const INDEXEDDB_SAMPLES = ["v1.1.0", "v1.6.0", "v1.7.3", "v1.8.4", "v1.8.19"] as const;
-export const CLOUD_SYNC_SAMPLES = ["v1.6.0", "v1.7.3", "v1.8.19"] as const;
+export const CLOUD_SAMPLES = ["v1.6.0", "v1.7.3", "v1.8.19"] as const;
 
 interface IndexedDbSample {
 	schemaVersion: number;
@@ -15,7 +15,7 @@ interface IndexedDbSample {
 	tables: Record<string, any[]>;
 }
 
-export interface CloudSyncSample {
+export interface CloudSample {
 	password: string;
 	userId: string;
 	rows: Record<string, any[]>;
@@ -49,7 +49,7 @@ export function readIndexedDbSample(version: string): IndexedDbSample {
 	return { ...sample, tables: revive(sample.tables) };
 }
 
-export function readCloudSyncSample(version: string): CloudSyncSample {
+export function readCloudSample(version: string): CloudSample {
 	return readFixture("cloud-sync", version);
 }
 
