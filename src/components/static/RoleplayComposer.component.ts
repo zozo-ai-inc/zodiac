@@ -10,6 +10,7 @@ import * as syncService from "../../services/Sync.service";
 import * as toastService from "../../services/Toast.service";
 import * as surfaceService from "../../services/Surface.service";
 import { confirmDialogDanger } from "../../utils/helpers";
+import { holdModelPick, takeHeldModelPick } from "../../utils/heldModelPicks";
 import { shouldPreferPremiumEndpoint } from "./ApiKeyInput.component";
 import { buildOpenRouterRequest, requestOpenRouterCompletion } from "../../services/OpenRouter.service";
 import {
@@ -1206,15 +1207,20 @@ function buildRoleplaySuggestionBaseConfig(model: string) {
 	};
 }
 
-function populateRoleplayModelOptions(): void {
+function populateRoleplayModelOptions(heldPick: string | null = null): void {
 	const access = buildAccess();
 	const available = getAccessibleRoleplaySuggestionModels(access);
 	const usePremiumLabel = access.isPremiumEndpointPreferred === true;
+	const savedPick = localStorage.getItem(SETTINGS_STORAGE_KEYS.ROLEPLAY_SUGGESTION_MODEL);
 	const currentValue =
+		heldPick ||
 		ensuredRoleplaySuggestionModelSelect.value ||
-		localStorage.getItem(SETTINGS_STORAGE_KEYS.ROLEPLAY_SUGGESTION_MODEL) ||
+		savedPick ||
 		localStorage.getItem(SETTINGS_STORAGE_KEYS.MODEL) ||
 		"";
+	if (savedPick && !available.some((model) => model.id === savedPick)) {
+		holdModelPick(SETTINGS_STORAGE_KEYS.ROLEPLAY_SUGGESTION_MODEL, savedPick);
+	}
 
 	ensuredRoleplaySuggestionModelSelect.replaceChildren();
 
@@ -1259,14 +1265,18 @@ async function requestWithPremiumEndpoint(
 	const response = await fetch(PRO_REQUEST_ENDPOINT, {
 		method: "POST",
 		headers: { ...(await supabaseService.getAuthHeaders()), "Content-Type": "application/json" },
-		body: JSON.stringify({ message: userPrompt, settings: payloadSettings, history: [] })
+		body: JSON.stringify({
+			message: userPrompt,
+			settings: payloadSettings,
+			history: []
+		} satisfies PremiumEndpoint.Request)
 	});
 
 	if (!response.ok) {
 		throw new Error(`Suggestion request failed (${response.status})`);
 	}
 
-	const json = await response.json();
+	const json = (await response.json()) as PremiumEndpoint.Response;
 	return String(json?.text || "");
 }
 
@@ -1510,6 +1520,15 @@ onAppEvent("premium-endpoint-preference-changed", () => {
 	populateRoleplayModelOptions();
 });
 
+onAppEvent("model-catalog-updated", () => {
+	const heldPick = takeHeldModelPick(SETTINGS_STORAGE_KEYS.ROLEPLAY_SUGGESTION_MODEL);
+	populateRoleplayModelOptions(heldPick);
+	// Saved by the settings, in case its stand-in was saved with another setting in the meantime.
+	if (heldPick && ensuredRoleplaySuggestionModelSelect.value) {
+		ensuredRoleplaySuggestionModelSelect.dispatchEvent(new Event("change", { bubbles: true }));
+	}
+});
+
 onAppEvent("sync-data-pulled", () => {
 	loadActionState();
 	renderActions();
@@ -1518,6 +1537,7 @@ onAppEvent("sync-data-pulled", () => {
 
 onAppEvent("settings-loaded-from-storage", () => {
 	loadActionState();
+	takeHeldModelPick(SETTINGS_STORAGE_KEYS.ROLEPLAY_SUGGESTION_MODEL);
 	populateRoleplayModelOptions();
 	renderActions();
 	updateSelectedActionsSummary();
@@ -1528,6 +1548,7 @@ document.querySelector<HTMLDivElement>("#personalitiesDiv")?.addEventListener("c
 });
 
 ensuredRoleplaySuggestionModelSelect.addEventListener("change", () => {
+	takeHeldModelPick(SETTINGS_STORAGE_KEYS.ROLEPLAY_SUGGESTION_MODEL);
 	lastSuggestionSignature = "";
 });
 

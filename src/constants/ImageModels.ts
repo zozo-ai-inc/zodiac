@@ -1,128 +1,33 @@
-import { ImageModelId, ImageModelProvider, ImagePromptType, type ImageModelDefinition } from "../types/ImageModels";
+import { BUNDLED_MODEL_CATALOG } from "../backend-contract/bundled-model-catalog";
+import type { ModelCatalog } from "../backend-contract/model-catalog";
+import type { ImageModelDefinition } from "../types/ImageModels";
+import { isDeprecated } from "../utils/deprecation";
 
-export const IMAGE_MODELS: ImageModelDefinition[] = [
-	{
-		id: ImageModelId.ILLUSTRIOUS,
-		label: "Illustrious (Anime)",
-		providers: [ImageModelProvider.EDGE],
-		generation: true,
-		editing: false,
-		promptType: ImagePromptType.TAG,
-		loraArchitecture: "illustrious"
-	},
-	{
-		id: ImageModelId.BLXL,
-		label: "BLXL (Realism)",
-		providers: [ImageModelProvider.EDGE],
-		generation: true,
-		editing: false,
-		promptType: ImagePromptType.TAG,
-		loraArchitecture: "sdxl"
-	},
-	{
-		id: ImageModelId.QWEN,
-		label: "Qwen Image Edit",
-		providers: [ImageModelProvider.EDGE],
-		generation: false,
-		editing: true,
-		promptType: ImagePromptType.SEMANTIC,
-		maxInputImages: 3
-	},
-	{
-		id: ImageModelId.QWEN_2_0_PRO,
-		label: "Qwen 2.0 Pro",
-		providers: [ImageModelProvider.EDGE],
-		generation: true,
-		editing: true,
-		promptType: ImagePromptType.SEMANTIC,
-		maxInputImages: 3
-	},
-	{
-		id: ImageModelId.QWEN_2_0,
-		label: "Qwen 2.0",
-		providers: [ImageModelProvider.EDGE],
-		generation: true,
-		editing: true,
-		promptType: ImagePromptType.SEMANTIC,
-		maxInputImages: 3
-	},
-	{
-		id: ImageModelId.SEEDREAM,
-		label: "Seedream 4.0 Edit",
-		providers: [ImageModelProvider.EDGE],
-		generation: false,
-		editing: true,
-		promptType: ImagePromptType.SEMANTIC,
-		maxInputImages: 5
-	},
-	{
-		id: ImageModelId.SEEDREAM_5_0_PRO,
-		label: "Seedream 5.0 Pro",
-		providers: [ImageModelProvider.EDGE],
-		generation: true,
-		editing: true,
-		promptType: ImagePromptType.SEMANTIC,
-		maxInputImages: 5
-	},
-	{
-		id: ImageModelId.SEEDREAM_4_5,
-		label: "Seedream 4.5",
-		providers: [ImageModelProvider.EDGE],
-		generation: true,
-		editing: true,
-		promptType: ImagePromptType.SEMANTIC,
-		maxInputImages: 5
-	},
-	{
-		id: ImageModelId.PRUNA,
-		label: "P-Image Edit",
-		providers: [ImageModelProvider.EDGE],
-		generation: false,
-		editing: true,
-		promptType: ImagePromptType.SEMANTIC,
-		maxInputImages: 5
-	},
-	{
-		id: ImageModelId.GEMINI_2_5_FLASH_IMAGE,
-		label: "Nano Banana",
-		providers: [ImageModelProvider.EDGE, ImageModelProvider.OPENROUTER, ImageModelProvider.GOOGLE],
-		generation: true,
-		editing: true,
-		promptType: ImagePromptType.SEMANTIC,
-		maxInputImages: 5,
-		openRouterModelId: "google/gemini-2.5-flash-image"
-	},
-	{
-		id: ImageModelId.GEMINI_3_PRO_IMAGE_PREVIEW,
-		label: "Nano Banana Pro",
-		providers: [ImageModelProvider.EDGE, ImageModelProvider.OPENROUTER, ImageModelProvider.GOOGLE],
-		generation: true,
-		editing: true,
-		promptType: ImagePromptType.SEMANTIC,
-		maxInputImages: 5,
-		openRouterModelId: "google/gemini-3-pro-image-preview"
-	},
-	{
-		id: ImageModelId.GEMINI_3_1_FLASH_IMAGE_PREVIEW,
-		label: "Nano Banana 2",
-		providers: [ImageModelProvider.EDGE, ImageModelProvider.OPENROUTER, ImageModelProvider.GOOGLE],
-		generation: true,
-		editing: true,
-		promptType: ImagePromptType.SEMANTIC,
-		maxInputImages: 5,
-		openRouterModelId: "google/gemini-3.1-flash-image-preview"
-	},
-	{
-		id: ImageModelId.GROK_IMAGINE_IMAGE_QUALITY,
-		label: "Grok Imagine Image Quality",
-		providers: [ImageModelProvider.EDGE, ImageModelProvider.OPENROUTER],
-		generation: true,
-		editing: true,
-		promptType: ImagePromptType.SEMANTIC,
-		maxInputImages: 3,
-		openRouterModelId: "x-ai/grok-imagine-image-quality"
-	}
-];
+// The model catalog comes from the backend (see ModelCatalog.service.ts), so these are replaced when a newer one is
+// applied. Importers always see the current values; don't copy them into module-level constants.
+export let IMAGE_MODELS: ImageModelDefinition[] = [];
+export let DEFAULT_IMAGE_MODEL = "";
+export let DEFAULT_IMAGE_EDIT_MODEL = "";
 
-export const DEFAULT_IMAGE_MODEL = ImageModelId.ILLUSTRIOUS;
-export const DEFAULT_IMAGE_EDIT_MODEL = ImageModelId.QWEN;
+export function applyImageCatalog({ models, defaults }: ModelCatalog["images"]): void {
+	// A retired model stays listed for its label and its replacement, but no longer generates or edits, which is what
+	// every place that offers or runs one asks for.
+	IMAGE_MODELS = models.map((model) =>
+		isDeprecated(model) ? { ...model, generation: false, editing: false } : model
+	);
+	DEFAULT_IMAGE_MODEL = defaults.generation;
+	DEFAULT_IMAGE_EDIT_MODEL = defaults.editing;
+}
+
+applyImageCatalog(BUNDLED_MODEL_CATALOG.images);
+
+/** The pick itself while it is offered, else its replacement, else the default. */
+export function getValidImageModel(pick: string | null, capability: "generation" | "editing"): string {
+	const isOffered = (id: string | null | undefined) =>
+		IMAGE_MODELS.some((model) => model.id === id && model[capability]);
+	if (pick && isOffered(pick)) return pick;
+
+	const replacement = IMAGE_MODELS.find((model) => model.id === pick)?.replacementModel;
+	if (replacement && isOffered(replacement)) return replacement;
+	return capability === "generation" ? DEFAULT_IMAGE_MODEL : DEFAULT_IMAGE_EDIT_MODEL;
+}
