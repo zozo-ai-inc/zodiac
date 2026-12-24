@@ -32,14 +32,7 @@ vi.mock("../../../src/services/Toast.service", () => ({
 	danger: vi.fn()
 }));
 
-vi.mock("../../../src/services/OpenRouter.service", () => ({
-	buildOpenRouterRequest: vi.fn((request: Record<string, any>) => request),
-	requestOpenRouterCompletion: vi.fn(async () => ({ text: JSON.stringify({ options: [] }) }))
-}));
-
-vi.mock("../../../src/utils/chatHistoryBuilder", () => ({
-	UNRESTRICTED_SAFETY_SETTINGS: []
-}));
+vi.mock("../../../src/services/Generate.service", () => ({ generate: vi.fn(), providerForModel: vi.fn() }));
 
 function bootstrapRoleplayDom(): void {
 	bootstrapAppDom();

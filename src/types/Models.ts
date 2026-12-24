@@ -56,10 +56,6 @@ export function applyChatCatalog({ models, defaults }: ModelCatalog["chat"]): vo
 
 applyChatCatalog(BUNDLED_MODEL_CATALOG.chat);
 
-export function requiresThoughtSignaturesInHistory(_model: string): boolean {
-	return false;
-}
-
 const legacyOpenRouterImageModelIds = new Set([
 	"google/gemini-2.5-flash-image",
 	"google/gemini-3-pro-image-preview",

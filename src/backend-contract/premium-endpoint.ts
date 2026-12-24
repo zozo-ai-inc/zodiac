@@ -4,8 +4,10 @@
 import type { Content, GenerateContentConfig, ThinkingConfig as GeminiThinkingConfig } from "@google/genai";
 import type { ReasoningEffort } from "./reasoning-effort";
 
-// What the app sends to the premium endpoint (handle-pro-request) and what comes back. Older apps keep calling it, so
-// new fields are optional on both sides.
+// What the app sends to the premium endpoint (handle-pro-request) and what comes back. Apps up to v1.8.19 use this shape,
+// which borrows Gemini's; later ones use PremiumEndpointV2 below. Error responses are the same for both.
+//
+// Older apps keep calling the endpoint, so new fields are optional on both sides, in either shape.
 export namespace PremiumEndpoint {
     // Sent as JSON, or as form data when there are attachments: then every field but message and chatId is a JSON string
     // and each attachment is a "files" entry.
@@ -74,5 +76,68 @@ export namespace PremiumEndpoint {
         // The response failed; "done" still follows.
         error: { message: string };
         done: Record<string, never>;
+    }
+}
+
+// The endpoint's own shape, for requests with "format": 2.
+export namespace PremiumEndpointV2 {
+    // Sent as JSON, or as form data when there are attachments: then "request" holds this as a JSON string and each
+    // attachment is a "files" entry, which belongs to the last message.
+    export interface Request {
+        format: 2;
+        // What the text is for. Titles and suggestions answer the last message alone. "chat" when left out.
+        purpose?: "chat" | "title" | "suggestion";
+        // The local chat id, for usage tracking per chat.
+        chatId?: string;
+        model: string;
+        system?: string;
+        // The last one is the user's new message.
+        messages: Message[];
+        stream?: boolean;
+        maxOutputTokens?: number;
+        temperature?: number;
+        reasoning?: { enabled: boolean; effort?: ReasoningEffort };
+        webSearch?: boolean;
+        responseSchema?: Record<string, unknown>;
+    }
+
+    export interface Message {
+        role: "user" | "assistant";
+        // Kept when older history is trimmed (the persona's own messages).
+        pinned?: boolean;
+        content: ContentPart[];
+    }
+
+    // "data" is base64.
+    export type ContentPart =
+        | { type: "text"; text: string }
+        | { type: "image"; mimeType: string; data: string }
+        | { type: "file"; mimeType: string; data: string; name?: string };
+
+    export interface Image {
+        mimeType: string;
+        data: string;
+    }
+
+    // The answer to a request that does not stream.
+    export interface Response {
+        requestId: string;
+        text: string;
+        reasoning: string;
+        images: Image[];
+        // "stop", "length", "blocked", or a provider's own word for something rarer.
+        finishReason: string;
+    }
+
+    // The events of a streamed response, in the order they come. "end" is last unless there is an "error".
+    export interface StreamEvents {
+        start: { requestId: string };
+        reasoning: { delta: string };
+        text: { delta: string };
+        image: Image;
+        // The response starts over: drop everything received so far.
+        restart: Record<string, never>;
+        error: { message: string };
+        end: { finishReason: string };
     }
 }

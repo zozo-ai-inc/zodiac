@@ -1,134 +1,74 @@
 /**
- * Chat history builder utilities.
- * Shared functions for constructing Gemini API chat history from local chat data.
- *
- * These utilities handle the common patterns of:
- * - Finding last image/attachment indices
- * - Processing attachments into API parts
- * - Processing generated images into API parts
- * - Rendering grounding content to shadow DOM
+ * Turns stored messages into what a model is sent, and holds the small DOM helpers replies are rendered with.
  */
 
-import type { Message, GeneratedImage } from "../types/Message";
-import * as helpers from "./helpers";
+import type { RequestMessage, RequestPart } from "../types/Generate";
+import type { Message } from "../types/Message";
+import { isOpenRouterModel } from "../types/Models";
 import { resolveAttachmentFile, resolveGeneratedImageSrc, resolveThoughtSignature } from "./blobResolver";
+import { maybePrefixSpeaker } from "./chatHistory";
+import * as helpers from "./helpers";
 
 // ================================================================================
-// PART PROCESSING
+// REQUEST HISTORY
 // ================================================================================
 
 /**
- * Configuration for processing attachments.
+ * What a model is sent of one stored message, or null when nothing of it is. Reasoning is left out: no provider wants
+ * it back. In group chats, `speaker` says who wrote the message.
  */
-export interface AttachmentProcessingConfig {
-	attachments: FileList | File[];
-	shouldProcess: boolean;
+export async function toRequestMessage(message: Message, speaker?: string): Promise<RequestMessage | null> {
+	// Signatures of models reached through OpenRouter are in a format Google rejects.
+	const isSignedByGoogle = message.role === "model" && !isOpenRouterModel(message.originModel || "");
+	const content: RequestPart[] = [];
+
+	for (const part of message.parts) {
+		if (part.thought) continue;
+		const text = part.text || "";
+		if (text.trim()) {
+			const isFirstText = !content.some((other) => other.type === "text");
+			const signature = isSignedByGoogle ? await resolveThoughtSignature(part) : undefined;
+			content.push({
+				type: "text",
+				text: speaker && isFirstText ? maybePrefixSpeaker(text, speaker) : text,
+				...(signature ? { signature } : {})
+			});
+		}
+		for (const attachment of Array.from(part.attachments ?? [])) {
+			const file = await resolveAttachmentFile(attachment);
+			const data = await helpers.fileToBase64(file);
+			if (!data) continue;
+			const mimeType = file.type || "application/octet-stream";
+			content.push(
+				mimeType.startsWith("image/")
+					? { type: "image", mimeType, data }
+					: { type: "file", mimeType, data, name: file.name }
+			);
+		}
+	}
+
+	for (const image of message.generatedImages ?? []) {
+		if (image.thought) continue;
+		const src = await resolveGeneratedImageSrc(image);
+		const data = src.slice(src.indexOf(",") + 1);
+		if (!data) continue;
+		const signature = isSignedByGoogle ? await resolveThoughtSignature(image) : undefined;
+		content.push({ type: "image", mimeType: image.mimeType, data, ...(signature ? { signature } : {}) });
+	}
+
+	if (content.length === 0) return null;
+	return { role: message.role === "user" ? "user" : "assistant", content: withSignaturesSentOnce(content) };
 }
 
-/**
- * Processes file attachments into Gemini API parts.
- * Returns an array of parts ready to be added to a message.
- */
-export async function processAttachmentsToParts(config: AttachmentProcessingConfig): Promise<any[]> {
-	const { attachments, shouldProcess } = config;
-
-	if (!shouldProcess || !attachments || attachments.length === 0) {
-		return [];
-	}
-
-	const parts: any[] = [];
-	const { createPartFromBase64 } = await import("@google/genai");
-
-	for (const attachment of Array.from(attachments)) {
-		const resolvedAttachment = await resolveAttachmentFile(attachment);
-		const base64 = await helpers.fileToBase64(resolvedAttachment);
-		if (!base64) {
-			continue;
-		}
-		const mimeType = resolvedAttachment.type || "application/octet-stream";
-		parts.push(await createPartFromBase64(base64, mimeType));
-	}
-
-	return parts;
-}
-
-/**
- * Configuration for processing generated images.
- */
-export interface GeneratedImageProcessingConfig {
-	images: GeneratedImage[] | undefined;
-	shouldProcess: boolean;
-	enforceThoughtSignatures: boolean;
-	skipThoughtSignatureValidator: string;
-	/**
-	 * The owning model message already emitted the skip-validator sentinel on an
-	 * earlier part. When true we avoid stamping that synthetic fallback again on
-	 * image parts. This does NOT suppress real stored signatures — if an image has
-	 * a valid (allowed) `thoughtSignature` it is always emitted.
-	 */
-	suppressThoughtSignature?: boolean;
-	/**
-	 * Whether the image's stored `thoughtSignature` may be replayed to Gemini.
-	 * Set to false for OpenRouter-origin images: their encrypted reasoning
-	 * signatures are incompatible with the Gemini SDK, so we drop them and
-	 * substitute the skip-validator sentinel when Gemini requires a signature.
-	 */
-	allowStoredThoughtSignatures?: boolean;
-}
-
-/**
- * Processes generated images into Gemini API inline data parts.
- * Returns an array of parts ready to be added to a message.
- */
-export async function processGeneratedImagesToParts(config: GeneratedImageProcessingConfig): Promise<any[]> {
-	const {
-		images,
-		shouldProcess,
-		enforceThoughtSignatures,
-		skipThoughtSignatureValidator,
-		suppressThoughtSignature,
-		allowStoredThoughtSignatures = true
-	} = config;
-
-	if (!shouldProcess || !images || images.length === 0) {
-		return [];
-	}
-
-	const parts: any[] = [];
-	for (const img of images) {
-		if (img.thought) {
-			continue;
-		}
-
-		let base64 = img.base64 || "";
-		if (base64.length === 0 && img._blobRef) {
-			const dataUri = await resolveGeneratedImageSrc(img);
-			const commaIdx = dataUri.indexOf(",");
-			base64 = commaIdx >= 0 ? dataUri.slice(commaIdx + 1) : "";
-		}
-		if (!base64) {
-			continue;
-		}
-
-		const part: any = {
-			inlineData: { data: base64, mimeType: img.mimeType }
-		};
-		// Thought-signature resolution (see SKIP_THOUGHT_SIGNATURE_VALIDATOR doc in
-		// Message.service.ts for the full quirk list):
-		// - Use the stored Gemini signature only when allowed (non-OpenRouter origin).
-		// - Otherwise emit the skip-validator sentinel when Gemini enforces signatures.
-		//   We force the skip-validator even if `suppressThoughtSignature` is set when
-		//   stored signatures are disallowed, because Gemini validates the image part's
-		//   signature independently of the text part.
-		const thoughtSignature = allowStoredThoughtSignatures ? await resolveThoughtSignature(img) : undefined;
-		if (thoughtSignature) {
-			part.thoughtSignature = thoughtSignature;
-		} else if (!suppressThoughtSignature || !allowStoredThoughtSignatures) {
-			part.thoughtSignature = enforceThoughtSignatures ? skipThoughtSignatureValidator : undefined;
-		}
-		parts.push(part);
-	}
-	return parts;
+/** Messages saved up to v1.8.19 can carry a copy of the reply's signature on an earlier part than the one it covers. */
+function withSignaturesSentOnce(content: RequestPart[]): RequestPart[] {
+	return content.map((part, index) => {
+		if (part.type !== "text" || !part.signature) return part;
+		const isRepeated = content
+			.slice(index + 1)
+			.some((later) => later.type === "text" && later.signature === part.signature);
+		return isRepeated ? { type: "text", text: part.text } : part;
+	});
 }
 
 // ================================================================================
@@ -246,67 +186,5 @@ export function createErrorMessage(type: ErrorMessageType, personalityId: string
 		role: "model",
 		parts: [{ text: ERROR_MESSAGES[type] }],
 		personalityid: personalityId
-	};
-}
-
-// ================================================================================
-// SAFETY SETTINGS
-// ================================================================================
-
-import { HarmBlockThreshold, HarmCategory } from "@google/genai";
-
-/**
- * Default safety settings with all filters disabled.
- * Used for chat title generation where we need unrestricted responses.
- */
-export const UNRESTRICTED_SAFETY_SETTINGS = [
-	{ category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.OFF },
-	{ category: HarmCategory.HARM_CATEGORY_CIVIC_INTEGRITY, threshold: HarmBlockThreshold.OFF },
-	{ category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.OFF },
-	{ category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.OFF },
-	{ category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.OFF }
-] as const;
-
-// ================================================================================
-// TEXT EXTRACTION
-// ================================================================================
-
-import type { TextAndThinking } from "../types/Message";
-
-/**
- * Extracts text and thinking content from a Gemini API response payload.
- * Handles both standard responses and decensored fallback responses.
- */
-export function extractTextAndThinkingFromResponse(payload: any): TextAndThinking {
-	// Handle decensored fallback format
-	if (payload && typeof payload === "object" && payload.decensored) {
-		return {
-			text: (payload.text ?? "").toString(),
-			thinking: (payload.reasoning ?? "").toString()
-		};
-	}
-
-	// Handle standard Gemini response format
-	const parts = payload?.candidates?.[0]?.content?.parts;
-	if (Array.isArray(parts)) {
-		let thinking = "";
-		let text = "";
-		for (const part of parts) {
-			if (part?.thought && part?.text) {
-				thinking += part.text;
-			} else if (part?.text) {
-				text += part.text;
-			}
-		}
-		return {
-			text: text || (payload?.text ?? "").toString(),
-			thinking
-		};
-	}
-
-	// Fallback for simple text response
-	return {
-		text: (payload?.text ?? "").toString(),
-		thinking: ""
 	};
 }
