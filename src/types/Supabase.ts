@@ -1,13 +1,10 @@
-import type { SubscriptionPurchaseType } from "./Price";
-
 export type SubscriptionTier = "free" | "pro" | "pro_plus" | "max" | "canceled";
 
 export interface UserSubscription {
 	id: string;
 	user_id: string;
 	status: string;
-	price_id: string | null;
-	price_lookup_key?: SubscriptionPurchaseType | string | null;
+	plan_id: string | null;
 	stripe_account?: "ysa-prod" | "zozoai-prod" | "manual" | null;
 	current_period_end?: string | number | null;
 	cancel_at_period_end?: boolean | null;
@@ -18,12 +15,14 @@ export interface UserSubscription {
 export interface ImageGenerationRecord {
 	user_id: string;
 	remaining_image_generations: number | null;
+	unlimited?: boolean;
 	[key: string]: unknown;
 }
 
 export interface MegaCreditsRecord {
 	user_id: string;
 	remaining_mega_credits: number | null;
+	unlimited?: boolean;
 	[key: string]: unknown;
 }
 

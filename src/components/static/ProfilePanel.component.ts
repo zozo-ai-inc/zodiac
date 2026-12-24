@@ -70,22 +70,29 @@ async function updateProfile(user: User): Promise<void> {
 	}
 }
 
-async function refreshSubscriptionAllowances(): Promise<void> {
+function formatBalance(balance: number | null | undefined, unlimited: boolean | undefined): string {
+	return unlimited ? "Unlimited" : (balance ?? 0).toString();
+}
+
+async function showCreditBalances(): Promise<void> {
 	const subscription = await supabaseService.getUserSubscription();
 	subscriptionTier = supabaseService.getSubscriptionTier(subscription);
 	const imageGenerationRecord = await supabaseService.getImageGenerationRecord();
 
-	ensuredRemainingImageGenerations.textContent =
-		subscriptionTier === "max" ? "Unlimited" : (imageGenerationRecord?.remaining_image_generations ?? 0).toString();
+	ensuredRemainingImageGenerations.textContent = formatBalance(
+		imageGenerationRecord?.remaining_image_generations,
+		imageGenerationRecord?.unlimited
+	);
 
-	if (subscriptionTier === "pro" || subscriptionTier === "pro_plus") {
-		const megaCreditsRecord = await supabaseService.getMegaCreditsRecord();
-		ensuredRemainingMegaCredits.textContent = (megaCreditsRecord?.remaining_mega_credits ?? 0).toString();
-	} else if (subscriptionTier === "max") {
-		ensuredRemainingMegaCredits.textContent = "Unlimited";
-	} else {
+	if (subscriptionTier === "free") {
 		ensuredRemainingMegaCredits.textContent = "—";
+		return;
 	}
+	const megaCreditsRecord = await supabaseService.getMegaCreditsRecord();
+	ensuredRemainingMegaCredits.textContent = formatBalance(
+		megaCreditsRecord?.remaining_mega_credits,
+		megaCreditsRecord?.unlimited
+	);
 }
 
 onAppEvent("profile-updated", (event) => {
@@ -99,25 +106,21 @@ onAppEvent("profile-updated", (event) => {
 onAppEvent("image-generation-record-refreshed", (event) => {
 	const { imageGenerationRecord } = event.detail;
 	if (imageGenerationRecord) {
-		ensuredRemainingImageGenerations.textContent =
-			subscriptionTier === "max"
-				? "Unlimited"
-				: (imageGenerationRecord.remaining_image_generations ?? 0).toString();
+		ensuredRemainingImageGenerations.textContent = formatBalance(
+			imageGenerationRecord.remaining_image_generations,
+			imageGenerationRecord.unlimited
+		);
 	}
 });
 
 onAppEvent("subscription-updated", (event) => {
 	subscriptionTier = event.detail.tier;
-	refreshSubscriptionAllowances().catch((error) =>
-		console.error("Failed to refresh subscription allowances:", error)
-	);
+	showCreditBalances().catch((error) => console.error("Failed to refresh credit balances:", error));
 });
 
 onAppEvent("generation-state-changed", (event) => {
 	if (!event.detail.anyGenerating) {
-		refreshSubscriptionAllowances().catch((error) =>
-			console.error("Failed to refresh subscription allowances:", error)
-		);
+		showCreditBalances().catch((error) => console.error("Failed to refresh credit balances:", error));
 	}
 });
 
@@ -269,7 +272,7 @@ changeEmailButton.addEventListener("click", () => {
 });
 
 void hydrateAccountEmail();
-refreshSubscriptionAllowances().catch((error) => console.error("Failed to hydrate subscription allowances:", error));
+showCreditBalances().catch((error) => console.error("Failed to load credit balances:", error));
 
 pfpChangeButton.addEventListener(
 	"click",

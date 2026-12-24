@@ -9,6 +9,7 @@ import {
 } from "../../services/Supabase.service";
 import { getChatModelDefinition } from "../../types/Models";
 import * as overlayService from "../../services/Overlay.service";
+import { getPlan } from "../../services/Plans.service";
 import { dispatchAppEvent } from "../../events";
 import {
 	hasGeminiApiKey,
@@ -36,6 +37,9 @@ const ensuredImageCreditsType = imageCreditsType;
 
 let imageCredits: number | null | undefined = undefined;
 let megaCredits: number | null | undefined = undefined;
+// Requests on an unlimited balance spend nothing, so there is nothing to show or to run out of.
+let hasUnlimitedImageCredits = false;
+let hasUnlimitedMegaCredits = false;
 let subscriptionTier: "free" | "pro" | "pro_plus" | "max" | "canceled" = "free";
 let isPopoverVisible = false;
 
@@ -67,6 +71,7 @@ window.addEventListener(
 	(event: any) =>
 		void (async () => {
 			const imageGenRecord = event.detail?.imageGenerationRecord;
+			hasUnlimitedImageCredits = imageGenRecord?.unlimited === true;
 			if (imageGenRecord) {
 				imageCredits = imageGenRecord.remaining_image_generations;
 			} else {
@@ -82,6 +87,7 @@ window.addEventListener(
 	(event: any) =>
 		void (async () => {
 			const imageGenRecord = event.detail?.imageGenerationRecord;
+			hasUnlimitedImageCredits = imageGenRecord?.unlimited === true;
 			if (!imageGenRecord) {
 				imageCredits = undefined;
 			} else {
@@ -142,7 +148,7 @@ window.addEventListener(
 );
 
 function selectedChatModelConsumesImageCredits(): boolean {
-	if (subscriptionTier === "free" || subscriptionTier === "max" || !shouldPreferPremiumEndpoint()) {
+	if (subscriptionTier === "free" || hasUnlimitedImageCredits || !shouldPreferPremiumEndpoint()) {
 		return false;
 	}
 
@@ -165,7 +171,7 @@ function getActiveImageRoute() {
 	const model = getActiveImageModel();
 	if (!model) return null;
 	return resolveImageModelRoute(model, shouldPreferPremiumImageEndpoint(), {
-		edgeCreditsAvailable: subscriptionTier === "max" || Number(imageCredits ?? 0) > 0,
+		edgeCreditsAvailable: hasUnlimitedImageCredits || Number(imageCredits ?? 0) > 0,
 		geminiKey: hasGeminiApiKey(),
 		openRouterKey: hasOpenRouterApiKey()
 	});
@@ -181,7 +187,7 @@ function getCompatibleActiveLoraCount(): number {
 
 function getAllowanceMode(): AllowanceMode {
 	if (isImageEditingActive() || isImageModeActive()) {
-		if (subscriptionTier === "max") return null;
+		if (hasUnlimitedImageCredits) return null;
 		return getActiveImageRoute()?.route === "edge" ? "image" : null;
 	}
 
@@ -197,7 +203,7 @@ function getAllowanceMode(): AllowanceMode {
 		return "image";
 	}
 
-	if (modelDefinition?.mega && (subscriptionTier === "pro" || subscriptionTier === "pro_plus")) {
+	if (modelDefinition?.mega && subscriptionTier !== "free" && !hasUnlimitedMegaCredits) {
 		return "mega";
 	}
 
@@ -208,6 +214,7 @@ async function refreshSupplementalAllowanceState(): Promise<void> {
 	const currentUser = await getCurrentUser();
 	if (!currentUser) {
 		megaCredits = undefined;
+		hasUnlimitedMegaCredits = false;
 		subscriptionTier = "free";
 		updateImageCreditsLabelVisibility();
 		renderLabel();
@@ -217,11 +224,13 @@ async function refreshSupplementalAllowanceState(): Promise<void> {
 	const subscription = await getUserSubscription();
 	subscriptionTier = getSubscriptionTier(subscription);
 
-	if (subscriptionTier === "pro" || subscriptionTier === "pro_plus") {
+	if (subscriptionTier === "free") {
+		megaCredits = undefined;
+		hasUnlimitedMegaCredits = false;
+	} else {
 		const megaCreditsRecord = await getMegaCreditsRecord();
 		megaCredits = megaCreditsRecord?.remaining_mega_credits ?? 0;
-	} else {
-		megaCredits = undefined;
+		hasUnlimitedMegaCredits = megaCreditsRecord?.unlimited === true;
 	}
 
 	updateImageCreditsLabelVisibility();
@@ -283,7 +292,7 @@ function checkAndDispatchInsufficientCreditsState(): void {
 		dispatchAppEvent("composer-allowance-blocked", {
 			blocked: hasInsufficientMegaCredits(),
 			title: "Insufficient Mega Credits",
-			text: "This model costs 1 Mega Credit per request. Choose another model or upgrade to Max for unlimited Mega access."
+			text: `This model costs 1 Mega Credit per request. Choose another model${getPlan("max")?.forSale ? " or upgrade to Max for unlimited Mega access" : ""}.`
 		});
 		return;
 	}
