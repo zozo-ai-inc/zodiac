@@ -19,7 +19,8 @@ export default defineConfig(
 			"playwright-report/**",
 			"test-results/**",
 			"TASK_PROGRESS.md",
-			"src/types/database.types.ts"
+			"src/types/database.types.ts",
+			"src/backend-contract/**"
 		]
 	},
 	eslint.configs.recommended,

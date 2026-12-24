@@ -19,6 +19,7 @@ npm run build          # Type-check + production build
 npm test               # Type-check + Vitest
 npm run test:e2e       # Playwright
 npm run sync-db-types  # Regenerate src/types/database.types.ts after schema changes
+npm run sync-backend-contract  # Regenerate src/backend-contract/ from a zozo-edge checkout
 ```
 
 - `src/main.ts` runs the domain migration, then [src/app.ts](src/app.ts) initializes services in dependency order and eager-loads `components/static/*`.
@@ -41,6 +42,7 @@ These apply even outside release work. The full process is in [docs/RELEASING.md
 ## Conventions
 
 - **Abstractions:** do not add getters or helpers around simple exported arrays, constants, or property access. Write `IMAGE_MODELS.find((model) => model.id === selectedModel)?.maxInputImages` at the call site. Add service getters only for real complexity such as async state, caching, persistence, authorization, or shared normalization.
+- **Model catalog:** which models the app offers is decided in zozo-edge and fetched from its `get-model-catalog` function, so models are added, changed and retired there, not here. `ModelCatalog.service.ts` starts the app on the cached catalog or the bundled one in `src/backend-contract/`, then applies the fetched one and dispatches `model-catalog-updated`. `CHAT_MODELS` and the `DEFAULT_*` models are live exports: read them where they are used, never into a module-level constant, and rebuild anything rendered from them on that event. Before replacing a saved pick the catalog does not list, go through `holdModelPick`. Refresh the bundled copy with `npm run sync-backend-contract` as part of a release.
 - **Cross-component communication:** use `CustomEvent` on `window` or `document`, which also avoids circular imports. To open settings, dispatch `open-settings` (optionally with a `page`) instead of clicking its DOM controls.
 - **Dexie migrations:** schema versions in `Db.service.ts` are additive. Use `.upgrade()` for data migrations.
 - **Subscription entitlements:** when plan allowance amounts change, preserve allowances already granted for the current window and apply new amounts at the next period unless the user explicitly requests otherwise. New subscriptions get the current configuration immediately. Cancellation and tier switches follow the active subscription state.

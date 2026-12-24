@@ -1,10 +1,14 @@
 import type { Page, Route } from "@playwright/test";
 
+import { BUNDLED_MODEL_CATALOG } from "../../../src/backend-contract/bundled-model-catalog";
+
 declare global {
 	interface Window {
 		importModule<T = unknown>(path: string): Promise<T>;
 	}
 }
+
+const MODEL_CATALOG_PATH = "/functions/v1/get-model-catalog";
 
 type MockOpenRouterResponse = {
 	text: string;
@@ -71,6 +75,12 @@ export async function stubExternalTraffic(page: Page, openRouterResponses: MockO
 			return;
 		}
 
+		// Unavailable, so tests run on the bundled catalog and never on what the live backend offers today.
+		if (url.pathname === MODEL_CATALOG_PATH) {
+			await route.fulfill({ status: 503, headers: { "access-control-allow-origin": "*" }, body: "" });
+			return;
+		}
+
 		if (["www.googletagmanager.com", "cdn.jsdelivr.net", "cdnjs.cloudflare.com"].includes(url.hostname)) {
 			await fulfillStaticExternal(route);
 			return;
@@ -78,6 +88,26 @@ export async function stubExternalTraffic(page: Page, openRouterResponses: MockO
 
 		await route.continue();
 	});
+}
+
+type JsonCatalog = Record<string, any>;
+
+/** Answers the catalog request with the bundled catalog as changed by the test. Call it after stubExternalTraffic. */
+export async function serveModelCatalog(page: Page, change: (catalog: JsonCatalog) => void): Promise<void> {
+	const catalog = JSON.parse(JSON.stringify(BUNDLED_MODEL_CATALOG)) as JsonCatalog;
+	change(catalog);
+	await page.route(`**${MODEL_CATALOG_PATH}`, (route) =>
+		route.fulfill({
+			status: 200,
+			contentType: "application/json",
+			headers: { "access-control-allow-origin": "*" },
+			body: JSON.stringify(catalog)
+		})
+	);
+}
+
+export async function takeModelCatalogDown(page: Page): Promise<void> {
+	await page.unroute(`**${MODEL_CATALOG_PATH}`);
 }
 
 export async function seedLocalSettings(page: Page): Promise<void> {

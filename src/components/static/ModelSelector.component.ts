@@ -7,10 +7,12 @@ import {
 	getAccessibleChatModels,
 	getDefaultChatModel,
 	getValidChatModel,
+	isKnownChatModel,
 	type ChatModelDefinition,
 	type ChatModelAccess
 } from "../../types/Models";
 import { SETTINGS_STORAGE_KEYS } from "../../constants/SettingsStorageKeys";
+import { holdModelPick, takeHeldModelPick } from "../../utils/heldModelPicks";
 
 export const modelSelect = document.querySelector<HTMLSelectElement>("#selectedModel");
 const geminiApiKeyInput = document.querySelector<HTMLInputElement>("#apiKeyInput");
@@ -65,9 +67,12 @@ function setOptGroup(label: string, options: ChatModelDefinition[]): HTMLOptGrou
 	return optGroup;
 }
 
-export function refreshModelSelectorOptions(): void {
+export function refreshModelSelectorOptions(heldPick: string | null = null): void {
 	const access = buildAccess();
-	const currentValue = ensuredModelSelect.value || localStorage.getItem(SETTINGS_STORAGE_KEYS.MODEL) || "";
+	const savedPick = localStorage.getItem(SETTINGS_STORAGE_KEYS.MODEL) || "";
+	const currentValue = heldPick || ensuredModelSelect.value || savedPick;
+	const isSavedPickHeld =
+		savedPick !== "" && !isKnownChatModel(savedPick) && holdModelPick(SETTINGS_STORAGE_KEYS.MODEL, savedPick);
 	const available = getAccessibleChatModels(access);
 
 	ensuredModelSelect.replaceChildren();
@@ -107,7 +112,10 @@ export function refreshModelSelectorOptions(): void {
 	ensuredModelSelect.disabled = false;
 	ensuredModelSelect.value = getValidChatModel(currentValue, access) || getDefaultChatModel(access);
 
-	if (ensuredModelSelect.value !== currentValue) {
+	if (isSavedPickHeld) {
+		// Only shows the stand-in: "change" would save it over the pick.
+		dispatchDocumentEvent("chat-model-changed", { model: ensuredModelSelect.value });
+	} else if (ensuredModelSelect.value !== currentValue || heldPick) {
 		ensuredModelSelect.dispatchEvent(new Event("change", { bubbles: true }));
 	}
 }
@@ -122,11 +130,12 @@ export const createChatModelChangedEvent = () =>
 	);
 
 ensuredModelSelect.addEventListener("change", () => {
+	takeHeldModelPick(SETTINGS_STORAGE_KEYS.MODEL);
 	dispatchDocumentEvent("chat-model-changed", { model: ensuredModelSelect.value });
 });
 
-ensuredGeminiApiKeyInput.addEventListener("input", refreshModelSelectorOptions);
-ensuredOpenRouterApiKeyInput.addEventListener("input", refreshModelSelectorOptions);
+ensuredGeminiApiKeyInput.addEventListener("input", () => refreshModelSelectorOptions());
+ensuredOpenRouterApiKeyInput.addEventListener("input", () => refreshModelSelectorOptions());
 
 onAppEvent("auth-state-changed", (event) => {
 	const tier = getSubscriptionTier(event.detail.subscription ?? null);
@@ -138,7 +147,14 @@ onAppEvent("premium-endpoint-preference-changed", () => {
 	refreshModelSelectorOptions();
 });
 
+onAppEvent("model-catalog-updated", () => {
+	refreshModelSelectorOptions(takeHeldModelPick(SETTINGS_STORAGE_KEYS.MODEL));
+	// What the selected model supports can have changed even when the selection has not.
+	dispatchDocumentEvent("chat-model-changed", { model: ensuredModelSelect.value });
+});
+
 onAppEvent("settings-loaded-from-storage", () => {
+	takeHeldModelPick(SETTINGS_STORAGE_KEYS.MODEL);
 	refreshModelSelectorOptions();
 	dispatchDocumentEvent("chat-model-changed", { model: ensuredModelSelect.value });
 });

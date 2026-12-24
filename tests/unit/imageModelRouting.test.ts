@@ -1,12 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import { ImageModelProvider, ImagePromptType, type ImageModelDefinition } from "../../src/types/ImageModels";
-import { ImageModelId } from "../../src/types/ImageModels";
 import { resolveImageModelRoute, type ImageRouteAvailability } from "../../src/utils/imageModelRouting";
 
 function makeModel(providers: ImageModelProvider[]): ImageModelDefinition {
 	return {
-		id: ImageModelId.ILLUSTRIOUS,
+		id: "test-model",
 		label: "Test model",
 		providers,
 		generation: true,

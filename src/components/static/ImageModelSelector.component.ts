@@ -1,20 +1,12 @@
-import { IMAGE_MODELS } from "../../constants/ImageModels";
+import { SETTINGS_STORAGE_KEYS } from "../../constants/SettingsStorageKeys";
 import { isImageGenerationAvailable } from "../../services/Supabase.service";
 import { onAppEvent } from "../../events";
+import { bindImageModelSelect } from "../../utils/imageModelSelect";
 
 const imageModelSelector = document.querySelector<HTMLSelectElement>("#selectedImageModel")!;
 if (!imageModelSelector) {
 	console.error("Image model selector component initialization failed");
 	throw new Error("Missing DOM element: #selectedImageModel");
-}
-
-function populateImageModelOptions(): void {
-	for (const model of IMAGE_MODELS.filter((candidate) => candidate.generation)) {
-		const option = document.createElement("option");
-		option.value = model.id;
-		option.textContent = model.label;
-		imageModelSelector.append(option);
-	}
 }
 
 async function updateImageModelSelectorState() {
@@ -36,7 +28,7 @@ async function updateImageModelSelectorState() {
 	}
 }
 
-populateImageModelOptions();
+bindImageModelSelect(imageModelSelector, "generation", SETTINGS_STORAGE_KEYS.IMAGE_MODEL);
 
 // Update state on initialization
 void updateImageModelSelectorState();

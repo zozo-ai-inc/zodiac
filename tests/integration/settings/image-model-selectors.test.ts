@@ -9,6 +9,7 @@ vi.mock("../../../src/services/Supabase.service", () => ({
 }));
 
 vi.mock("../../../src/services/Sync.service", () => ({
+	SETTINGS_PUSH_DEBOUNCE_MS: 0,
 	queueSettingsPush: vi.fn()
 }));
 
@@ -52,7 +53,7 @@ describe("image model selectors", () => {
 		}
 	});
 
-	it("populates empty image model selects from TypeScript definitions", async () => {
+	it("populates empty image model selects from the model catalog", async () => {
 		await import("../../../src/components/static/ImageModelSelector.component");
 		await import("../../../src/components/static/ImageEditModelSelector.component");
 
@@ -81,7 +82,7 @@ describe("image model selectors", () => {
 		);
 	});
 
-	it("normalizes stale saved image model settings to available options", async () => {
+	it("replaces unknown saved image models on screen, and in storage once a fresh catalog confirms they are gone", async () => {
 		localStorage.setItem(SETTINGS_STORAGE_KEYS.IMAGE_MODEL, "missing-generation-model");
 		localStorage.setItem(SETTINGS_STORAGE_KEYS.IMAGE_EDIT_MODEL, "missing-editing-model");
 
@@ -95,8 +96,71 @@ describe("image model selectors", () => {
 		expect(document.querySelector<HTMLSelectElement>("#selectedImageEditingModel")?.value).toBe(
 			DEFAULT_IMAGE_EDIT_MODEL
 		);
+		// They could be models that this catalog is too old to list.
+		expect(localStorage.getItem(SETTINGS_STORAGE_KEYS.IMAGE_MODEL)).toBe("missing-generation-model");
+		expect(localStorage.getItem(SETTINGS_STORAGE_KEYS.IMAGE_EDIT_MODEL)).toBe("missing-editing-model");
+
+		const { markCatalogFresh } = await import("../../../src/utils/heldModelPicks");
+		markCatalogFresh();
+		settingsService.loadSettings();
+
 		expect(localStorage.getItem(SETTINGS_STORAGE_KEYS.IMAGE_MODEL)).toBe(DEFAULT_IMAGE_MODEL);
 		expect(localStorage.getItem(SETTINGS_STORAGE_KEYS.IMAGE_EDIT_MODEL)).toBe(DEFAULT_IMAGE_EDIT_MODEL);
+	});
+
+	it("selects and saves held image models once the catalog lists them", async () => {
+		localStorage.setItem(SETTINGS_STORAGE_KEYS.IMAGE_MODEL, "example/new-image-model");
+		localStorage.setItem(SETTINGS_STORAGE_KEYS.IMAGE_EDIT_MODEL, "example/new-image-model");
+		await import("../../../src/components/static/ImageModelSelector.component");
+		await import("../../../src/components/static/ImageEditModelSelector.component");
+		const settingsService = await import("../../../src/services/Settings.service");
+		settingsService.initialize();
+		// Saving any other setting writes the models shown on screen.
+		settingsService.saveSettings();
+
+		const { applyImageCatalog } = await import("../../../src/constants/ImageModels");
+		const { BUNDLED_MODEL_CATALOG } = await import("../../../src/backend-contract/bundled-model-catalog");
+		const { markCatalogFresh } = await import("../../../src/utils/heldModelPicks");
+		applyImageCatalog({
+			...BUNDLED_MODEL_CATALOG.images,
+			models: [
+				...BUNDLED_MODEL_CATALOG.images.models,
+				{
+					id: "example/new-image-model",
+					label: "New Image Model",
+					providers: ["EDGE"],
+					generation: true,
+					editing: true,
+					promptType: "SEMANTIC",
+					maxInputImages: 2
+				}
+			]
+		});
+		markCatalogFresh();
+		window.dispatchEvent(new Event("model-catalog-updated"));
+
+		for (const [selector, storageKey] of [
+			["#selectedImageModel", SETTINGS_STORAGE_KEYS.IMAGE_MODEL],
+			["#selectedImageEditingModel", SETTINGS_STORAGE_KEYS.IMAGE_EDIT_MODEL]
+		]) {
+			expect(document.querySelector<HTMLSelectElement>(selector)?.value).toBe("example/new-image-model");
+			expect(localStorage.getItem(storageKey)).toBe("example/new-image-model");
+		}
+	});
+
+	it("lets a pick that sync brings in take the place of a held one", async () => {
+		localStorage.setItem(SETTINGS_STORAGE_KEYS.IMAGE_MODEL, "example/new-image-model");
+		await import("../../../src/components/static/ImageModelSelector.component");
+		const settingsService = await import("../../../src/services/Settings.service");
+		settingsService.loadSettings();
+
+		localStorage.setItem(SETTINGS_STORAGE_KEYS.IMAGE_MODEL, "seedream-4-5");
+		settingsService.loadSettings();
+		const { markCatalogFresh } = await import("../../../src/utils/heldModelPicks");
+		markCatalogFresh();
+		window.dispatchEvent(new Event("model-catalog-updated"));
+
+		expect(document.querySelector<HTMLSelectElement>("#selectedImageModel")?.value).toBe("seedream-4-5");
 	});
 
 	it("keeps dedicated image model settings restored by sync", async () => {

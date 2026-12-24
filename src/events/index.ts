@@ -8,7 +8,6 @@
 import type { Session } from "@supabase/supabase-js";
 import type { SubscriptionTier, UserSubscription, ImageGenerationRecord } from "../types/Supabase";
 import type { User } from "../types/User";
-import type { ChatModel } from "../types/Models";
 import type { DbChat } from "../types/Chat";
 
 // ================================================================================
@@ -120,7 +119,12 @@ export interface GroupChatTypingChangedDetail {
 // --- Model & Settings Events ---
 
 export interface ChatModelChangedDetail {
-	model: ChatModel | string;
+	model: string;
+}
+
+/** The catalog was refreshed: lists built from it have to be rebuilt, and held model picks can be resolved. */
+export interface ModelCatalogUpdatedDetail {
+	// No detail payload - listeners should read the current catalog
 }
 
 export interface ThinkingToggledDetail {
@@ -282,6 +286,7 @@ export const EventNames = {
 
 	// Model & Settings
 	CHAT_MODEL_CHANGED: "chat-model-changed",
+	MODEL_CATALOG_UPDATED: "model-catalog-updated",
 	THINKING_TOGGLED: "thinking-toggled",
 	EDIT_MODEL_CHANGED: "edit-model-changed",
 	PREMIUM_ENDPOINT_PREFERENCE_CHANGED: "premium-endpoint-preference-changed",
@@ -363,6 +368,7 @@ export interface AppEventMap {
 
 	// Model & Settings
 	[EventNames.CHAT_MODEL_CHANGED]: ChatModelChangedDetail;
+	[EventNames.MODEL_CATALOG_UPDATED]: ModelCatalogUpdatedDetail;
 	[EventNames.THINKING_TOGGLED]: ThinkingToggledDetail;
 	[EventNames.EDIT_MODEL_CHANGED]: EditModelChangedDetail;
 	[EventNames.PREMIUM_ENDPOINT_PREFERENCE_CHANGED]: PremiumEndpointPreferenceChangedDetail;
