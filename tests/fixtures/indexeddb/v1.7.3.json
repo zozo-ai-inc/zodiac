@@ -1,0 +1,848 @@
+{
+ "recordedWith": "v1.7.3",
+ "schemaVersion": 17,
+ "stores": {
+  "chats": "id, title, timestamp, content, lastModified",
+  "personalities": "id, name, image, prompt, aggressiveness, sensuality, independence, nsfw, internetEnabled, roleplayEnabled, toneExamples, tags, category, syncedFrom, version, localModifications, dateAdded, lastModified"
+ },
+ "tables": {
+  "chats": [
+   {
+    "id": "3889c414-8ab3-499e-bc6c-d0c011743019",
+    "title": "Openrouter chat",
+    "timestamp": 1798073296357,
+    "content": [
+     {
+      "role": "model",
+      "parts": [
+       {
+        "text": "__personality_marker__|10000000-0000-4000-8000-00000000000a|2026-12-24T00:48:16.360Z"
+       }
+      ],
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "hidden": true
+     },
+     {
+      "role": "user",
+      "parts": [
+       {
+        "text": "Good evening, Ada",
+        "attachments": {
+         "$fileList": []
+        }
+       }
+      ],
+      "debugInfo": {
+       "mode": "normal",
+       "premiumEndpointEnabled": false,
+       "requestSlug": {
+        "$undefined": true
+       },
+       "requestSlugs": {
+        "$undefined": true
+       },
+       "chatSettings": {
+        "model": "openai/gpt-5.4",
+        "maxOutputTokens": 1000,
+        "temperature": 0.6,
+        "streamResponses": true,
+        "thinkingEnabled": true,
+        "thinkingBudget": 500
+       },
+       "modeSettings": {
+        "requestModel": "openai/gpt-5.4"
+       }
+      }
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "parts": [
+       {
+        "text": "Good evening.\n\n```js\nlet a = 1;\n```",
+        "thoughtSignature": {
+         "$undefined": true
+        }
+       }
+      ],
+      "groundingContent": "",
+      "thinking": "They greeted me.",
+      "generatedImages": {
+       "$undefined": true
+      },
+      "originModel": "openai/gpt-5.4"
+     },
+     {
+      "role": "user",
+      "parts": [
+       {
+        "text": "Look at this",
+        "attachments": {
+         "$fileList": [
+          {
+           "$file": {
+            "name": "notes.txt",
+            "type": "text/plain",
+            "lastModified": 1700000000000,
+            "base64": "VGhlIGxhbXAgaXMgYmx1ZS4="
+           }
+          },
+          {
+           "$file": {
+            "name": "lamp.png",
+            "type": "image/png",
+            "lastModified": 1700000001000,
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+           }
+          }
+         ]
+        }
+       }
+      ],
+      "debugInfo": {
+       "mode": "normal",
+       "premiumEndpointEnabled": false,
+       "requestSlug": {
+        "$undefined": true
+       },
+       "requestSlugs": {
+        "$undefined": true
+       },
+       "chatSettings": {
+        "model": "openai/gpt-5.4",
+        "maxOutputTokens": 1000,
+        "temperature": 0.6,
+        "streamResponses": true,
+        "thinkingEnabled": true,
+        "thinkingBudget": 500
+       },
+       "modeSettings": {
+        "requestModel": "openai/gpt-5.4"
+       }
+      }
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "parts": [
+       {
+        "text": "A blue lamp.",
+        "thoughtSignature": {
+         "$undefined": true
+        }
+       }
+      ],
+      "groundingContent": "",
+      "thinking": "Image.",
+      "generatedImages": {
+       "$undefined": true
+      },
+      "originModel": "openai/gpt-5.4"
+     },
+     {
+      "role": "model",
+      "parts": [
+       {
+        "text": "__personality_marker__|10000000-0000-4000-8000-00000000000b|2026-12-24T00:48:16.498Z"
+       }
+      ],
+      "personalityid": "10000000-0000-4000-8000-00000000000b",
+      "hidden": true
+     },
+     {
+      "role": "user",
+      "parts": [
+       {
+        "text": "And you, Bo?",
+        "attachments": {
+         "$fileList": []
+        }
+       }
+      ],
+      "debugInfo": {
+       "mode": "normal",
+       "premiumEndpointEnabled": false,
+       "requestSlug": {
+        "$undefined": true
+       },
+       "requestSlugs": {
+        "$undefined": true
+       },
+       "chatSettings": {
+        "model": "openai/gpt-5.4",
+        "maxOutputTokens": 1000,
+        "temperature": 0.6,
+        "streamResponses": true,
+        "thinkingEnabled": true,
+        "thinkingBudget": 500
+       },
+       "modeSettings": {
+        "requestModel": "openai/gpt-5.4"
+       }
+      }
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000b",
+      "parts": [
+       {
+        "text": "Ahoy!",
+        "thoughtSignature": {
+         "$undefined": true
+        }
+       }
+      ],
+      "groundingContent": "",
+      "thinking": {
+       "$undefined": true
+      },
+      "generatedImages": {
+       "$undefined": true
+      },
+      "originModel": "openai/gpt-5.4"
+     },
+     {
+      "role": "user",
+      "parts": [
+       {
+        "text": "This one fails",
+        "attachments": {
+         "$fileList": []
+        }
+       }
+      ],
+      "debugInfo": {
+       "mode": "normal",
+       "premiumEndpointEnabled": false,
+       "requestSlug": {
+        "$undefined": true
+       },
+       "requestSlugs": {
+        "$undefined": true
+       },
+       "chatSettings": {
+        "model": "openai/gpt-5.4",
+        "maxOutputTokens": 1000,
+        "temperature": 0.6,
+        "streamResponses": true,
+        "thinkingEnabled": true,
+        "thinkingBudget": 500
+       },
+       "modeSettings": {
+        "requestModel": "openai/gpt-5.4"
+       }
+      }
+     },
+     {
+      "role": "model",
+      "parts": [
+       {
+        "text": "Error: Unable to get a response from the AI. Please try again by regenerating the response."
+       }
+      ],
+      "personalityid": "10000000-0000-4000-8000-00000000000b",
+      "originModel": "openai/gpt-5.4"
+     },
+     {
+      "role": "user",
+      "parts": [
+       {
+        "text": "This one is stopped",
+        "attachments": {
+         "$fileList": []
+        }
+       }
+      ],
+      "debugInfo": {
+       "mode": "normal",
+       "premiumEndpointEnabled": false,
+       "requestSlug": {
+        "$undefined": true
+       },
+       "requestSlugs": {
+        "$undefined": true
+       },
+       "chatSettings": {
+        "model": "openai/gpt-5.4",
+        "maxOutputTokens": 1000,
+        "temperature": 0.6,
+        "streamResponses": true,
+        "thinkingEnabled": true,
+        "thinkingBudget": 500
+       },
+       "modeSettings": {
+        "requestModel": "openai/gpt-5.4"
+       }
+      }
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000b",
+      "parts": [
+       {
+        "text": "I was about to say",
+        "thoughtSignature": {
+         "$undefined": true
+        }
+       }
+      ],
+      "groundingContent": "",
+      "thinking": {
+       "$undefined": true
+      },
+      "generatedImages": {
+       "$undefined": true
+      },
+      "interrupted": true,
+      "originModel": "openai/gpt-5.4"
+     }
+    ],
+    "lastModified": {
+     "$date": "2026-12-24T00:48:16.943Z"
+    }
+   },
+   {
+    "id": "3ca5230a-a5f0-46ca-aa9e-2aca89e99725",
+    "title": "Picture chat",
+    "timestamp": 1798073297915,
+    "content": [
+     {
+      "role": "model",
+      "parts": [
+       {
+        "text": "__personality_marker__|10000000-0000-4000-8000-00000000000a|2026-12-24T00:48:17.917Z"
+       }
+      ],
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "hidden": true
+     },
+     {
+      "role": "user",
+      "parts": [
+       {
+        "text": "First, hello",
+        "attachments": {
+         "$fileList": []
+        }
+       }
+      ],
+      "debugInfo": {
+       "mode": "normal",
+       "premiumEndpointEnabled": false,
+       "requestSlug": {
+        "$undefined": true
+       },
+       "requestSlugs": {
+        "$undefined": true
+       },
+       "chatSettings": {
+        "model": "openai/gpt-5.4",
+        "maxOutputTokens": 1000,
+        "temperature": 0.6,
+        "streamResponses": false,
+        "thinkingEnabled": true,
+        "thinkingBudget": 500
+       },
+       "modeSettings": {
+        "requestModel": "openai/gpt-5.4"
+       }
+      }
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "parts": [
+       {
+        "text": "Hello.",
+        "thoughtSignature": {
+         "$undefined": true
+        }
+       }
+      ],
+      "groundingContent": "",
+      "thinking": {
+       "$undefined": true
+      },
+      "generatedImages": {
+       "$undefined": true
+      },
+      "originModel": "openai/gpt-5.4"
+     }
+    ],
+    "lastModified": {
+     "$date": "2026-12-24T00:48:17.924Z"
+    }
+   },
+   {
+    "id": "a05df109-dbcb-45d5-aa4c-27d98b3c9327",
+    "title": "Group: Ada, Bo",
+    "timestamp": 1798073297008,
+    "content": [
+     {
+      "role": "model",
+      "personalityid": "__narrator__",
+      "parts": [
+       {
+        "text": "Thunder rolls over the deck."
+       }
+      ],
+      "roundIndex": 1,
+      "originModel": "gemini-3-flash-preview",
+      "debugInfo": {
+       "mode": "normal",
+       "premiumEndpointEnabled": false,
+       "requestSlug": {
+        "$undefined": true
+       },
+       "requestSlugs": {
+        "$undefined": true
+       },
+       "chatSettings": {
+        "model": "openai/gpt-5.4",
+        "maxOutputTokens": 1000,
+        "temperature": 0.6,
+        "streamResponses": false,
+        "thinkingEnabled": true,
+        "thinkingBudget": 500
+       },
+       "modeSettings": {
+        "requestModel": "openai/gpt-5.4"
+       }
+      }
+     },
+     {
+      "role": "user",
+      "parts": [
+       {
+        "text": "Hold on!",
+        "attachments": {
+         "$fileList": []
+        }
+       }
+      ],
+      "roundIndex": 1,
+      "debugInfo": {
+       "mode": "normal",
+       "premiumEndpointEnabled": false,
+       "requestSlug": {
+        "$undefined": true
+       },
+       "requestSlugs": {
+        "$undefined": true
+       },
+       "chatSettings": {
+        "model": "openai/gpt-5.4",
+        "maxOutputTokens": 1000,
+        "temperature": 0.6,
+        "streamResponses": false,
+        "thinkingEnabled": true,
+        "thinkingBudget": 500
+       },
+       "modeSettings": {
+        "requestModel": "openai/gpt-5.4"
+       }
+      }
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "parts": [
+       {
+        "text": "We should fix the clock."
+       }
+      ],
+      "thinking": "My turn.",
+      "roundIndex": 1,
+      "originModel": "openai/gpt-5.4",
+      "debugInfo": {
+       "mode": "normal",
+       "premiumEndpointEnabled": false,
+       "requestSlug": {
+        "$undefined": true
+       },
+       "requestSlugs": {
+        "$undefined": true
+       },
+       "chatSettings": {
+        "model": "openai/gpt-5.4",
+        "maxOutputTokens": 1000,
+        "temperature": 0.6,
+        "streamResponses": false,
+        "thinkingEnabled": true,
+        "thinkingBudget": 500
+       },
+       "modeSettings": {
+        "requestModel": "openai/gpt-5.4"
+       }
+      }
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000b",
+      "hidden": true,
+      "roundIndex": 1,
+      "parts": [
+       {
+        "text": "__ai_skip_turn__"
+       }
+      ]
+     },
+     {
+      "role": "model",
+      "personalityid": "__narrator__",
+      "parts": [
+       {
+        "text": "The mast creaks."
+       }
+      ],
+      "roundIndex": 1,
+      "originModel": "gemini-3-flash-preview",
+      "debugInfo": {
+       "mode": "normal",
+       "premiumEndpointEnabled": false,
+       "requestSlug": {
+        "$undefined": true
+       },
+       "requestSlugs": {
+        "$undefined": true
+       },
+       "chatSettings": {
+        "model": "openai/gpt-5.4",
+        "maxOutputTokens": 1000,
+        "temperature": 0.6,
+        "streamResponses": false,
+        "thinkingEnabled": true,
+        "thinkingBudget": 500
+       },
+       "modeSettings": {
+        "requestModel": "openai/gpt-5.4"
+       }
+      }
+     },
+     {
+      "role": "user",
+      "hidden": true,
+      "roundIndex": 2,
+      "parts": [
+       {
+        "text": "__user_skip_turn__"
+       }
+      ]
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "parts": [
+       {
+        "text": "Tick."
+       }
+      ],
+      "thinking": "My turn.",
+      "roundIndex": 2,
+      "originModel": "openai/gpt-5.4",
+      "debugInfo": {
+       "mode": "normal",
+       "premiumEndpointEnabled": false,
+       "requestSlug": {
+        "$undefined": true
+       },
+       "requestSlugs": {
+        "$undefined": true
+       },
+       "chatSettings": {
+        "model": "openai/gpt-5.4",
+        "maxOutputTokens": 1000,
+        "temperature": 0.6,
+        "streamResponses": false,
+        "thinkingEnabled": true,
+        "thinkingBudget": 500
+       },
+       "modeSettings": {
+        "requestModel": "openai/gpt-5.4"
+       }
+      }
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000b",
+      "parts": [
+       {
+        "text": "Aye!"
+       }
+      ],
+      "thinking": "My turn.",
+      "roundIndex": 2,
+      "originModel": "openai/gpt-5.4",
+      "debugInfo": {
+       "mode": "normal",
+       "premiumEndpointEnabled": false,
+       "requestSlug": {
+        "$undefined": true
+       },
+       "requestSlugs": {
+        "$undefined": true
+       },
+       "chatSettings": {
+        "model": "openai/gpt-5.4",
+        "maxOutputTokens": 1000,
+        "temperature": 0.6,
+        "streamResponses": false,
+        "thinkingEnabled": true,
+        "thinkingBudget": 500
+       },
+       "modeSettings": {
+        "requestModel": "openai/gpt-5.4"
+       }
+      }
+     },
+     {
+      "role": "model",
+      "personalityid": "__narrator__",
+      "parts": [
+       {
+        "text": "Dawn breaks."
+       }
+      ],
+      "roundIndex": 2,
+      "originModel": "gemini-3-flash-preview",
+      "debugInfo": {
+       "mode": "normal",
+       "premiumEndpointEnabled": false,
+       "requestSlug": {
+        "$undefined": true
+       },
+       "requestSlugs": {
+        "$undefined": true
+       },
+       "chatSettings": {
+        "model": "openai/gpt-5.4",
+        "maxOutputTokens": 1000,
+        "temperature": 0.6,
+        "streamResponses": false,
+        "thinkingEnabled": true,
+        "thinkingBudget": 500
+       },
+       "modeSettings": {
+        "requestModel": "openai/gpt-5.4"
+       }
+      }
+     }
+    ],
+    "lastModified": {
+     "$date": "2026-12-24T00:48:17.101Z"
+    },
+    "groupChat": {
+     "mode": "rpg",
+     "participantIds": [
+      "10000000-0000-4000-8000-00000000000a",
+      "10000000-0000-4000-8000-00000000000b"
+     ],
+     "rpg": {
+      "turnOrder": [
+       "user",
+       "10000000-0000-4000-8000-00000000000a",
+       "10000000-0000-4000-8000-00000000000b"
+      ],
+      "scenarioPrompt": "A storm at sea",
+      "narratorEnabled": true
+     }
+    }
+   },
+   {
+    "id": "dea13678-e441-486d-bce3-53c7c1a00144",
+    "title": "Group: Ada, Bo",
+    "timestamp": 1798073297108,
+    "content": [],
+    "lastModified": {
+     "$undefined": true
+    },
+    "groupChat": {
+     "mode": "dynamic",
+     "participantIds": [
+      "10000000-0000-4000-8000-00000000000a",
+      "10000000-0000-4000-8000-00000000000b"
+     ],
+     "dynamic": {
+      "maxMessageGuardById": {
+       "10000000-0000-4000-8000-00000000000a": 3,
+       "10000000-0000-4000-8000-00000000000b": 3
+      },
+      "allowPings": true
+     }
+    }
+   },
+   {
+    "id": "f0df2233-f13d-49f1-9098-d61baa1ac887",
+    "title": "Gemini chat",
+    "timestamp": 1798073296951,
+    "content": [
+     {
+      "role": "model",
+      "parts": [
+       {
+        "text": "__personality_marker__|10000000-0000-4000-8000-00000000000a|2026-12-24T00:48:16.955Z"
+       }
+      ],
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "hidden": true
+     },
+     {
+      "role": "user",
+      "parts": [
+       {
+        "text": "Tell me about clocks",
+        "attachments": {
+         "$fileList": []
+        }
+       }
+      ],
+      "debugInfo": {
+       "mode": "normal",
+       "premiumEndpointEnabled": false,
+       "requestSlug": {
+        "$undefined": true
+       },
+       "requestSlugs": {
+        "$undefined": true
+       },
+       "chatSettings": {
+        "model": "gemini-3-flash-preview",
+        "maxOutputTokens": 1000,
+        "temperature": 0.6,
+        "streamResponses": true,
+        "thinkingEnabled": true,
+        "thinkingBudget": 500
+       },
+       "modeSettings": {
+        "requestModel": "gemini-3-flash-preview"
+       }
+      }
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "parts": [
+       {
+        "text": "Clocks tick.",
+        "thoughtSignature": "R2VtaW5pU2ln"
+       }
+      ],
+      "groundingContent": "<div class='carousel'><a href='https://example.test'>clocks</a></div>",
+      "thinking": "Thinking about clocks.",
+      "generatedImages": [
+       {
+        "mimeType": "image/png",
+        "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+        "thoughtSignature": {
+         "$undefined": true
+        },
+        "thought": true
+       },
+       {
+        "mimeType": "image/png",
+        "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+        "thoughtSignature": "SW1hZ2VTaWc=",
+        "thought": {
+         "$undefined": true
+        }
+       }
+      ],
+      "originModel": "gemini-3-flash-preview"
+     },
+     {
+      "role": "user",
+      "parts": [
+       {
+        "text": "Really?",
+        "attachments": {
+         "$fileList": []
+        }
+       }
+      ],
+      "debugInfo": {
+       "mode": "normal",
+       "premiumEndpointEnabled": false,
+       "requestSlug": {
+        "$undefined": true
+       },
+       "requestSlugs": {
+        "$undefined": true
+       },
+       "chatSettings": {
+        "model": "gemini-3-flash-preview",
+        "maxOutputTokens": 1000,
+        "temperature": 0.6,
+        "streamResponses": false,
+        "thinkingEnabled": true,
+        "thinkingBudget": 500
+       },
+       "modeSettings": {
+        "requestModel": "gemini-3-flash-preview"
+       }
+      }
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "parts": [
+       {
+        "text": "Yes.",
+        "thoughtSignature": "U2Vjb25k"
+       }
+      ],
+      "groundingContent": "",
+      "thinking": "Only thought.",
+      "generatedImages": {
+       "$undefined": true
+      },
+      "originModel": "gemini-3-flash-preview"
+     }
+    ],
+    "lastModified": {
+     "$date": "2026-12-24T00:48:16.998Z"
+    }
+   }
+  ],
+  "personalities": [
+   {
+    "name": "Ada",
+    "image": "",
+    "description": "A clockmaker",
+    "prompt": "Speaks precisely.",
+    "aggressiveness": 1,
+    "sensuality": 1,
+    "independence": 0,
+    "nsfw": false,
+    "internetEnabled": false,
+    "roleplayEnabled": true,
+    "toneExamples": [
+     "I measure twice.",
+     "Hm."
+    ],
+    "tags": [],
+    "category": "character",
+    "dateAdded": 1798073296341,
+    "lastModified": 1798073296341,
+    "id": "10000000-0000-4000-8000-00000000000a"
+   },
+   {
+    "name": "Bo",
+    "image": "",
+    "description": "A sailor",
+    "prompt": "Loud.",
+    "aggressiveness": 1,
+    "sensuality": 1,
+    "independence": 0,
+    "nsfw": false,
+    "internetEnabled": false,
+    "roleplayEnabled": true,
+    "toneExamples": [],
+    "tags": [],
+    "category": "character",
+    "dateAdded": 1798073296346,
+    "lastModified": 1798073296346,
+    "id": "10000000-0000-4000-8000-00000000000b"
+   }
+  ]
+ }
+}
