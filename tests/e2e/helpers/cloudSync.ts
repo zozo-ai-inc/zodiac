@@ -85,8 +85,7 @@ export async function serveCloudSync(page: Page, isOffline: (path: string) => bo
 			return await answer({
 				user_id: USER.id,
 				status: "active",
-				price_id: "price-pro",
-				price_lookup_key: "pro_monthly",
+				plan_id: "pro",
 				stripe_account: "zozoai-prod",
 				current_period_end: "2099-12-31T00:00:00.000Z",
 				cancel_at_period_end: false

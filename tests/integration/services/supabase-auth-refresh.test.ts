@@ -13,7 +13,7 @@ const profileRecord = {
 const subscriptionRecord = {
 	user_id: "user-1",
 	status: "active",
-	price_id: "price_1SDdbKGiJrKwXclR7hn7fF4s",
+	plan_id: "pro",
 	current_period_end: "2026-06-30T00:00:00Z",
 	cancel_at_period_end: false,
 	stripe_customer_id: "cus_test"
@@ -175,31 +175,21 @@ describe("Supabase auth refresh handling", () => {
 		);
 	});
 
-	it("uses the Stripe Price lookup key before legacy Price aliases", async () => {
+	it("reads the tier from the plan the subscription names, and only while it is paid for", async () => {
 		const { getSubscriptionTier } = await import("../../../src/services/Supabase.service");
+		const subscription = {
+			id: "sub-1",
+			user_id: "user-1",
+			status: "active",
+			stripe_account: "zozoai-prod" as const
+		};
 
-		expect(
-			getSubscriptionTier({
-				id: "sub-target",
-				user_id: "user-1",
-				status: "active",
-				price_id: "price_from_future_stripe_account",
-				price_lookup_key: "pro_plus_monthly",
-				stripe_account: "zozoai-prod"
-			})
-		).toBe("pro_plus");
-	});
-
-	it("keeps legacy Price aliases as a rollout fallback", async () => {
-		const { getSubscriptionTier } = await import("../../../src/services/Supabase.service");
-
-		expect(
-			getSubscriptionTier({
-				id: "sub-source",
-				user_id: "user-1",
-				status: "active",
-				price_id: "price_1T9DCYKcI9PDo3JBsFc4nlZa"
-			})
-		).toBe("max");
+		for (const plan of ["pro", "pro_plus", "max"]) {
+			expect(getSubscriptionTier({ ...subscription, plan_id: plan })).toBe(plan);
+		}
+		expect(getSubscriptionTier({ ...subscription, plan_id: "max", status: "past_due" })).toBe("max");
+		expect(getSubscriptionTier({ ...subscription, plan_id: "max", status: "canceled" })).toBe("free");
+		expect(getSubscriptionTier({ ...subscription, plan_id: "from_a_later_version" })).toBe("free");
+		expect(getSubscriptionTier({ ...subscription, plan_id: null })).toBe("free");
 	});
 });

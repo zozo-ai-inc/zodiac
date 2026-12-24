@@ -6,7 +6,6 @@ import type * as SyncService from "../../../src/services/Sync.service";
 
 const SUPABASE_HOST = "hglcltvwunzynnzduauy.supabase.co";
 const TEST_USER_ID = "00000000-0000-4000-8000-000000000152";
-const PRO_MONTHLY_PRICE_ID = "price_from_future_stripe_account";
 
 function jsonResponse(body: unknown, status = 200) {
 	return {
@@ -48,11 +47,6 @@ async function stubSupabaseQuotaFull(page: Page): Promise<void> {
 			return;
 		}
 
-		if (url.pathname === "/functions/v1/refresh-subscription-allowances") {
-			await route.fulfill(jsonResponse({ ok: true }));
-			return;
-		}
-
 		if (url.pathname.startsWith("/rest/v1/profiles")) {
 			await route.fulfill(
 				jsonResponse({
@@ -69,8 +63,7 @@ async function stubSupabaseQuotaFull(page: Page): Promise<void> {
 				jsonResponse({
 					user_id: TEST_USER_ID,
 					status: "active",
-					price_id: PRO_MONTHLY_PRICE_ID,
-					price_lookup_key: "pro_monthly",
+					plan_id: "pro",
 					stripe_account: "zozoai-prod",
 					current_period_end: "2026-12-31T00:00:00.000Z",
 					cancel_at_period_end: false,

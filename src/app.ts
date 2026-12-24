@@ -7,6 +7,7 @@ import { convertStoredChats } from "./services/LocalChats.service";
 import * as onboardingService from "./services/Onboarding.service";
 import * as syncService from "./services/Sync.service";
 import * as modelCatalogService from "./services/ModelCatalog.service";
+import * as plansService from "./services/Plans.service";
 import * as toastService from "./services/Toast.service";
 
 //load all component code
@@ -30,8 +31,9 @@ export async function initializeApp(options: { deferOnboarding?: boolean } = {})
 		// Initialize cloud sync (attaches Dexie hooks + online/offline listeners)
 		syncService.initialize();
 
-		// Fetches the current models and limits in the background
+		// Fetch the current models, limits and plans in the background
 		modelCatalogService.initialize();
+		plansService.initialize();
 
 		// Chats convert when they are opened too, so nothing waits for this.
 		convertStoredChats().catch((error) => console.error("Could not convert stored chats", error));
