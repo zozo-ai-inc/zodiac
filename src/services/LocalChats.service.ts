@@ -94,15 +94,6 @@ export async function readChat(id: string): Promise<DbChat | undefined> {
 	});
 }
 
-/** Every chat with its messages, oldest first. Never writes either. */
-export async function getAllChatsWithMessages(): Promise<DbChat[]> {
-	return await db.transaction("r", db.chats, db.messages, async () => {
-		const chats: DbChat[] = [];
-		for (const id of await db.chats.orderBy("timestamp").primaryKeys()) chats.push((await readChat(id))!);
-		return chats;
-	});
-}
-
 /** Returns where the last message of a chat is, or undefined when it has none. */
 export async function getLastPosition(chatId: string): Promise<number | undefined> {
 	const range = db.messages.where("[chatId+position]").between([chatId, -Infinity], [chatId, Infinity]);

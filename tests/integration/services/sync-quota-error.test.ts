@@ -31,7 +31,7 @@ vi.mock("../../../src/events", () => ({
 
 describe("sync quota errors", () => {
 	it("recognizes storage quota failures from thrown errors and Supabase payloads", async () => {
-		const { isSyncQuotaExceededError } = await import("../../../src/services/Sync.service");
+		const { isSyncQuotaExceededError } = await import("../../../src/services/CloudAccount.service");
 
 		expect(isSyncQuotaExceededError(new Error("Cloud sync storage quota exceeded"))).toBe(true);
 		expect(
@@ -44,7 +44,7 @@ describe("sync quota errors", () => {
 	});
 
 	it("builds user-facing quota copy with usage percentage", async () => {
-		const { buildSyncQuotaExceededToastText } = await import("../../../src/services/Sync.service");
+		const { buildSyncQuotaExceededToastText } = await import("../../../src/services/CloudAccount.service");
 
 		const quota = { usedBytes: 9.5 * 1024 * 1024, quotaBytes: 10 * 1024 * 1024 };
 
@@ -57,7 +57,7 @@ describe("sync quota errors", () => {
 	});
 
 	it("adds an upgrade action for non-Max subscriptions", async () => {
-		const { buildSyncQuotaExceededToastOptions } = await import("../../../src/services/Sync.service");
+		const { buildSyncQuotaExceededToastOptions } = await import("../../../src/services/CloudAccount.service");
 		const button = document.createElement("button");
 		button.id = "btn-show-subscription-options";
 		const clickSpy = vi.spyOn(button, "click");

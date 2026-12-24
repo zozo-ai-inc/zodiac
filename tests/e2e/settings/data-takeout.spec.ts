@@ -4,7 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
 import type { FilePart, TextPart } from "../../../src/types/ChatMessage";
-import type * as LocalChats from "../../../src/services/LocalChats.service";
+import type * as DeviceStorage from "../../../src/services/DeviceStorage.service";
 import type * as DbService from "../../../src/services/Db.service";
 import type * as Takeout from "../../../src/utils/takeout";
 
@@ -107,15 +107,14 @@ test("exports one selective takeout and restores its logical IDs through the ada
 
 	const restored = await page.evaluate(async () => {
 		const { db } = await window.importModule<typeof DbService>("/services/Db.service.ts");
-		const { getAllChatsWithMessages } = await window.importModule<typeof LocalChats>(
-			"/services/LocalChats.service.ts"
-		);
-		const chats = await getAllChatsWithMessages();
+		const { deviceStorage } = await window.importModule<typeof DeviceStorage>("/services/DeviceStorage.service.ts");
+		const chats = await deviceStorage.listChats();
+		const [firstMessage] = await deviceStorage.loadCompleteMessages(chats[0].id);
 		const personas = await db.personalities.toArray();
 		return {
 			chatIds: chats.map((chat: { id: string }) => chat.id),
 			personaIds: personas.map((persona: { id: string }) => persona.id),
-			messagePersonaId: chats[0]?.content[0]?.personalityid,
+			messagePersonaId: firstMessage.personalityid,
 			pinnedChatIds: JSON.parse(localStorage.getItem("pinnedChatIds") ?? "[]"),
 			pinnedPersonaIds: JSON.parse(localStorage.getItem("pinnedPersonaIds") ?? "[]")
 		};
@@ -173,11 +172,10 @@ test("a chat exported from its menu restores its attachment bytes after the chat
 	await expect(page.locator("#takeout-import-status")).toContainText("containing 1 message, 1 attachment, and");
 
 	const restored = await page.evaluate(async () => {
-		const { getAllChatsWithMessages } = await window.importModule<typeof LocalChats>(
-			"/services/LocalChats.service.ts"
-		);
-		const [chat] = await getAllChatsWithMessages();
-		const [text, file] = chat.content[0].content as [TextPart, FilePart];
+		const { deviceStorage } = await window.importModule<typeof DeviceStorage>("/services/DeviceStorage.service.ts");
+		const [chat] = await deviceStorage.listChats();
+		const [message] = await deviceStorage.loadCompleteMessages(chat.id);
+		const [text, file] = message.content as [TextPart, FilePart];
 		return { text: text.text, name: file.name, bytes: await (file.data as Blob).text() };
 	});
 	expect(restored).toEqual({ text: "see attached", name: "note.txt", bytes: "attachment bytes" });
@@ -217,11 +215,9 @@ test("an old chat export of a local attachment imports its text and says what is
 	await expect(page.locator("#takeout-import-status")).toContainText("“Old Export” is missing 1 attachment or image");
 
 	const restored = await page.evaluate(async () => {
-		const { getAllChatsWithMessages } = await window.importModule<typeof LocalChats>(
-			"/services/LocalChats.service.ts"
-		);
-		const [chat] = await getAllChatsWithMessages();
-		return chat.content.map((message) => message.content);
+		const { deviceStorage } = await window.importModule<typeof DeviceStorage>("/services/DeviceStorage.service.ts");
+		const [chat] = await deviceStorage.listChats();
+		return (await deviceStorage.loadCompleteMessages(chat.id)).map((message) => message.content);
 	});
 	expect(restored).toEqual([
 		[{ type: "text", text: "see attached" }],
@@ -328,9 +324,12 @@ test("restoring conflicts as copies remaps the imported chat to the copied perso
 
 	const records = await page.evaluate(async () => {
 		const { db } = await window.importModule<any>("/services/Db.service.ts");
-		const localChats = await window.importModule<any>("/services/LocalChats.service.ts");
+		const { deviceStorage } = await window.importModule<typeof DeviceStorage>("/services/DeviceStorage.service.ts");
+		const chats = await deviceStorage.listChats();
 		return {
-			chats: await localChats.getAllChatsWithMessages(),
+			chats: await Promise.all(
+				chats.map(async (chat) => ({ ...chat, content: await deviceStorage.loadCompleteMessages(chat.id) }))
+			),
 			personas: await db.personalities.toArray()
 		};
 	});
@@ -339,8 +338,8 @@ test("restoring conflicts as copies remaps the imported chat to the copied perso
 	expect(records.personas).toHaveLength(2);
 	expect(records.chats).toHaveLength(2);
 	expect(importedPersona.id).not.toBe("persona-conflict");
-	expect(importedChat.id).not.toBe("chat-conflict");
-	expect(importedChat.content[0].personalityid).toBe(importedPersona.id);
+	expect(importedChat?.id).not.toBe("chat-conflict");
+	expect(importedChat?.content[0].personalityid).toBe(importedPersona.id);
 });
 
 test("importing a takeout containing an API key keeps the danger confirmation accessible and clickable", async ({

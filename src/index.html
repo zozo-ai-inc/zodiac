@@ -163,8 +163,8 @@
 					<span class="material-symbols-outlined sync-prompt-icon">cloud_sync</span>
 					<h3>Cloud Sync Available</h3>
 					<p class="sync-modal-description">
-						Your subscription includes encrypted cloud backup. Keep your data local only, or enable cloud
-						sync across devices?
+						Your subscription includes encrypted storage in the cloud. Move your chats and personas there to
+						open them on any device, or keep them in this browser?
 					</p>
 					<p class="sync-modal-description sync-modal-disclaimer">
 						Your data is encrypted on your device before it leaves. Only you can read it.
@@ -1397,45 +1397,51 @@
 											<span
 												class="material-symbols-outlined tooltip"
 												style="font-size: 0.885rem; opacity: 0.6; cursor: default"
-												info="Sync chats and personas to the cloud when you have an eligible subscription."
+												info="Keep your chats and personas encrypted in the cloud instead of in this browser, and open them on any device."
 												>info</span
 											>
 										</label>
 										<div class="cloud-sync-card settings-item">
-											<div class="cloud-sync-header">
-												<div class="cloud-sync-status">
-													<span id="sync-status-label">Disabled</span>
-													<span
-														id="sync-status-indicator"
-														class="sync-status-dot sync-status-idle"
-													></span>
-												</div>
-												<label class="uxtoggle">
-													<input type="checkbox" id="sync-toggle" />
-													<span class="uxtoggle-slider"></span>
-												</label>
+											<div class="cloud-sync-status">
+												<span
+													id="sync-status-indicator"
+													class="sync-status-dot sync-status-idle"
+												></span>
+												<span id="sync-status-label"
+													>Your chats and personas are on this device.</span
+												>
 											</div>
-											<div id="sync-details" class="cloud-sync-details hidden">
-												<div class="cloud-sync-quota">
-													<div class="cloud-sync-quota-bar">
-														<div id="sync-quota-fill" class="cloud-sync-quota-fill"></div>
-													</div>
-													<span id="sync-quota-label" class="cloud-sync-quota-label">—</span>
+											<div id="sync-quota" class="cloud-sync-quota hidden">
+												<div class="cloud-sync-quota-bar">
+													<div id="sync-quota-fill" class="cloud-sync-quota-fill"></div>
 												</div>
-												<div class="cloud-sync-actions">
-													<div class="btn-array cloud-sync-actions-main">
-														<button class="btn btn-primary" id="btn-sync-now">
-															<span class="material-symbols-outlined">sync</span>
-															Sync Now
-														</button>
-														<button class="btn btn-danger" id="btn-sync-wipe">
-															<span class="material-symbols-outlined"
-																>delete_forever</span
-															>
-															Wipe Data
-														</button>
-													</div>
-												</div>
+												<span id="sync-quota-label" class="cloud-sync-quota-label">—</span>
+											</div>
+											<div id="sync-left-on-device" class="cloud-sync-left hidden">
+												<span id="sync-left-on-device-label"></span>
+												<button class="btn btn-neutral" id="btn-sync-move-left">Move</button>
+											</div>
+											<div class="cloud-sync-actions">
+												<button class="btn btn-primary" id="btn-sync-move-to-cloud">
+													<span class="material-symbols-outlined">cloud_upload</span>
+													Move to Cloud Sync
+												</button>
+												<button class="btn btn-primary hidden" id="btn-sync-unlock">
+													<span class="material-symbols-outlined">lock_open</span>
+													Unlock
+												</button>
+												<button class="btn btn-primary hidden" id="btn-sync-refresh">
+													<span class="material-symbols-outlined">refresh</span>
+													Refresh
+												</button>
+												<button class="btn btn-neutral hidden" id="btn-sync-move-to-device">
+													<span class="material-symbols-outlined">cloud_download</span>
+													Move back to this device
+												</button>
+												<button class="btn btn-danger hidden" id="btn-sync-delete">
+													<span class="material-symbols-outlined">delete_forever</span>
+													Delete cloud data
+												</button>
 											</div>
 										</div>
 										<p id="sync-upgrade-hint" class="sync-upgrade-hint hidden">

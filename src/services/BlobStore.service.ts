@@ -3,12 +3,11 @@
  * in Supabase Storage for cloud sync.
  *
  * Large media (images, attachments) are extracted from messages, encrypted
- * client-side with AES-256-GCM (same key as Sync.service), and uploaded to
+ * client-side with AES-256-GCM (the key in Crypto.service), and uploaded to
  * the `encrypted-blobs` storage bucket. Messages then store a BlobReference
  * instead of the raw base64 data.
  *
- * This service is used exclusively by Sync.service.ts during serialization
- * and deserialization. Local-only users are never affected.
+ * Used while messages are saved to and read from the cloud (CloudChats.service.ts).
  */
 
 import { supabase, getCurrentUser } from "./Supabase.service";

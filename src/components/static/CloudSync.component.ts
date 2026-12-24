@@ -2,25 +2,25 @@
  * Cloud Sync UI component.
  *
  * Handles:
- * - First-time sync prompt modal (after Pro/Max subscription)
- * - Encryption password setup modal
- * - Session unlock modal (enter password every login)
- * - Settings page "Cloud Sync" section (toggle, quota bar, sync now, wipe)
+ * - First-time prompt modal (after Pro/Max subscription)
+ * - Encryption password modal, for setting up, unlocking every session, turning on again and the final download
+ * - The card in Settings that says where the library is and moves it
  *
  * Static component: auto-loaded at startup via import.meta.glob.
  */
 
-import * as syncService from "../../services/Sync.service";
-import * as cryptoService from "../../services/Crypto.service";
+import * as cloudAccount from "../../services/CloudAccount.service";
+import * as mediaMigration from "../../services/CloudMediaMigration.service";
+import * as cloudSettings from "../../services/CloudSettings.service";
+import * as cloudStorage from "../../services/CloudStorage.service";
+import * as libraryMove from "../../services/LibraryMove.service";
+import { reloadLibrary, reloadLoras } from "../../services/LibraryReload.service";
 import * as chatsService from "../../services/Chats.service";
 import * as personalityService from "../../services/Personality.service";
-import * as settingsService from "../../services/Settings.service";
-import { themeService } from "../../services/Theme.service";
-import * as loraService from "../../services/Lora.service";
-import { dispatchAppEvent, dispatchEmptyAppEvent, onAppEvent } from "../../events";
+import { dispatchAppEvent, onAppEvent } from "../../events";
 import type { SyncStatus } from "../../events";
 import { info, danger } from "../../services/Toast.service";
-import { confirmDialog, confirmDialogDanger } from "../../utils/helpers";
+import { confirmDialog } from "../../utils/helpers";
 import { getSubscriptionTier } from "../../services/Supabase.service";
 import { startupPresentation } from "../../services/StartupPresentation.service";
 
@@ -53,14 +53,19 @@ const btnSyncMediaMigrationStart = document.querySelector<HTMLButtonElement>("#b
 
 // Settings page elements
 const cloudSyncSection = document.querySelector<HTMLElement>("#cloud-sync-section");
-const syncToggle = document.querySelector<HTMLInputElement>("#sync-toggle");
 const syncStatusLabel = document.querySelector<HTMLElement>("#sync-status-label");
 const syncStatusIndicator = document.querySelector<HTMLElement>("#sync-status-indicator");
-const syncDetails = document.querySelector<HTMLElement>("#sync-details");
+const syncQuota = document.querySelector<HTMLElement>("#sync-quota");
 const syncQuotaFill = document.querySelector<HTMLElement>("#sync-quota-fill");
 const syncQuotaLabel = document.querySelector<HTMLElement>("#sync-quota-label");
-const btnSyncNow = document.querySelector<HTMLButtonElement>("#btn-sync-now");
-const btnSyncWipe = document.querySelector<HTMLButtonElement>("#btn-sync-wipe");
+const syncLeftOnDevice = document.querySelector<HTMLElement>("#sync-left-on-device");
+const syncLeftOnDeviceLabel = document.querySelector<HTMLElement>("#sync-left-on-device-label");
+const btnSyncMoveLeft = document.querySelector<HTMLButtonElement>("#btn-sync-move-left");
+const btnSyncMoveToCloud = document.querySelector<HTMLButtonElement>("#btn-sync-move-to-cloud");
+const btnSyncUnlock = document.querySelector<HTMLButtonElement>("#btn-sync-unlock");
+const btnSyncRefresh = document.querySelector<HTMLButtonElement>("#btn-sync-refresh");
+const btnSyncMoveToDevice = document.querySelector<HTMLButtonElement>("#btn-sync-move-to-device");
+const btnSyncDelete = document.querySelector<HTMLButtonElement>("#btn-sync-delete");
 const syncUpgradeHint = document.querySelector<HTMLElement>("#sync-upgrade-hint");
 const btnSyncForgotPassword = document.querySelector<HTMLButtonElement>("#btn-sync-forgot-password");
 
@@ -69,6 +74,11 @@ const btnSyncForgotPassword = document.querySelector<HTMLButtonElement>("#btn-sy
 /** Track current modal mode to handle confirm button correctly. */
 let modalMode: "setup" | "unlock" | "enable" | "final-download" = "setup";
 let syncStartupUserId: string | null = null;
+let isPaid = false;
+/** What this device still has of its own while the library is in the cloud. */
+let leftOnDevice = { chats: 0, personas: 0 };
+/** Set once the user was asked about it, so they are asked only once. */
+const LEFT_ON_DEVICE_ASKED_KEY = "zodiac-left-on-device-asked";
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -138,7 +148,7 @@ function resetMediaMigrationModalUi(): void {
 	}
 }
 
-function updateMediaMigrationProgress(progress: syncService.LegacyMediaMigrationProgress): void {
+function updateMediaMigrationProgress(progress: mediaMigration.LegacyMediaMigrationProgress): void {
 	const { totalChats, scannedChats, message } = progress;
 	const pct = totalChats > 0 ? (scannedChats / totalChats) * 100 : 100;
 	if (syncMediaMigrationProgressFill) {
@@ -153,14 +163,14 @@ function updateMediaMigrationProgress(progress: syncService.LegacyMediaMigration
 }
 
 async function runLegacyMediaMigrationFlowIfNeeded(options?: { force?: boolean }): Promise<boolean> {
-	const shouldRun = options?.force ? true : await syncService.shouldRunLegacyMediaMigration();
+	const shouldRun = options?.force ? true : await mediaMigration.shouldRunLegacyMediaMigration();
 	if (!shouldRun) {
 		return true;
 	}
 
 	if (!syncMediaMigrationModal || !btnSyncMediaMigrationStart) {
 		// Fallback for missing DOM: run migration directly.
-		await syncService.migrateLegacySyncedMediaToBlobs();
+		await mediaMigration.migrateLegacySyncedMediaToBlobs();
 		return true;
 	}
 
@@ -176,7 +186,7 @@ async function runLegacyMediaMigrationFlowIfNeeded(options?: { force?: boolean }
 				syncMediaMigrationProgressWrapper?.classList.remove("hidden");
 
 				try {
-					await syncService.migrateLegacySyncedMediaToBlobs((progress) => {
+					await mediaMigration.migrateLegacySyncedMediaToBlobs((progress) => {
 						updateMediaMigrationProgress(progress);
 					});
 
@@ -219,13 +229,13 @@ function showSyncPrompt() {
 
 btnSyncPromptEnable?.addEventListener("click", () => {
 	hideModal(syncPromptModal);
-	syncService.markSyncPromptSeen();
+	cloudAccount.markSyncPromptSeen();
 	showSetupModal();
 });
 
 btnSyncPromptLocal?.addEventListener("click", () => {
 	hideModal(syncPromptModal);
-	syncService.markSyncPromptSeen();
+	cloudAccount.markSyncPromptSeen();
 	info({ title: "Data stays local", text: "You can enable cloud sync anytime from Settings → Data Management." });
 	settleSyncStartup();
 });
@@ -243,7 +253,7 @@ function showSetupModal() {
 	if (syncModalTitle) syncModalTitle.textContent = "Create Encryption Password";
 	if (syncModalDescription)
 		syncModalDescription.textContent =
-			"Your data is encrypted on your device before syncing. For maximum security, local chat/persona data is deleted after migration and used in-memory only while unlocked. This password cannot be recovered if lost.";
+			"Your chats and personas are encrypted on this device, moved to the cloud and then deleted here. You need this password every time you open them, and it cannot be recovered if lost.";
 	syncPasswordConfirm?.classList.remove("hidden");
 	if (btnSyncSkip) btnSyncSkip.textContent = "Cancel";
 	showModal(syncModal);
@@ -268,7 +278,8 @@ function showEnableModal() {
 	hideCommonOptionalElements();
 	if (syncModalTitle) syncModalTitle.textContent = "Enter Encryption Password";
 	if (syncModalDescription)
-		syncModalDescription.textContent = "Enter your encryption password to re-enable cloud sync.";
+		syncModalDescription.textContent =
+			"The chats and personas on this device move to the cloud and are merged with the copy that is there. Enter your encryption password to continue.";
 	syncPasswordConfirm?.classList.add("hidden");
 	if (btnSyncSkip) btnSyncSkip.textContent = "Cancel";
 	showModal(syncModal);
@@ -310,22 +321,20 @@ btnSyncConfirm?.addEventListener(
 				}
 
 				btnSyncConfirm!.disabled = true;
-				btnSyncConfirm!.textContent = "Setting up…";
+				btnSyncConfirm!.textContent = "Moving…";
 
 				try {
-					const result = await syncService.setupSync(password);
-
-					if (result.ok) {
-						hideModal(syncModal);
-						info({
-							title: "Cloud sync enabled",
-							text: "Migration complete. Local chat/persona data was deleted for maximum security; synced data now loads in-memory per session."
-						});
-						updateSettingsUI(true);
-						settleSyncStartup();
-					} else {
+					const result = await libraryMove.moveToCloud(password);
+					if (!result.ok) {
 						showError(result.message);
+						return;
 					}
+					hideModal(syncModal);
+					info({
+						title: "Moved to Cloud Sync",
+						text: "Your chats and personas are encrypted in the cloud and no longer stored on this device."
+					});
+					settleSyncStartup();
 				} finally {
 					btnSyncConfirm!.disabled = false;
 					btnSyncConfirm!.textContent = "Confirm";
@@ -335,44 +344,40 @@ btnSyncConfirm?.addEventListener(
 				btnSyncConfirm!.textContent = "Unlocking…";
 
 				try {
-					const success = await syncService.unlock(password);
-
-					if (success) {
-						hideModal(syncModal);
-						await syncService.applySyncedSettingsToLocalStorage();
-						await runLegacyMediaMigrationFlowIfNeeded();
-						settingsService.loadSettings();
-						themeService.reloadFromStorage();
-						await loraService.initialize();
-						dispatchEmptyAppEvent("lora-state-changed");
-						await chatsService.initialize();
-						await personalityService.reloadFromDb();
-						info({
-							title: "Sync unlocked",
-							text: "Your synced data is available for this session (in-memory only)."
-						});
-						settleSyncStartup();
-					} else {
+					if (!(await cloudStorage.unlock(password))) {
 						showError("Incorrect password. Please try again.");
+						return;
 					}
+					hideModal(syncModal);
+					await cloudSettings.applySyncedSettingsToLocalStorage();
+					await runLegacyMediaMigrationFlowIfNeeded();
+					await showLibrary();
+					info({
+						title: "Cloud Sync unlocked",
+						text: "Your chats and personas are available until you close the app."
+					});
+					settleSyncStartup();
 				} finally {
 					btnSyncConfirm!.disabled = false;
 					btnSyncConfirm!.textContent = "Confirm";
 				}
+				await offerToMoveLeft();
 			} else if (modalMode === "enable") {
 				btnSyncConfirm!.disabled = true;
-				btnSyncConfirm!.textContent = "Enabling…";
+				btnSyncConfirm!.textContent = "Moving…";
 
 				try {
-					const success = await syncService.enableSync(password, { strategy: "pull-remote" });
-
-					if (success) {
-						hideModal(syncModal);
-						info({ title: "Cloud sync re-enabled", text: "Syncing your data now." });
-						updateSettingsUI(true);
-					} else {
-						showError("Incorrect password. Please try again.");
+					const result = await libraryMove.turnOnAgain(password);
+					if (!result.ok) {
+						showError(result.message);
+						return;
 					}
+					hideModal(syncModal);
+					info({
+						title: "Moved to Cloud Sync",
+						text: "Your chats and personas are encrypted in the cloud and no longer stored on this device."
+					});
+					settleSyncStartup();
 				} finally {
 					btnSyncConfirm!.disabled = false;
 					btnSyncConfirm!.textContent = "Confirm";
@@ -382,24 +387,24 @@ btnSyncConfirm?.addEventListener(
 				btnSyncConfirm!.textContent = "Downloading…";
 
 				try {
-					const unlocked = await syncService.unlock(password, { skipFlush: true });
+					const unlocked = await cloudStorage.unlock(password, { skipRetry: true });
 					if (!unlocked) {
 						showError("Incorrect password. Please try again.");
 						return;
 					}
 
-					const wiped = await syncService.wipeRemoteData({ keepLocalCopy: true });
-					if (!wiped.ok) {
-						showError(wiped.message);
+					const result = await libraryMove.downloadAndDelete();
+					if (!result.ok) {
+						showError(result.message);
 						return;
 					}
 
 					hideModal(syncModal);
-					updateSettingsUI(false);
 					info({
-						title: "Local backup restored",
-						text: "Your synced data was downloaded to this device and removed from the cloud."
+						title: "Moved back to this device",
+						text: "Your chats and personas were downloaded to this device and deleted from the cloud."
 					});
+					settleSyncStartup();
 				} finally {
 					btnSyncConfirm!.disabled = false;
 					btnSyncConfirm!.textContent = "Confirm";
@@ -421,23 +426,17 @@ btnSyncForgotPassword?.addEventListener(
 		void (async () => {
 			hideModal(syncModal);
 
-			const shouldWipe = await confirmDialogDanger(
-				"If you forgot your encryption password, you can permanently delete all your synced data from the cloud. This cannot be undone and your encrypted data will be lost. Continue?"
+			const shouldDelete = await confirmDialog(
+				"Without your encryption password, nobody can read what you have in the cloud. You can delete it to start over with a new password. This deletes every chat and persona in the cloud and cannot be undone.",
+				{ okText: "Delete cloud data", danger: true }
 			);
-			if (!shouldWipe) {
+			if (!shouldDelete) {
 				showModal(syncModal);
 				return;
 			}
 
 			resetModalFields();
-
-			const result = await syncService.wipeRemoteData({ keepLocalCopy: false });
-			if (result.ok) {
-				updateSettingsUI(false);
-				info({ title: "Cloud data wiped", text: "All synced data has been removed from the server." });
-			} else {
-				danger({ title: "Error", text: result.message });
-			}
+			await deleteCloudData();
 			settleSyncStartup();
 		})()
 );
@@ -450,128 +449,172 @@ syncPasswordConfirm?.addEventListener("keydown", (e) => {
 	if (e.key === "Enter") btnSyncConfirm?.click();
 });
 
-// ── Settings Page: Cloud Sync Toggle & Controls ────────────────────────────
+// ── Settings page: where the library is ────────────────────────────────────
 
-function updateSettingsUI(syncEnabled: boolean) {
-	if (!syncToggle || !syncDetails || !syncStatusLabel) return;
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
-	syncToggle.checked = syncEnabled;
-	syncDetails?.classList.toggle("hidden", !syncEnabled);
-	syncStatusLabel.textContent = syncEnabled ? "Enabled" : "Disabled";
+function describeLeftOnDevice(): string {
+	const { chats, personas } = leftOnDevice;
+	return [chats && plural(chats, "chat"), personas && plural(personas, "persona")].filter(Boolean).join(" and ");
 }
 
-syncToggle?.addEventListener(
-	"change",
+function updateSettingsUI(): void {
+	const isOn = cloudAccount.isOnlineSyncEnabled();
+	const isOpen = cloudAccount.isSyncActive();
+	const hasOldCopy = !isOn && !!cloudAccount.getCachedSyncPreferences()?.encryptionSalt;
+
+	if (syncStatusLabel) {
+		if (isOpen) syncStatusLabel.textContent = "Your chats and personas are in Cloud Sync.";
+		else if (isOn) syncStatusLabel.textContent = "Your chats and personas are in Cloud Sync, which is locked.";
+		else if (hasOldCopy) {
+			syncStatusLabel.textContent =
+				"Your chats and personas are on this device. An older encrypted copy is still in the cloud.";
+		} else syncStatusLabel.textContent = "Your chats and personas are on this device.";
+	}
+	syncQuota?.classList.toggle("hidden", !isOn);
+	btnSyncMoveToCloud?.classList.toggle("hidden", isOn);
+	btnSyncMoveToCloud?.toggleAttribute("disabled", !isPaid);
+	btnSyncUnlock?.classList.toggle("hidden", !isOn || isOpen);
+	btnSyncRefresh?.classList.toggle("hidden", !isOpen);
+	btnSyncMoveToDevice?.classList.toggle("hidden", !isOpen);
+	btnSyncDelete?.classList.toggle("hidden", !isOn && !hasOldCopy);
+	syncUpgradeHint?.classList.toggle("hidden", isPaid);
+
+	const left = isOpen ? describeLeftOnDevice() : "";
+	syncLeftOnDevice?.classList.toggle("hidden", !left);
+	if (syncLeftOnDeviceLabel) syncLeftOnDeviceLabel.textContent = `Not in Cloud Sync yet: ${left} on this device.`;
+}
+
+/** Shows the library that is in use now, after it moved, was unlocked or was closed. */
+async function showLibrary(): Promise<void> {
+	try {
+		await reloadLibrary();
+	} catch (error) {
+		console.error("Could not load the library", error);
+		danger({ title: "Couldn't load your chats", text: "Your chat list was left as it was. Please try again." });
+	}
+}
+
+async function runWithButton(button: HTMLButtonElement, busyText: string, task: () => Promise<void>): Promise<void> {
+	const label = button.innerHTML;
+	button.disabled = true;
+	button.textContent = busyText;
+	try {
+		await task();
+	} finally {
+		button.disabled = false;
+		button.innerHTML = label;
+		updateSettingsUI();
+	}
+}
+
+async function countLeftOnDevice(): Promise<void> {
+	leftOnDevice = { chats: 0, personas: 0 };
+	if (cloudAccount.isSyncActive()) {
+		leftOnDevice = await libraryMove.countLeftOnDevice().catch((error) => {
+			console.error("Could not check what is left on this device", error);
+			return leftOnDevice;
+		});
+	}
+	updateSettingsUI();
+}
+
+/** Asks once. It never happens by itself, because on a shared computer the chats may be someone else's. */
+async function offerToMoveLeft(): Promise<void> {
+	await countLeftOnDevice();
+	if (!describeLeftOnDevice() || localStorage.getItem(LEFT_ON_DEVICE_ASKED_KEY)) return;
+	localStorage.setItem(LEFT_ON_DEVICE_ASKED_KEY, "true");
+	const shouldMove = await confirmDialog(
+		`This device still has a library of its own: ${describeLeftOnDevice()}. Move it to Cloud Sync? You can also do this later in Settings → Data Management.`,
+		{ okText: "Move to Cloud Sync", cancelText: "Not now" }
+	);
+	if (shouldMove) await moveLeft();
+}
+
+async function moveLeft(): Promise<void> {
+	const moved = describeLeftOnDevice();
+	const result = await libraryMove.moveLeftToCloud();
+	if (result.ok) {
+		localStorage.removeItem(LEFT_ON_DEVICE_ASKED_KEY);
+		info({ title: "Moved to Cloud Sync", text: `${moved} moved from this device to the cloud.` });
+	} else {
+		danger({ title: "Nothing was moved", text: result.message });
+	}
+}
+
+async function deleteCloudData(): Promise<void> {
+	const result = await libraryMove.deleteCloudData();
+	if (result.ok) info({ title: "Cloud data deleted", text: "Nothing of yours is left in the cloud." });
+	else danger({ title: "Error", text: result.message });
+}
+
+btnSyncMoveLeft?.addEventListener("click", () => void runWithButton(btnSyncMoveLeft, "Moving…", moveLeft));
+
+btnSyncMoveToCloud?.addEventListener(
+	"click",
 	() =>
 		void (async () => {
-			const checked = syncToggle.checked;
+			const prefs = await cloudAccount.fetchSyncPreferences();
+			if (prefs?.encryptionSalt) showEnableModal();
+			else showSetupModal();
+		})()
+);
 
-			if (checked) {
-				// Enabling sync
-				const prefs = await syncService.fetchSyncPreferences();
-				if (prefs?.encryptionSalt) {
-					// Has existing encryption material — re-enable with password
-					syncToggle.checked = false; // Reset until confirmed
-					showEnableModal();
-				} else {
-					// First time — full setup
-					syncToggle.checked = false; // Reset until confirmed
-					showSetupModal();
-				}
-			} else {
-				// Disabling sync
-				const keepLocalCopy = await confirmDialog(
-					"Cloud sync is online-only. Do you want to save an unencrypted local copy before disabling sync?",
-					{
-						okText: "Save Local Copy",
-						cancelText: "Disable Without Copy"
-					}
-				);
-				const result = await syncService.disableSync({ keepLocalCopy });
+btnSyncUnlock?.addEventListener("click", () => (isPaid ? showUnlockModal() : showFinalDownloadModal()));
+
+btnSyncRefresh?.addEventListener(
+	"click",
+	() =>
+		void runWithButton(btnSyncRefresh, "Refreshing…", async () => {
+			try {
+				await cloudStorage.refresh();
+				await chatsService.reload();
+				await personalityService.reloadFromDb();
+				info({ title: "Refreshed", text: "You are seeing the latest changes from all your devices." });
+			} catch (error) {
+				console.error("Could not refresh the library", error);
+				danger({
+					title: "Couldn't refresh",
+					text: "Your chats could not be loaded from the cloud. Your chat list was left as it was."
+				});
+			}
+		})
+);
+
+btnSyncMoveToDevice?.addEventListener(
+	"click",
+	() =>
+		void (async () => {
+			const shouldMove = await confirmDialog(
+				"Your chats and personas are saved in this browser without encryption, and Cloud Sync is turned off on all your devices. The encrypted copy stays in the cloud until you delete it.",
+				{ okText: "Move to this device" }
+			);
+			if (!shouldMove) return;
+			await runWithButton(btnSyncMoveToDevice, "Moving…", async () => {
+				const result = await libraryMove.moveToDevice();
 				if (result.ok) {
-					updateSettingsUI(false);
 					info({
-						title: "Cloud sync disabled",
-						text: keepLocalCopy
-							? "Local unencrypted copy restored. Cloud sync is now off."
-							: "Cloud sync is now off. Data remains encrypted on the server."
+						title: "Moved back to this device",
+						text: "The encrypted copy is still in the cloud. You can delete it in Settings → Data Management."
 					});
 				} else {
-					syncToggle.checked = true; // Revert
-					danger({ title: "Error", text: result.message });
+					danger({ title: "Not moved", text: result.message });
 				}
-			}
+			});
 		})()
 );
 
-btnSyncNow?.addEventListener(
+btnSyncDelete?.addEventListener(
 	"click",
 	() =>
 		void (async () => {
-			if (!syncService.isSyncActive()) {
-				danger({ title: "Sync not active", text: "Please unlock sync first." });
-				return;
-			}
-
-			btnSyncNow!.disabled = true;
-			btnSyncNow!.innerHTML = '<span class="material-symbols-outlined">sync</span> Syncing…';
-
-			let chatsRefreshed = false;
-			try {
-				await syncService.pushAll();
-				chatsRefreshed = await chatsService.initialize().then(
-					() => true,
-					() => false
-				);
-				await personalityService.reloadFromDb();
-			} finally {
-				// Never leave the button stuck on "Syncing…" after a failure.
-				btnSyncNow!.disabled = false;
-				btnSyncNow!.innerHTML = '<span class="material-symbols-outlined">sync</span> Sync Now';
-			}
-
-			if (!chatsRefreshed) {
-				danger({
-					title: "Sync incomplete",
-					text: "Couldn't load your chats from the cloud. Your chat list was left as it was."
-				});
-				return;
-			}
-			info({ title: "Sync complete", text: "All data has been synchronized." });
-		})()
-);
-
-btnSyncWipe?.addEventListener(
-	"click",
-	() =>
-		void (async () => {
-			// Confirm before wiping
-			const shouldWipe = await confirmDialogDanger(
-				"This will permanently delete ALL your synced data from the cloud and reset your encryption password. This cannot be undone. Continue?"
+			const shouldDelete = await confirmDialog(
+				cloudAccount.isOnlineSyncEnabled()
+					? "This permanently deletes every chat and persona in the cloud, and your encryption password. They are not stored on this device. To keep them, cancel and move them back to this device first."
+					: "This permanently deletes the encrypted copy in the cloud, and your encryption password. The chats and personas on this device stay.",
+				{ okText: "Delete cloud data", danger: true }
 			);
-			if (!shouldWipe) {
-				return;
-			}
-
-			const keepLocalCopy = await confirmDialog(
-				"Before wiping remote data, do you want to save an unencrypted local copy on this device?",
-				{
-					okText: "Save Local Copy",
-					cancelText: "Wipe Without Copy"
-				}
-			);
-			const result = await syncService.wipeRemoteData({ keepLocalCopy });
-			if (result.ok) {
-				updateSettingsUI(false);
-				info({
-					title: "Cloud data wiped",
-					text: keepLocalCopy
-						? "Remote data deleted. Local unencrypted copy was restored."
-						: "All synced data has been removed from the server."
-				});
-			} else {
-				danger({ title: "Error", text: result.message });
-			}
+			if (shouldDelete) await runWithButton(btnSyncDelete, "Deleting…", deleteCloudData);
 		})()
 );
 
@@ -620,7 +663,9 @@ onAppEvent(
 			if (startupPresentation.migrationActive) await startupPresentation.ready;
 			syncStartupUserId = null;
 			cloudSyncSection?.classList.add("hidden");
-			cryptoService.clearCachedKey();
+			const wasInCloud = cloudAccount.isOnlineSyncEnabled();
+			cloudStorage.leaveAccount();
+			if (wasInCloud) await showLibrary();
 		})()
 );
 
@@ -641,26 +686,17 @@ onAppEvent(
 			syncStartupUserId = startupUserId;
 
 			const tier = getSubscriptionTier(subscription);
-			const isPaid = tier === "pro" || tier === "pro_plus" || tier === "max";
+			isPaid = tier === "pro" || tier === "pro_plus" || tier === "max";
 
 			try {
-				const prefs = await syncService.fetchSyncPreferences();
-				if (isPaid) {
-					cloudSyncSection?.classList.remove("hidden");
-					syncUpgradeHint?.classList.add("hidden");
-					syncToggle?.removeAttribute("disabled");
-					updateSettingsUI(prefs?.syncEnabled ?? false);
-
-					if (prefs?.syncEnabled) {
-						// The quota bar is not part of the startup decision, so let it load in the background.
-						syncService
-							.fetchSyncQuota()
-							.catch((error) => console.error("Cloud sync quota fetch failed:", error));
-					}
-				} else {
-					cloudSyncSection?.classList.remove("hidden");
-					syncUpgradeHint?.classList.remove("hidden");
-					syncToggle?.setAttribute("disabled", "true");
+				const prefs = await cloudAccount.fetchSyncPreferences();
+				cloudSyncSection?.classList.remove("hidden");
+				updateSettingsUI();
+				if (prefs?.syncEnabled) {
+					// The quota bar is not part of the startup decision, so let it load in the background.
+					cloudAccount
+						.fetchSyncQuota()
+						.catch((error) => console.error("Cloud sync quota fetch failed:", error));
 				}
 
 				// Onboarding owns its cloud-sync flow and remains the presentation blocker.
@@ -670,7 +706,7 @@ onAppEvent(
 					return;
 				}
 
-				const result = syncService.checkSyncOnLogin(subscription, prefs);
+				const result = cloudAccount.checkSyncOnLogin(subscription, prefs);
 				if (result === "ready") settleSyncStartup(startupUserId);
 			} catch (error) {
 				console.error("Cloud sync startup check failed:", error);
@@ -694,10 +730,10 @@ onAppEvent(
 
 			if (resolvedMode === "enable") {
 				const shouldEnable = await confirmDialog(
-					"Cloud sync is currently disabled, but encrypted cloud data exists. Do you want to re-enable cloud sync?",
+					"Cloud sync is turned off, but an encrypted copy of your chats and personas is still in the cloud. Do you want to turn it on again?",
 					{
-						okText: "Re-enable Sync",
-						cancelText: "Keep Disabled"
+						okText: "Turn on",
+						cancelText: "Not now"
 					}
 				);
 
@@ -705,8 +741,8 @@ onAppEvent(
 					showEnableModal();
 				} else {
 					info({
-						title: "Cloud sync remains disabled",
-						text: "You can re-enable it anytime from Settings → Data Management."
+						title: "Cloud sync stays off",
+						text: "You can turn it on anytime in Settings → Data Management."
 					});
 					settleSyncStartup();
 				}
@@ -725,6 +761,7 @@ onAppEvent(
 // Sync state changed: update indicator
 onAppEvent("sync-state-changed", (event) => {
 	updateStatusIndicator(event.detail.status);
+	updateSettingsUI();
 });
 
 // Quota updated: update progress bar
@@ -732,60 +769,24 @@ onAppEvent("sync-quota-updated", (event) => {
 	updateQuotaUI(event.detail.usedBytes, event.detail.quotaBytes);
 });
 
-// Sync setup complete: update settings toggle
-onAppEvent("sync-setup-complete", (event) => {
-	updateSettingsUI(event.detail.enabled);
-	if (event.detail.enabled) {
-		void syncService.fetchSyncQuota();
-	}
-});
+// Settings from the cloud replaced the ones on this device. Settings.service.ts reads the rest itself.
+onAppEvent("sync-data-pulled", () => void reloadLoras());
 
+// The library moved, or the account's cloud data was deleted
 onAppEvent(
-	"sync-data-pulled",
-	() =>
-		void (async () => {
-			const currentChatId = chatsService.getCurrentChatId();
-
-			themeService.reloadFromStorage();
-			await loraService.initialize();
-			dispatchEmptyAppEvent("lora-state-changed");
-			await chatsService.initialize();
-			await personalityService.reloadFromDb();
-
-			if (currentChatId) {
-				const currentChatInput = document.querySelector<HTMLInputElement>(
-					`input[value='chat${currentChatId}']`
-				);
-				if (currentChatInput) {
-					currentChatInput.checked = true;
-					await chatsService.loadChat(currentChatId);
-				}
-			}
-
-			settleSyncStartup();
-		})()
-);
-
-// Subscription updated: show/hide sync section
-onAppEvent(
-	"subscription-updated",
+	"sync-setup-complete",
 	(event) =>
 		void (async () => {
-			const tier = event.detail.tier;
-			const isPaid = tier === "pro" || tier === "pro_plus" || tier === "max";
-
-			if (cloudSyncSection) {
-				cloudSyncSection.classList.remove("hidden");
-			}
-
-			if (isPaid) {
-				syncUpgradeHint?.classList.add("hidden");
-				syncToggle?.removeAttribute("disabled");
-			} else {
-				syncUpgradeHint?.classList.remove("hidden");
-				syncToggle?.setAttribute("disabled", "true");
-				if (syncToggle) syncToggle.checked = false;
-				syncDetails?.classList.add("hidden");
-			}
+			updateSettingsUI();
+			if (event.detail.enabled) void cloudAccount.fetchSyncQuota();
+			await showLibrary();
+			await countLeftOnDevice();
 		})()
 );
+
+onAppEvent("subscription-updated", (event) => {
+	const { tier } = event.detail;
+	isPaid = tier === "pro" || tier === "pro_plus" || tier === "max";
+	cloudSyncSection?.classList.remove("hidden");
+	updateSettingsUI();
+});

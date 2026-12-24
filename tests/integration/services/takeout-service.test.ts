@@ -194,7 +194,7 @@ describe("Takeout service source and destination routing", () => {
 		await expect(getTakeoutImportDestinations()).resolves.toEqual({
 			local: {
 				available: false,
-				reason: "Disable Cloud Sync before importing only to this browser."
+				reason: "Your library is in Cloud Sync. Move it back to this device to import only here."
 			},
 			cloud: { available: true, ready: true }
 		});

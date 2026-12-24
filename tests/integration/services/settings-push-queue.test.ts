@@ -102,10 +102,10 @@ vi.mock("../../../src/events", () => ({
 	dispatchAppEvent: vi.fn()
 }));
 
-async function importActiveSyncService() {
-	const syncService = await import("../../../src/services/Sync.service");
-	await syncService.fetchSyncPreferences();
-	return syncService;
+async function importActiveCloudSettings() {
+	const cloudSettings = await import("../../../src/services/CloudSettings.service");
+	await (await import("../../../src/services/CloudAccount.service")).fetchSyncPreferences();
+	return cloudSettings;
 }
 
 describe("settings push queue", () => {
@@ -118,13 +118,13 @@ describe("settings push queue", () => {
 
 	it("collapses debounced settings pushes into one trailing upload", async () => {
 		vi.useFakeTimers();
-		const syncService = await importActiveSyncService();
+		const cloudSettings = await importActiveCloudSettings();
 
 		localStorage.setItem(SETTINGS_STORAGE_KEYS.MODEL, "first-model");
-		syncService.queueSettingsPush({ label: "settings", debounceMs: 2000 });
+		cloudSettings.queueSettingsPush({ label: "settings", debounceMs: 2000 });
 
 		localStorage.setItem(SETTINGS_STORAGE_KEYS.MODEL, "second-model");
-		syncService.queueSettingsPush({ label: "settings", debounceMs: 2000 });
+		cloudSettings.queueSettingsPush({ label: "settings", debounceMs: 2000 });
 
 		await vi.advanceTimersByTimeAsync(1999);
 		expect(syncTestState.encryptedSettings).toEqual([]);
@@ -136,15 +136,15 @@ describe("settings push queue", () => {
 	});
 
 	it("serializes immediate settings pushes so the latest snapshot uploads last", async () => {
-		const syncService = await importActiveSyncService();
+		const cloudSettings = await importActiveCloudSettings();
 
 		localStorage.setItem(SETTINGS_STORAGE_KEYS.MODEL, "first-model");
-		syncService.queueSettingsPush({ label: "settings" });
+		cloudSettings.queueSettingsPush({ label: "settings" });
 
 		await vi.waitFor(() => expect(syncTestState.pendingUpserts).toHaveLength(1));
 
 		localStorage.setItem(SETTINGS_STORAGE_KEYS.MODEL, "second-model");
-		syncService.queueSettingsPush({ label: "settings" });
+		cloudSettings.queueSettingsPush({ label: "settings" });
 
 		await Promise.resolve();
 		expect(syncTestState.encryptedSettings).toEqual([{ [SETTINGS_STORAGE_KEYS.MODEL]: "first-model" }]);

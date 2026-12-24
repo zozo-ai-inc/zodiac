@@ -230,7 +230,9 @@ export interface SyncQuotaUpdatedDetail {
 	quotaBytes: number;
 }
 
+/** The library moved between this device and the cloud, or the account's cloud data was deleted. */
 export interface SyncSetupCompleteDetail {
+	/** Whether the library is in the cloud now. */
 	enabled: boolean;
 }
 
@@ -239,6 +241,7 @@ export interface SyncedChatChangedDetail {
 	chatId: string;
 }
 
+/** Settings from the cloud replaced the ones on this device. */
 export interface SyncDataPulledDetail {
 	// No detail payload
 }

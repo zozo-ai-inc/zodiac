@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import { oldOrigin, newOrigin, observeMigrationBeforeRedirect, serveApp, seed } from "../helpers/migration";
 import type * as DbService from "../../../src/services/Db.service";
-import type * as SyncService from "../../../src/services/Sync.service";
+import type * as CloudAccount from "../../../src/services/CloudAccount.service";
 
 test("confirmation can continue with an export to Import or without an export to the normal app", async ({ page }) => {
 	await serveApp(page);
@@ -118,8 +118,10 @@ test("migration import respects Cloud Sync already enabled on the destination ac
 	await expect(page.locator("#takeout-import-status")).toContainText("Set up or unlock Cloud Sync");
 	const destination = await page.evaluate(async () => {
 		const { db } = await window.importModule<typeof DbService>("/services/Db.service.ts");
-		const sync = await window.importModule<typeof SyncService>("/services/Sync.service.ts");
-		return { syncEnabled: sync.isOnlineSyncEnabled(), localChats: await db.chats.count() };
+		const { isOnlineSyncEnabled } = await window.importModule<typeof CloudAccount>(
+			"/services/CloudAccount.service.ts"
+		);
+		return { syncEnabled: isOnlineSyncEnabled(), localChats: await db.chats.count() };
 	});
 	expect(destination).toEqual({ syncEnabled: true, localChats: 0 });
 	await page.locator("#btn-takeout-prepare-cloud").click();

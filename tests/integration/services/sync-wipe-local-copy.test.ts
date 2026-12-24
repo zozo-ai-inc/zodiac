@@ -3,10 +3,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { makeChat } from "../../fixtures/chats";
 import { makeUserMessage } from "../../fixtures/messages";
 import { makePersona } from "../../fixtures/personas";
-import { openFreshTestDb } from "../../helpers/db";
+import { openFreshTestDb, readAllChats } from "../../helpers/db";
 import { createFakeSyncBackend, FAKE_USER_ID, type FakeSyncBackend } from "../../helpers/fakeSyncBackend";
 import type * as LocalChats from "../../../src/services/LocalChats.service";
-import type * as SyncService from "../../../src/services/Sync.service";
+import type * as CloudAccount from "../../../src/services/CloudAccount.service";
+import type * as LibraryMove from "../../../src/services/LibraryMove.service";
 import type { Db } from "../../../src/types/Db";
 
 // Sync-implementation test: real encryption, IndexedDB and download code against an in-memory Supabase.
@@ -30,7 +31,8 @@ const LARGE_IMAGE = "A".repeat(80_000);
 
 let backend: FakeSyncBackend;
 let db: Db;
-let sync: typeof SyncService;
+let account: typeof CloudAccount;
+let move: typeof LibraryMove;
 let localChats: typeof LocalChats;
 
 function corrupt(table: string, matches: (row: Record<string, unknown>) => boolean): void {
@@ -38,7 +40,7 @@ function corrupt(table: string, matches: (row: Record<string, unknown>) => boole
 	row.encrypted_data = `\\x${"00".repeat(40)}`;
 }
 
-describe("wiping cloud data while keeping a local copy", () => {
+describe("downloading the library and deleting it from the cloud", () => {
 	beforeEach(async () => {
 		vi.resetModules();
 		vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -48,8 +50,8 @@ describe("wiping cloud data while keeping a local copy", () => {
 
 		await openFreshTestDb().then((opened) => opened.close());
 		({ db } = await import("../../../src/services/Db.service"));
-		sync = await import("../../../src/services/Sync.service");
-		sync.initialize();
+		account = await import("../../../src/services/CloudAccount.service");
+		move = await import("../../../src/services/LibraryMove.service");
 
 		localChats = await import("../../../src/services/LocalChats.service");
 		await localChats.putChats([
@@ -67,7 +69,7 @@ describe("wiping cloud data while keeping a local copy", () => {
 			})
 		]);
 		await db.personalities.put(makePersona({ id: "00000000-0000-4000-8000-00000000000c", name: "Cloud persona" }));
-		await sync.setupSync("correct horse battery");
+		await move.moveToCloud("correct horse battery");
 		expect(await db.chats.count(), "the cloud holds the only copy").toBe(0);
 		expect(backend.state.blobs.size).toBe(1);
 		(await import("../../../src/services/BlobStore.service")).clearCache();
@@ -118,18 +120,18 @@ describe("wiping cloud data while keeping a local copy", () => {
 		cause();
 		const cloudBytes = backend.usedBytes();
 
-		const result = await sync.wipeRemoteData({ keepLocalCopy: true });
+		const result = await move.downloadAndDelete();
 
 		expect(backend.usedBytes(), "the only complete copy must stay in the cloud").toBe(cloudBytes);
 		expect(backend.state.purgeCount).toBe(0);
-		expect(sync.isSyncActive(), "Cloud Sync stays on, so the data can still be reached").toBe(true);
+		expect(account.isSyncActive(), "Cloud Sync stays on, so the data can still be reached").toBe(true);
 		expect(result).toMatchObject({ ok: false, message: expect.stringMatching(unsaved) });
 	});
 
 	it("deletes the cloud copy once everything is saved on this device", async () => {
-		expect(await sync.wipeRemoteData({ keepLocalCopy: true })).toEqual({ ok: true });
+		expect(await move.downloadAndDelete()).toEqual({ ok: true });
 
-		const chats = await localChats.getAllChatsWithMessages();
+		const chats = await readAllChats(localChats);
 		chats.sort((a, b) => a.title.localeCompare(b.title));
 		expect(chats.map((chat) => [chat.title, chat.content.length])).toEqual([
 			["First chat", 2],
@@ -138,19 +140,22 @@ describe("wiping cloud data while keeping a local copy", () => {
 		expect(chats[1].content[0].content).toMatchObject([{ type: "image", data: LARGE_IMAGE }]);
 		expect((await db.personalities.toArray()).map((persona) => persona.name)).toEqual(["Cloud persona"]);
 		expect(backend.usedBytes()).toBe(0);
-		expect(sync.isOnlineSyncEnabled()).toBe(false);
+		expect(account.isOnlineSyncEnabled()).toBe(false);
 	});
 
-	it("leaves Cloud Sync on when disabling it cannot save a complete local copy", async () => {
+	it("stays in the cloud when moving back cannot save a complete copy, and leaves no part of one here", async () => {
 		backend.state.failRequest = (request) =>
 			request.table === "user_synced_chat_messages" ? { message: "network request failed" } : null;
 
-		const result = await sync.disableSync({ keepLocalCopy: true });
+		const result = await move.moveToDevice();
 
 		expect(backend.rowsOf("user_sync_preferences")[0].sync_enabled, "turning it off would hide the data").toBe(
 			true
 		);
-		expect(sync.isSyncActive()).toBe(true);
+		expect(account.isSyncActive()).toBe(true);
 		expect(result).toMatchObject({ ok: false, message: expect.stringContaining("Cloud Sync is still on") });
+		expect([await db.chats.count(), await db.personalities.count()], "it would be there unencrypted").toEqual([
+			0, 0
+		]);
 	});
 });

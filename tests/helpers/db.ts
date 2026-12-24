@@ -1,5 +1,6 @@
 import Dexie from "dexie";
 
+import type * as LocalChats from "../../src/services/LocalChats.service";
 import type { DbChat } from "../../src/types/Chat";
 import type { Db } from "../../src/types/Db";
 
@@ -19,4 +20,11 @@ export async function readStoredChat(db: Db, id: string): Promise<DbChat | undef
 	if (!row) return undefined;
 	const messages = await db.messages.where("[chatId+position]").between([id, -Infinity], [id, Infinity]).toArray();
 	return { ...row, content: messages.map(({ chatId: _chatId, ...message }) => message) };
+}
+
+/** Every chat on the device with its messages, oldest first. Converts nothing, so it never writes. */
+export async function readAllChats({ listChats, readChat }: typeof LocalChats): Promise<DbChat[]> {
+	const chats: DbChat[] = [];
+	for (const { id } of await listChats()) chats.push((await readChat(id))!);
+	return chats;
 }

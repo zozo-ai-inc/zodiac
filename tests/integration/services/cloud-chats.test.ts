@@ -8,7 +8,7 @@ import { createFakeSyncBackend, FAKE_USER_ID, type FakeSyncBackend } from "../..
 import { describeMessage } from "../../helpers/messageFacts";
 import { base64Bytes, CLOUD_SYNC_SAMPLES, describeOldMessage, readCloudSyncSample } from "../../helpers/storedSamples";
 import type * as CloudChats from "../../../src/services/CloudChats.service";
-import type * as SyncService from "../../../src/services/Sync.service";
+import type * as LibraryMove from "../../../src/services/LibraryMove.service";
 import type { ChatMessage } from "../../../src/types/ChatMessage";
 import { legacyMessageId } from "../../../src/utils/messageIds";
 import { messageText } from "../../../src/utils/messageContent";
@@ -34,21 +34,23 @@ const LARGE_IMAGE = "A".repeat(80_000);
 
 let backend: FakeSyncBackend;
 
-type Device = { sync: typeof SyncService; chats: typeof CloudChats };
+type Device = { move: typeof LibraryMove; chats: typeof CloudChats };
 
 /** Another browser of the same user: its own memory, the same cloud. */
 async function openDevice(password = PASSWORD): Promise<Device> {
 	vi.resetModules();
-	const sync = await import("../../../src/services/Sync.service");
+	const account = await import("../../../src/services/CloudAccount.service");
+	const { unlock } = await import("../../../src/services/CloudStorage.service");
+	const move = await import("../../../src/services/LibraryMove.service");
 	const chats = await import("../../../src/services/CloudChats.service");
-	await sync.fetchSyncPreferences();
-	if (sync.isOnlineSyncEnabled()) expect(await sync.unlock(password)).toBe(true);
-	return { sync, chats };
+	await account.fetchSyncPreferences();
+	if (account.isOnlineSyncEnabled()) expect(await unlock(password)).toBe(true);
+	return { move, chats };
 }
 
 async function openDeviceWithChat(content: ChatMessage[]): Promise<Device> {
 	const device = await openDevice();
-	expect(await device.sync.setupSync(PASSWORD)).toEqual({ ok: true });
+	expect(await device.move.moveToCloud(PASSWORD)).toEqual({ ok: true });
 	await device.chats.createChat(makeChat({ id: CHAT, title: "Shared", content }));
 	backend.state.requests = [];
 	return device;
@@ -337,7 +339,7 @@ describe("uploading a chat that is already in the cloud", () => {
 			makeUserMessage(text)
 		);
 		const device = await openDevice();
-		await device.sync.setupSync(PASSWORD);
+		await device.move.moveToCloud(PASSWORD);
 		const chat = makeChat({ id: CHAT, title: "Cloud title", lastModified: at(2000) });
 		await device.chats.createChat({ ...chat, content: [shared, edited, cloudOnly] });
 		const localOnly = makeUserMessage("Only here");

@@ -74,7 +74,7 @@ test("settings changed in the panel are applied and still shown after a reload",
 });
 
 // The cloud is stood in for by what a pull leaves behind: new values in storage and the pulled event.
-// Downloading and decrypting them is Sync.service's part and is not covered here.
+// Downloading and decrypting them is CloudSettings.service's part and is not covered here.
 test("settings pulled from the cloud update an open settings panel", async ({ page }) => {
 	await openApp(page);
 	await openSettingsPage(page, "personalisation");

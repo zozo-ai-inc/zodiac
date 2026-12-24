@@ -17,7 +17,7 @@ vi.mock("../../../src/services/Supabase.service", () => ({
 }));
 
 const queueSettingsPush = vi.hoisted(() => vi.fn());
-vi.mock("../../../src/services/Sync.service", () => ({ SETTINGS_PUSH_DEBOUNCE_MS: 2000, queueSettingsPush }));
+vi.mock("../../../src/services/CloudSettings.service", () => ({ SETTINGS_PUSH_DEBOUNCE_MS: 2000, queueSettingsPush }));
 
 vi.mock("../../../src/services/Chats.service", () => ({ getCurrentChat: async () => null }));
 vi.mock("../../../src/services/Message.service", () => ({ send: async () => undefined }));

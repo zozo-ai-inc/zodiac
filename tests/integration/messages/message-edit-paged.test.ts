@@ -73,11 +73,6 @@ vi.mock("../../../src/services/Toast.service", () => ({
 	danger: vi.fn()
 }));
 
-vi.mock("../../../src/services/Sync.service", () => ({
-	isOnlineSyncEnabled: vi.fn(() => false),
-	isSyncActive: vi.fn(() => false)
-}));
-
 vi.mock("../../../src/services/Pinning.service", () => ({
 	getPinnedChatIds: vi.fn(() => []),
 	isChatPinned: vi.fn(() => false),

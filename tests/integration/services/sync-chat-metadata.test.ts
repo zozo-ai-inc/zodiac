@@ -46,9 +46,9 @@ vi.mock("../../../src/events", () => ({ dispatchAppEvent: vi.fn() }));
 describe("synced chat metadata", () => {
 	it("reports a failed read as missing rather than as an empty chat list", async () => {
 		vi.spyOn(console, "error").mockImplementation(() => undefined);
-		const syncService = await import("../../../src/services/Sync.service");
-		await syncService.fetchSyncPreferences();
-		expect(syncService.isSyncActive()).toBe(true);
+		const cloudAccount = await import("../../../src/services/CloudAccount.service");
+		await cloudAccount.fetchSyncPreferences();
+		expect(cloudAccount.isSyncActive()).toBe(true);
 
 		const { listChats } = await import("../../../src/services/CloudChats.service");
 

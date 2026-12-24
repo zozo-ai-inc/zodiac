@@ -43,15 +43,16 @@ async function openCloudDevice() {
 	vi.resetModules();
 	bootstrapAppDom();
 	const { db } = await import("../../../src/services/Db.service");
-	const sync = await import("../../../src/services/Sync.service");
+	const cloudStorage = await import("../../../src/services/CloudStorage.service");
+	const { moveToCloud } = await import("../../../src/services/LibraryMove.service");
 	const personas = await import("../../../src/services/Personality.service");
 	const takeout = await import("../../../src/services/Takeout.service");
 	const cloudPersonas = await import("../../../src/services/CloudPersonas.service");
-	sync.initialize();
+	cloudStorage.initialize();
 	await db.personalities.put(
 		makePersona({ id: MARKETPLACE_ID, name: "Ada", syncedFrom: MARKETPLACE_ID, version: 1, dateAdded: 7 })
 	);
-	expect(await sync.setupSync(PASSWORD)).toEqual({ ok: true });
+	expect(await moveToCloud(PASSWORD)).toEqual({ ok: true });
 	await personas.initialize();
 	return {
 		db,
@@ -156,6 +157,21 @@ describe("takeouts of a library in the cloud", () => {
 		const { document } = await takeout.buildTakeoutExport(["personas"]);
 		expect(document.payload.personas).toMatchObject([{ name: "Ada" }]);
 	});
+});
+
+it("stays in the cloud when checking the account fails", async () => {
+	const { db, personas, cloudPersonas } = await openCloudDevice();
+	const { fetchSyncPreferences } = await import("../../../src/services/CloudAccount.service");
+	backend.state.failRequest = ({ table }) =>
+		table === "user_sync_preferences" ? { message: "network request failed" } : null;
+	// The app checks again whenever the session is refreshed.
+	await fetchSyncPreferences();
+	backend.state.failRequest = () => null;
+
+	expect(await personas.add(makePersona({ name: "Added afterwards" }))).toBe(true);
+
+	expect(await db.personalities.toArray(), "it must not end up unencrypted on the device").toEqual([]);
+	expect((await cloudPersonas()).map(({ name }) => name).sort()).toEqual(["Ada", "Added afterwards"]);
 });
 
 it("keeps the persona list on the page when it cannot be read again", async () => {

@@ -108,11 +108,6 @@ vi.mock("../../../src/services/Supabase.service", () => ({
 	refreshImageGenerationRecord: vi.fn()
 }));
 
-vi.mock("../../../src/services/Sync.service", () => ({
-	isOnlineSyncEnabled: vi.fn(() => false),
-	isSyncActive: vi.fn(() => false)
-}));
-
 vi.mock("../../../src/services/Toast.service", () => ({
 	info: vi.fn(),
 	warn: vi.fn(),

@@ -21,9 +21,6 @@ export interface SyncPreferences {
 	keyVerificationIv: Uint8Array | null;
 }
 
-/** `message` is shown to the user as is, so it always says what happened to their data. */
-export type SyncActionResult = { ok: true } | { ok: false; message: string };
-
 export interface SyncQuota {
 	usedBytes: number;
 	quotaBytes: number;
@@ -34,10 +31,10 @@ export interface SyncQuota {
 let syncStatus: SyncStatus = "idle";
 let syncPrefsCache: SyncPreferences | null = null;
 /**
- * Set while setupSync uploads. Sync still counts as off for the rest of the app until that upload has finished, so
- * anything written meanwhile lands in IndexedDB, where a failed setup leaves it untouched.
+ * Set while this device's library is uploaded. When it is being moved, the cloud still counts as off for the rest of the
+ * app until that has finished, so anything written meanwhile lands on this device, where a failed move leaves it.
  */
-let setupUpload: { quotaExceeded: boolean } | null = null;
+let isUploadingLibrary = false;
 
 const SYNC_PROMPT_SEEN_KEY = "zodiac-sync-prompt-seen";
 const QUOTA_TOAST_DEDUP_MS = 30_000;
@@ -84,7 +81,12 @@ export async function fetchSyncPreferences(options: { throwOnError?: boolean } =
 	if (error && options.throwOnError) {
 		throw new Error("Unable to check whether Cloud Sync is enabled. Reconnect and try importing again.");
 	}
-	if (error || !data) {
+	if (error) {
+		// Knowing nothing new is no reason to look for the library somewhere else.
+		console.error("Could not check whether Cloud Sync is on", error);
+		return syncPrefsCache;
+	}
+	if (!data) {
 		syncPrefsCache = null;
 		return null;
 	}
@@ -113,9 +115,9 @@ export function isSyncActive(): boolean {
 	return syncPrefsCache?.syncEnabled === true && crypto.isUnlocked();
 }
 
-/** Sync also counts as off while setupSync uploads, although it is unlocked then. */
+/** The cloud also counts as off while a library is being moved to it, although it is unlocked then. */
 export function canUpload(): boolean {
-	return isSyncActive() || (setupUpload !== null && crypto.isUnlocked());
+	return isSyncActive() || (isUploadingLibrary && crypto.isUnlocked());
 }
 
 export function isOnlineSyncEnabled(): boolean {
@@ -126,12 +128,8 @@ export function setCachedSyncPreferences(prefs: SyncPreferences | null): void {
 	syncPrefsCache = prefs;
 }
 
-export function isUploadingForSetup(): boolean {
-	return setupUpload !== null;
-}
-
-export function setSetupUpload(upload: { quotaExceeded: boolean } | null): void {
-	setupUpload = upload;
+export function setUploadingLibrary(value: boolean): void {
+	isUploadingLibrary = value;
 }
 
 // ── Quota ──────────────────────────────────────────────────────────────────
@@ -238,11 +236,8 @@ export async function notifyIfSyncQuotaExceeded(error: unknown, isKept = false):
 	if (!isSyncQuotaExceededError(error)) {
 		return;
 	}
-	if (setupUpload) {
-		// setupSync reports this itself: the toast describes a lost change, and setup loses nothing.
-		setupUpload.quotaExceeded = true;
-		return;
-	}
+	// The move reports this itself: the toast describes a lost change, and a move loses nothing.
+	if (isUploadingLibrary) return;
 	try {
 		await showSyncQuotaExceededToast(isKept);
 	} catch (toastError) {

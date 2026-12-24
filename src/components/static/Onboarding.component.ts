@@ -5,9 +5,14 @@
 import { OnboardingPath, OnboardingStep } from "../../types/Onboarding";
 import type { SubscriptionPurchaseType } from "../../types/Price";
 import type { ColorTheme, ThemeMode } from "../../types/Theme";
+import { dispatchAppEvent } from "../../events";
 import * as onboardingService from "../../services/Onboarding.service";
 import * as supabaseService from "../../services/Supabase.service";
-import * as syncService from "../../services/Sync.service";
+import * as cloudAccount from "../../services/CloudAccount.service";
+import * as cloudSettings from "../../services/CloudSettings.service";
+import * as cloudStorage from "../../services/CloudStorage.service";
+import * as libraryMove from "../../services/LibraryMove.service";
+import { reloadLibrary } from "../../services/LibraryReload.service";
 import * as settingsService from "../../services/Settings.service";
 import * as loraService from "../../services/Lora.service";
 import * as toastService from "../../services/Toast.service";
@@ -790,7 +795,7 @@ function setupApiKeySetup(): void {
 	// Reset next button state when input changes
 	const handleApiKeyInputChange = async (args: { statusElement: HTMLDivElement; storageKey: string }) => {
 		localStorage.removeItem(args.storageKey);
-		queueOnboardingSettingsSync({ debounceMs: syncService.SETTINGS_PUSH_DEBOUNCE_MS });
+		queueOnboardingSettingsSync({ debounceMs: cloudSettings.SETTINGS_PUSH_DEBOUNCE_MS });
 		hideApiKeyStatus(args.statusElement);
 		const hasValidatedKey =
 			apiKeyStatus!.classList.contains("status-success") ||
@@ -1273,7 +1278,7 @@ function applyThemeSettings(): void {
 }
 
 function queueOnboardingSettingsSync(options: { debounceMs?: number } = {}): void {
-	syncService.queueSettingsPush({
+	cloudSettings.queueSettingsPush({
 		label: "onboarding settings",
 		debounceMs: options.debounceMs
 	});
@@ -1443,7 +1448,7 @@ function setupCloudSyncSetup(): void {
 		() =>
 			void (async () => {
 				if (onboardingCloudSyncMode === "setup") {
-					syncService.markSyncPromptSeen();
+					cloudAccount.markSyncPromptSeen();
 				}
 				await routeToSettingsOrSummary();
 			})()
@@ -1465,21 +1470,16 @@ function setupCloudSyncSetup(): void {
 					showCloudSyncStatus("Unlocking cloud sync...", "loading");
 
 					try {
-						const unlockSuccess = await syncService.unlock(password);
+						const unlockSuccess = await cloudStorage.unlock(password);
 						if (!unlockSuccess) {
 							showCloudSyncStatus("Incorrect password. Please try again.", "error");
 							return;
 						}
 
-						const didApplySyncedSettings = await syncService.applySyncedSettingsToLocalStorage();
-						if (didApplySyncedSettings) {
-							settingsService.loadSettings();
-							themeService.reloadFromStorage();
+						if (await cloudSettings.applySyncedSettingsToLocalStorage()) {
+							dispatchAppEvent("sync-data-pulled", {});
 						}
-
-						await syncService.pullAll();
-						settingsService.loadSettings();
-						themeService.reloadFromStorage();
+						await reloadLibrary();
 
 						showCloudSyncStatus("Synced settings loaded.", "success");
 						await routeToSettingsOrSummary();
@@ -1502,21 +1502,13 @@ function setupCloudSyncSetup(): void {
 					showCloudSyncStatus("Re-enabling cloud sync...", "loading");
 
 					try {
-						const enableSuccess = await syncService.enableSync(password, { strategy: "pull-remote" });
-						if (!enableSuccess) {
-							showCloudSyncStatus("Incorrect password. Please try again.", "error");
+						const result = await libraryMove.turnOnAgain(password);
+						if (!result.ok) {
+							showCloudSyncStatus(result.message, "error");
 							return;
 						}
 
 						hasCloudSyncEnabledForCurrentUser = true;
-						const didApplySyncedSettings = await syncService.applySyncedSettingsToLocalStorage();
-						if (didApplySyncedSettings) {
-							settingsService.loadSettings();
-							themeService.reloadFromStorage();
-						}
-						settingsService.loadSettings();
-						themeService.reloadFromStorage();
-
 						showCloudSyncStatus("Cloud sync re-enabled.", "success");
 						await routeToSettingsOrSummary();
 					} finally {
@@ -1527,7 +1519,7 @@ function setupCloudSyncSetup(): void {
 				}
 
 				if (!cloudSyncEnableCheckbox!.checked) {
-					syncService.markSyncPromptSeen();
+					cloudAccount.markSyncPromptSeen();
 					await routeToSettingsOrSummary();
 					return;
 				}
@@ -1555,16 +1547,14 @@ function setupCloudSyncSetup(): void {
 				showCloudSyncStatus("Setting up cloud sync...", "loading");
 
 				try {
-					const result = await syncService.setupSync(password);
+					const result = await libraryMove.moveToCloud(password);
 					if (!result.ok) {
 						showCloudSyncStatus(result.message, "error");
 						return;
 					}
 
-					syncService.markSyncPromptSeen();
-					await syncService.pullAll();
-					settingsService.loadSettings();
-					themeService.reloadFromStorage();
+					cloudAccount.markSyncPromptSeen();
+					dispatchAppEvent("sync-data-pulled", {});
 					showCloudSyncStatus("Cloud sync enabled.", "success");
 					await routeToSettingsOrSummary();
 				} finally {
@@ -1658,14 +1648,14 @@ async function hydrateRemoteSettingsForOnboarding(): Promise<boolean> {
 		return false;
 	}
 
-	const preferences = await syncService.fetchSyncPreferences();
+	const preferences = await cloudAccount.fetchSyncPreferences();
 	hasCloudSyncEnabledForCurrentUser = preferences?.syncEnabled === true;
 
 	if (!hasCloudSyncEnabledForCurrentUser) {
 		return false;
 	}
 
-	const didApplySyncedSettings = await syncService.applySyncedSettingsToLocalStorage();
+	const didApplySyncedSettings = await cloudSettings.applySyncedSettingsToLocalStorage();
 	if (didApplySyncedSettings) {
 		settingsService.loadSettings();
 		await loraService.initialize();
@@ -1970,7 +1960,7 @@ async function getOnboardingCloudSyncMode(): Promise<OnboardingCloudSyncMode | n
 		return null;
 	}
 
-	const preferences = await syncService.fetchSyncPreferences();
+	const preferences = await cloudAccount.fetchSyncPreferences();
 	if (!preferences) {
 		return "setup";
 	}

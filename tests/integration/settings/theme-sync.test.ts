@@ -3,12 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SETTINGS_STORAGE_KEYS } from "../../../src/constants/SettingsStorageKeys";
 import { addHighlightThemeLink, bootstrapAppDom } from "../../helpers/dom";
 
-const syncServiceMock = vi.hoisted(() => ({
+const cloudSettingsMock = vi.hoisted(() => ({
 	isSyncActive: vi.fn(() => true),
 	queueSettingsPush: vi.fn()
 }));
 
-vi.mock("../../../src/services/Sync.service", () => syncServiceMock);
+vi.mock("../../../src/services/CloudSettings.service", () => cloudSettingsMock);
 
 function setStoredTheme(colorTheme: string, mode: "light" | "dark"): void {
 	localStorage.setItem(
@@ -28,8 +28,8 @@ function bootstrapThemeControlsDom(): void {
 describe("synced theme settings", () => {
 	beforeEach(() => {
 		vi.resetModules();
-		syncServiceMock.isSyncActive.mockReturnValue(true);
-		syncServiceMock.queueSettingsPush.mockClear();
+		cloudSettingsMock.isSyncActive.mockReturnValue(true);
+		cloudSettingsMock.queueSettingsPush.mockClear();
 		bootstrapThemeControlsDom();
 		addHighlightThemeLink();
 	});
@@ -56,7 +56,7 @@ describe("synced theme settings", () => {
 		expect(
 			document.querySelector<HTMLButtonElement>('.theme-btn[data-theme="blue"]')?.classList.contains("active")
 		).toBe(true);
-		expect(syncServiceMock.queueSettingsPush).not.toHaveBeenCalled();
+		expect(cloudSettingsMock.queueSettingsPush).not.toHaveBeenCalled();
 	});
 
 	it("pushes current settings when the user changes theme color or mode", async () => {
@@ -70,13 +70,13 @@ describe("synced theme settings", () => {
 		document.querySelector<HTMLButtonElement>('.theme-btn[data-theme="red"]')?.click();
 
 		expect(themeService.getSettings().colorTheme).toBe("red");
-		expect(syncServiceMock.queueSettingsPush).toHaveBeenCalledTimes(1);
-		expect(syncServiceMock.queueSettingsPush).toHaveBeenLastCalledWith({ label: "theme settings" });
+		expect(cloudSettingsMock.queueSettingsPush).toHaveBeenCalledTimes(1);
+		expect(cloudSettingsMock.queueSettingsPush).toHaveBeenLastCalledWith({ label: "theme settings" });
 
 		document.querySelector<HTMLButtonElement>('[data-value="2"]')?.click();
 
 		expect(themeService.getSettings().mode).toBe("dark");
-		expect(syncServiceMock.queueSettingsPush).toHaveBeenCalledTimes(2);
-		expect(syncServiceMock.queueSettingsPush).toHaveBeenLastCalledWith({ label: "theme settings" });
+		expect(cloudSettingsMock.queueSettingsPush).toHaveBeenCalledTimes(2);
+		expect(cloudSettingsMock.queueSettingsPush).toHaveBeenLastCalledWith({ label: "theme settings" });
 	});
 });

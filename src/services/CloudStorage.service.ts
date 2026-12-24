@@ -5,12 +5,23 @@
  * A change the user makes that cannot be uploaded is kept on the device, encrypted, and counts as saved. Deletes and
  * imports are not: they fail, and the user can repeat them.
  */
+import { dispatchAppEvent, onAppEvent } from "../events";
 import type { DbChat } from "../types/Chat";
 import type { ImportOutcome, LibraryStorage } from "../types/LibraryStorage";
-import { getSyncStatus, isSyncActive } from "./CloudAccount.service";
+import {
+	fetchSyncPreferences,
+	getCachedSyncPreferences,
+	getSyncStatus,
+	isOnlineSyncEnabled,
+	isSyncActive,
+	setCachedSyncPreferences,
+	setSyncStatus
+} from "./CloudAccount.service";
+import * as blobStore from "./BlobStore.service";
 import * as cloudChats from "./CloudChats.service";
 import * as cloudPersonas from "./CloudPersonas.service";
 import * as cloudSettings from "./CloudSettings.service";
+import * as crypto from "./Crypto.service";
 import * as pendingSaves from "./PendingSaves.service";
 
 /** How many changes wait to be uploaded. */
@@ -19,6 +30,27 @@ export function getPendingChangeCount(): number {
 }
 
 const keepIfFailed = { keepIfFailed: true };
+
+let changeCount = 0;
+const running = new Set<Promise<unknown>>();
+
+/** Notes a change to the library, so a move can tell whether what it copied is still all there is. */
+async function track<T>(change: Promise<T>): Promise<T> {
+	changeCount++;
+	running.add(change);
+	try {
+		return await change;
+	} finally {
+		running.delete(change);
+	}
+}
+
+/** Changes made in this tab so far. */
+export const getChangeCount = (): number => changeCount;
+
+export async function waitForRunningChanges(): Promise<void> {
+	while (running.size > 0) await Promise.allSettled(running);
+}
 
 function personasIn(chat: DbChat): Set<string> {
 	const { participantIds = [], rpg, dynamic } = chat.groupChat ?? {};
@@ -40,14 +72,14 @@ export const cloudStorage: LibraryStorage = {
 		isSyncActive() ? await cloudChats.loadMessages(chatId, options) : { messages: [], older: null },
 	loadCompleteMessages: cloudChats.loadCompleteMessages,
 	getLastPosition: async (chatId) => (await cloudChats.loadMessages(chatId, { limit: 1 })).messages.at(-1)?.position,
-	createChat: (chat) => cloudChats.createChat(chat, keepIfFailed),
-	changeChat: (id, change, loaded) => cloudChats.changeChat(id, change, loaded, keepIfFailed),
-	deleteChat: cloudChats.deleteChat,
+	createChat: (chat) => track(cloudChats.createChat(chat, keepIfFailed)),
+	changeChat: (id, change, loaded) => track(cloudChats.changeChat(id, change, loaded, keepIfFailed)),
+	deleteChat: (id) => track(cloudChats.deleteChat(id)),
 
 	listPersonas: async () => (isSyncActive() ? await cloudPersonas.listPersonas() : []),
 	getPersona: async (id) => (isSyncActive() ? await cloudPersonas.getPersona(id) : undefined),
-	savePersona: (persona, options) => cloudPersonas.savePersona(persona, { ...options, ...keepIfFailed }),
-	deletePersona: cloudPersonas.deletePersona,
+	savePersona: (persona, options) => track(cloudPersonas.savePersona(persona, { ...options, ...keepIfFailed })),
+	deletePersona: (id) => track(cloudPersonas.deletePersona(id)),
 
 	assertReadyForExport: () => {
 		if (!isSyncActive()) throw new Error("Unlock Cloud Sync before exporting.");
@@ -112,3 +144,83 @@ export const cloudStorage: LibraryStorage = {
 		return outcome;
 	}
 };
+
+// ── Opening and closing ─────────────────────────────────────────────────────
+
+/** Opens the library with the user's encryption password. Returns whether it was the right one. */
+export async function unlock(password: string, options: { skipRetry?: boolean } = {}): Promise<boolean> {
+	const prefs = getCachedSyncPreferences() ?? (await fetchSyncPreferences());
+	if (!prefs?.syncEnabled || !prefs.encryptionSalt || !prefs.keyVerification || !prefs.keyVerificationIv) {
+		return false;
+	}
+	const key = await crypto.deriveKey(password, prefs.encryptionSalt);
+	if (!(await crypto.verifyKey(key, prefs.keyVerification, prefs.keyVerificationIv))) return false;
+
+	crypto.cacheKey(key);
+	setSyncStatus("synced");
+	// Counts them, so an export right after unlocking knows that something is missing from the cloud.
+	await pendingSaves.list("chat").catch((error) => console.error("Could not read changes that were kept", error));
+	// In the background, so unlocking stays fast. Pointless once the subscription has ended, which refuses writes.
+	if (!options.skipRetry) void retryWaitingChanges();
+	return true;
+}
+
+/** Uploads what waits and forgets what was read, so the next read has what other devices changed. */
+export async function refresh(): Promise<void> {
+	await retryWaitingChanges();
+	cloudPersonas.clearCache();
+}
+
+/** Forgets the key and everything it decrypted. */
+export function closeCloudLibrary(): void {
+	crypto.clearCachedKey();
+	blobStore.clearCache();
+	cloudChats.clearCache();
+	cloudPersonas.clearCache();
+}
+
+/** After signing out: the account's library is no longer the one in use. */
+export function leaveAccount(): void {
+	closeCloudLibrary();
+	setCachedSyncPreferences(null);
+	setSyncStatus("idle");
+}
+
+// ── Retrying ────────────────────────────────────────────────────────────────
+
+const RETRY_INTERVAL_MS = 60_000;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleRetry(): void {
+	retryTimer ??= setTimeout(() => {
+		retryTimer = null;
+		void retryWaitingChanges();
+	}, RETRY_INTERVAL_MS);
+}
+
+/** Uploads everything that waits to be uploaded. What still cannot be is tried again later. */
+export async function retryWaitingChanges(): Promise<void> {
+	if (!isSyncActive()) return;
+	try {
+		if (cloudSettings.hasSettingsToUpload()) await cloudSettings.pushCurrentSettings();
+		if ((await cloudPersonas.retryPersonas()) > 0) dispatchAppEvent("synced-personas-changed", {});
+		const chatIds = new Set((await pendingSaves.list("chat")).map((save) => save.entityId));
+		for (const chatId of chatIds) await cloudChats.retryChat(chatId);
+	} catch (error) {
+		console.error("Could not upload changes that were kept", error);
+	}
+	if (getPendingChangeCount() > 0) scheduleRetry();
+}
+
+/** Called once at startup. */
+export function initialize(): void {
+	cloudSettings.initialize();
+	onAppEvent("cloud-save-waiting", scheduleRetry);
+	window.addEventListener("online", () => {
+		if (getSyncStatus() === "offline") setSyncStatus(isSyncActive() ? "synced" : "idle");
+		void retryWaitingChanges();
+	});
+	window.addEventListener("offline", () => {
+		if (isOnlineSyncEnabled()) setSyncStatus("offline");
+	});
+}

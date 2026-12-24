@@ -8,7 +8,8 @@ import type {
 } from "../../types/Takeout";
 import * as takeoutService from "../../services/Takeout.service";
 import * as surfaceService from "../../services/Surface.service";
-import * as syncService from "../../services/Sync.service";
+import * as cloudAccount from "../../services/CloudAccount.service";
+import { getStorage } from "../../services/Storage.service";
 import * as toastService from "../../services/Toast.service";
 import { confirmDialogDanger } from "../../utils/helpers";
 import { describeMediaCount } from "../../utils/takeout";
@@ -146,12 +147,8 @@ function resetExportSheet(): void {
 	exportStatus.textContent = "";
 	setExportBusy(false);
 	refreshCategoryState();
-	const source =
-		exportOptions.source === "local"
-			? "this browser"
-			: syncService.isOnlineSyncEnabled()
-				? "Cloud Sync"
-				: "this browser";
+	const isLocal = exportOptions.source === "local" || getStorage().kind === "local";
+	const source = isLocal ? "this browser" : "Cloud Sync";
 	exportSource.textContent = `Authoritative source: ${source}.`;
 }
 
@@ -398,7 +395,7 @@ prepareCloudButton.addEventListener(
 	() =>
 		void (async () => {
 			await closeSurfaceAndWait(importSheet);
-			const preferences = syncService.getCachedSyncPreferences();
+			const preferences = cloudAccount.getCachedSyncPreferences();
 			if (preferences?.syncEnabled) {
 				dispatchAppEvent("sync-unlock-required", { isFirstSetup: false, mode: "unlock" });
 				return;

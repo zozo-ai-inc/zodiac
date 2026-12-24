@@ -5,7 +5,7 @@
 
 import { SYNCABLE_SETTINGS_KEYS } from "../constants/SettingsStorageKeys";
 import { dispatchAppEvent } from "../events";
-import { canUpload, isSyncActive, isUploadingForSetup, notifyIfSyncQuotaExceeded } from "./CloudAccount.service";
+import { canUpload, isSyncActive, notifyIfSyncQuotaExceeded } from "./CloudAccount.service";
 import * as crypto from "./Crypto.service";
 import { getCurrentUser, supabase } from "./Supabase.service";
 
@@ -29,8 +29,8 @@ export function hasSettingsToUpload(): boolean {
 }
 
 function setUnsyncedSettings(value: boolean): void {
-	// A setup that fails is undone and starts over, so it leaves nothing to retry.
-	if (isUploadingForSetup()) return;
+	// A first move to the cloud that fails is undone and starts over, so it leaves nothing to retry.
+	if (!isSyncActive()) return;
 	hasUnsyncedSettings = value;
 	if (value) {
 		localStorage.setItem(UNSYNCED_SETTINGS_KEY, JSON.stringify(["settings"]));

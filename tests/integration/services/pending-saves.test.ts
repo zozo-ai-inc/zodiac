@@ -4,12 +4,13 @@ import { makeChat } from "../../fixtures/chats";
 import { makeModelMessage, makeUserMessage } from "../../fixtures/messages";
 import { makePersona } from "../../fixtures/personas";
 import { useCloneableFiles } from "../../helpers/cloneableFiles";
-import { openFreshTestDb } from "../../helpers/db";
+import { openFreshTestDb, readAllChats } from "../../helpers/db";
 import { createFakeSyncBackend, FAKE_USER_ID, type FakeSyncBackend } from "../../helpers/fakeSyncBackend";
 import type * as CloudChats from "../../../src/services/CloudChats.service";
 import type * as CloudPersonas from "../../../src/services/CloudPersonas.service";
 import type * as LocalChats from "../../../src/services/LocalChats.service";
-import type * as SyncService from "../../../src/services/Sync.service";
+import type * as CloudStorage from "../../../src/services/CloudStorage.service";
+import type * as LibraryMove from "../../../src/services/LibraryMove.service";
 import type { ChatMessage } from "../../../src/types/ChatMessage";
 import type { Db } from "../../../src/types/Db";
 import type { ToastOptions } from "../../../src/types/Toast";
@@ -39,7 +40,8 @@ const PASSWORD = "correct horse battery";
 let backend: FakeSyncBackend;
 
 type Device = {
-	sync: typeof SyncService;
+	storage: typeof CloudStorage;
+	move: typeof LibraryMove;
 	chats: typeof CloudChats;
 	personas: typeof CloudPersonas;
 	localChats: typeof LocalChats;
@@ -50,20 +52,22 @@ type Device = {
 async function openDevice(): Promise<Device> {
 	vi.resetModules();
 	const { db } = await import("../../../src/services/Db.service");
-	const sync = await import("../../../src/services/Sync.service");
+	const account = await import("../../../src/services/CloudAccount.service");
+	const storage = await import("../../../src/services/CloudStorage.service");
+	const move = await import("../../../src/services/LibraryMove.service");
 	const chats = await import("../../../src/services/CloudChats.service");
 	const personas = await import("../../../src/services/CloudPersonas.service");
 	const localChats = await import("../../../src/services/LocalChats.service");
-	sync.initialize();
-	await sync.fetchSyncPreferences();
-	if (sync.isOnlineSyncEnabled()) expect(await sync.unlock(PASSWORD)).toBe(true);
-	return { sync, chats, personas, localChats, db };
+	storage.initialize();
+	await account.fetchSyncPreferences();
+	if (account.isOnlineSyncEnabled()) expect(await storage.unlock(PASSWORD)).toBe(true);
+	return { storage, move, chats, personas, localChats, db };
 }
 
 /** A device whose cloud holds a chat with the given messages and one persona. */
 async function openDeviceWithData(content: ChatMessage[]): Promise<Device> {
 	const device = await openDevice();
-	expect(await device.sync.setupSync(PASSWORD)).toEqual({ ok: true });
+	expect(await device.move.moveToCloud(PASSWORD)).toEqual({ ok: true });
 	await device.chats.createChat(makeChat({ id: CHAT, title: "Original title", content }));
 	await device.personas.savePersona(makePersona({ id: PERSONA, name: "Ada", lastModified: 1000 }));
 	return device;
@@ -92,7 +96,7 @@ const personaNames = async ({ personas }: Device) => {
 };
 const title = async ({ chats }: Device) => (await chats.getChat(CHAT))?.title;
 const cloudCount = () => backend.rowsOf("user_synced_chat_messages").length;
-const allUploaded = ({ sync }: Device) => vi.waitFor(() => expect(sync.getPendingSyncOperationCount()).toBe(0));
+const allUploaded = ({ storage }: Device) => vi.waitFor(() => expect(storage.getPendingChangeCount()).toBe(0));
 
 const expectToast = (text: RegExp) =>
 	vi.waitFor(() => expect(toasts.map((toast) => toast.text).join("\n")).toMatch(text));
@@ -205,7 +209,7 @@ describe("changes that could not be uploaded", () => {
 		await device.chats.changeChat(CHAT, add("Sent once", 1e12), [], keepIfFailed);
 		backend.supabase.rpc = rpc;
 		expect(cloudCount(), "the save did arrive").toBe(2);
-		expect(device.sync.getPendingSyncOperationCount()).toBe(1);
+		expect(device.storage.getPendingChangeCount()).toBe(1);
 
 		const reopened = await openDevice();
 		await allUploaded(reopened);
@@ -252,7 +256,7 @@ describe("changes that could not be uploaded", () => {
 		restoreSaves();
 		await save(add("Next", 1e12 + 2));
 
-		expect(device.sync.getPendingSyncOperationCount()).toBe(0);
+		expect(device.storage.getPendingChangeCount()).toBe(0);
 		const elsewhere = await openDevice();
 		expect(await loadTexts(elsewhere)).toEqual(["Hello", "Edited reply", "Next"]);
 		expect(await title(elsewhere)).toBe("Third title");
@@ -267,9 +271,9 @@ describe("changes that could not be uploaded", () => {
 		const persona = makePersona({ id: PERSONA, name: "Edited", lastModified: 2000 });
 		await device.personas.savePersona(persona, keepIfFailed);
 
-		expect(await device.sync.disableSync({ keepLocalCopy: true })).toEqual({ ok: true });
+		expect(await device.move.moveToDevice()).toEqual({ ok: true });
 
-		const [chat] = await device.localChats.getAllChatsWithMessages();
+		const [chat] = await readAllChats(device.localChats);
 		expect([chat.title, chat.content.map(messageText)]).toEqual(["New title", ["Hello", "Not uploaded"]]);
 		expect((await device.db.personalities.toArray()).map(({ name }) => name)).toEqual(["Edited"]);
 		expect(await device.db.table("pendingSaves").count(), "nothing is left to upload over it later").toBe(0);

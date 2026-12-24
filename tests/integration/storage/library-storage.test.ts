@@ -34,9 +34,8 @@ let backend: FakeSyncBackend;
 async function openStorage(kind: LibraryStorage["kind"]): Promise<LibraryStorage> {
 	vi.resetModules();
 	if (kind === "cloud") {
-		const { initialize, setupSync } = await import("../../../src/services/Sync.service");
-		initialize();
-		expect(await setupSync("correct horse battery")).toEqual({ ok: true });
+		const { moveToCloud } = await import("../../../src/services/LibraryMove.service");
+		expect(await moveToCloud("correct horse battery")).toEqual({ ok: true });
 	}
 	const { getStorage } = await import("../../../src/services/Storage.service");
 	expect(getStorage().kind).toBe(kind);

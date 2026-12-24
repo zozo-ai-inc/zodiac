@@ -3,12 +3,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { makeChat } from "../../fixtures/chats";
 import { makeUserMessage } from "../../fixtures/messages";
 import { makePersona } from "../../fixtures/personas";
-import { openFreshTestDb } from "../../helpers/db";
+import { openFreshTestDb, readAllChats } from "../../helpers/db";
 import { createFakeSyncBackend, FAKE_USER_ID, type FakeSyncBackend } from "../../helpers/fakeSyncBackend";
 import type * as CloudChats from "../../../src/services/CloudChats.service";
 import type * as CloudPersonas from "../../../src/services/CloudPersonas.service";
 import type * as LocalChats from "../../../src/services/LocalChats.service";
-import type * as SyncService from "../../../src/services/Sync.service";
+import type * as CloudAccount from "../../../src/services/CloudAccount.service";
+import type * as LibraryMove from "../../../src/services/LibraryMove.service";
 import type { Db } from "../../../src/types/Db";
 
 // Sync-implementation test: real encryption, IndexedDB and upload code against an in-memory Supabase.
@@ -31,13 +32,14 @@ const PASSWORD = "correct horse battery";
 
 let backend: FakeSyncBackend;
 let db: Db;
-let sync: typeof SyncService;
+let account: typeof CloudAccount;
+let move: typeof LibraryMove;
 let localChats: typeof LocalChats;
 let cloudChats: typeof CloudChats;
 let cloudPersonas: typeof CloudPersonas;
 
 async function expectEverythingStillLocal(): Promise<void> {
-	const chats = await localChats.getAllChatsWithMessages();
+	const chats = await readAllChats(localChats);
 	expect(
 		chats.map((chat) => [chat.title, chat.content.length]).sort(),
 		"local chats must survive a setup that did not finish"
@@ -49,7 +51,7 @@ async function expectEverythingStillLocal(): Promise<void> {
 }
 
 function expectSyncOff(): void {
-	expect(sync.isOnlineSyncEnabled(), "this session must keep using the local data").toBe(false);
+	expect(account.isOnlineSyncEnabled(), "this session must keep using the local data").toBe(false);
 	expect(
 		backend.rowsOf("user_sync_preferences").some((row) => row.sync_enabled),
 		"the account must not be left with Cloud Sync on"
@@ -66,8 +68,8 @@ describe("Cloud Sync setup keeps local data when the upload does not finish", ()
 
 		await openFreshTestDb().then((opened) => opened.close());
 		({ db } = await import("../../../src/services/Db.service"));
-		sync = await import("../../../src/services/Sync.service");
-		sync.initialize();
+		account = await import("../../../src/services/CloudAccount.service");
+		move = await import("../../../src/services/LibraryMove.service");
 
 		localChats = await import("../../../src/services/LocalChats.service");
 		cloudChats = await import("../../../src/services/CloudChats.service");
@@ -89,19 +91,20 @@ describe("Cloud Sync setup keeps local data when the upload does not finish", ()
 				? { message: "network request failed" }
 				: null;
 
-		const failed = await sync.setupSync(PASSWORD);
+		const failed = await move.moveToCloud(PASSWORD);
 
 		await expectEverythingStillLocal();
 		expectSyncOff();
 		expect(failed).toMatchObject({ ok: false, message: expect.stringContaining("still on this device") });
 		expect(backend.usedBytes(), "rows encrypted with the abandoned key must not be left behind").toBe(0);
-		expect(sync.getPendingSyncOperationCount(), "an abandoned setup has nothing to retry later").toBe(0);
+		const { getPendingChangeCount } = await import("../../../src/services/CloudStorage.service");
+		expect(getPendingChangeCount(), "an abandoned setup has nothing to retry later").toBe(0);
 
 		backend.state.failRequest = () => null;
-		expect(await sync.setupSync(PASSWORD)).toEqual({ ok: true });
+		expect(await move.moveToCloud(PASSWORD)).toEqual({ ok: true });
 
 		expect(await db.chats.count()).toBe(0);
-		expect((await cloudChats.listChats())?.map((chat) => chat.title)).toEqual(["First chat", "Second chat"]);
+		expect((await cloudChats.listChats()).map((chat) => chat.title)).toEqual(["First chat", "Second chat"]);
 		expect(await cloudChats.loadCompleteMessages(FIRST_CHAT)).toHaveLength(2);
 		expect((await cloudPersonas.listPersonas()).map((persona) => persona.name)).toEqual(["Local persona"]);
 	});
@@ -121,7 +124,7 @@ describe("Cloud Sync setup keeps local data when the upload does not finish", ()
 		]);
 		backend.state.quotaBytes = 48_000;
 
-		const result = await sync.setupSync(PASSWORD);
+		const result = await move.moveToCloud(PASSWORD);
 
 		await expectEverythingStillLocal();
 		expectSyncOff();
@@ -135,7 +138,7 @@ describe("Cloud Sync setup keeps local data when the upload does not finish", ()
 		await localChats.putChats([makeChat({ id: SECOND_CHAT, title: "Second chat", content: [long] })]);
 		backend.state.quotaBytes = 2 * 1024 * 1024;
 
-		const result = await sync.setupSync(PASSWORD);
+		const result = await move.moveToCloud(PASSWORD);
 
 		await expectEverythingStillLocal();
 		expectSyncOff();
@@ -161,7 +164,7 @@ describe("Cloud Sync setup keeps local data when the upload does not finish", ()
 			return null;
 		};
 
-		const result = await sync.setupSync(PASSWORD);
+		const result = await move.moveToCloud(PASSWORD);
 		await edit;
 
 		expect((await db.chats.get(FIRST_CHAT))?.title, "the edit must not be deleted with the local data").toBe(
@@ -174,10 +177,10 @@ describe("Cloud Sync setup keeps local data when the upload does not finish", ()
 	});
 
 	it("does not replace the encryption key of an account that already has one", async () => {
-		await sync.setupSync(PASSWORD);
+		await move.moveToCloud(PASSWORD);
 		const preferences = structuredClone(backend.rowsOf("user_sync_preferences"));
 
-		const result = await sync.setupSync("another password");
+		const result = await move.moveToCloud("another password");
 
 		expect(
 			backend.rowsOf("user_sync_preferences"),
@@ -196,12 +199,12 @@ describe("Cloud Sync setup keeps local data when the upload does not finish", ()
 			return null;
 		};
 
-		const result = await sync.setupSync(PASSWORD);
+		const result = await move.moveToCloud(PASSWORD);
 
 		expect(backend.state.purgeCount, "the other device's cloud copy may be the only one").toBe(0);
 		expect(backend.rowsOf("user_sync_preferences")).toEqual([expect.objectContaining(otherDevice)]);
 		await expectEverythingStillLocal();
-		expect(sync.isOnlineSyncEnabled()).toBe(false);
+		expect(account.isOnlineSyncEnabled()).toBe(false);
 		expect(result.ok).toBe(false);
 	});
 });

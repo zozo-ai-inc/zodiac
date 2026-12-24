@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SETTINGS_STORAGE_KEYS } from "../../../src/constants/SettingsStorageKeys";
 import type { LoRAInfo } from "../../../src/types/Lora";
 
-const syncServiceMock = vi.hoisted(() => ({
+const cloudSettingsMock = vi.hoisted(() => ({
 	isSyncActive: vi.fn(() => true),
 	queueSettingsPush: vi.fn()
 }));
@@ -14,7 +14,7 @@ const supabaseMock = vi.hoisted(() => ({
 	}
 }));
 
-vi.mock("../../../src/services/Sync.service", () => syncServiceMock);
+vi.mock("../../../src/services/CloudSettings.service", () => cloudSettingsMock);
 
 vi.mock("../../../src/services/Supabase.service", () => ({
 	supabase: supabaseMock
@@ -37,8 +37,8 @@ describe("LoRA synced settings", () => {
 	beforeEach(() => {
 		vi.resetModules();
 		localStorage.clear();
-		syncServiceMock.isSyncActive.mockReturnValue(true);
-		syncServiceMock.queueSettingsPush.mockClear();
+		cloudSettingsMock.isSyncActive.mockReturnValue(true);
+		cloudSettingsMock.queueSettingsPush.mockClear();
 		supabaseMock.functions.invoke.mockReset();
 		supabaseMock.functions.invoke.mockResolvedValue({ data: [loraFixture], error: null });
 	});
@@ -49,8 +49,8 @@ describe("LoRA synced settings", () => {
 		await loraService.add(loraFixture.url);
 
 		expect(JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEYS.LORAS) ?? "[]")).toEqual([loraFixture.url]);
-		expect(syncServiceMock.queueSettingsPush).toHaveBeenCalledTimes(1);
-		expect(syncServiceMock.queueSettingsPush).toHaveBeenLastCalledWith({ label: "LoRA settings" });
+		expect(cloudSettingsMock.queueSettingsPush).toHaveBeenCalledTimes(1);
+		expect(cloudSettingsMock.queueSettingsPush).toHaveBeenLastCalledWith({ label: "LoRA settings" });
 	});
 
 	it("does not persist or push a LoRA with an unsupported base model", async () => {
@@ -64,7 +64,7 @@ describe("LoRA synced settings", () => {
 
 		expect(result.status).toBe("unsupported");
 		expect(JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEYS.LORAS) ?? "[]")).toEqual([]);
-		expect(syncServiceMock.queueSettingsPush).not.toHaveBeenCalled();
+		expect(cloudSettingsMock.queueSettingsPush).not.toHaveBeenCalled();
 	});
 
 	it("rejects a second URL that resolves to an already-added LoRA model version", async () => {
@@ -74,7 +74,7 @@ describe("LoRA synced settings", () => {
 		await expect(loraService.add(equivalentLoraUrl)).resolves.toEqual({ status: "duplicate" });
 
 		expect(JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEYS.LORAS) ?? "[]")).toEqual([loraFixture.url]);
-		expect(syncServiceMock.queueSettingsPush).toHaveBeenCalledTimes(1);
+		expect(cloudSettingsMock.queueSettingsPush).toHaveBeenCalledTimes(1);
 	});
 
 	it("normalizes existing duplicate LoRAs and queues one cloud settings update", async () => {
@@ -93,8 +93,8 @@ describe("LoRA synced settings", () => {
 
 		expect(loraService.getAll()).toEqual([loraFixture]);
 		expect(JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEYS.LORAS) ?? "[]")).toEqual([loraFixture.url]);
-		expect(syncServiceMock.queueSettingsPush).toHaveBeenCalledTimes(1);
-		expect(syncServiceMock.queueSettingsPush).toHaveBeenLastCalledWith({ label: "LoRA settings" });
+		expect(cloudSettingsMock.queueSettingsPush).toHaveBeenCalledTimes(1);
+		expect(cloudSettingsMock.queueSettingsPush).toHaveBeenLastCalledWith({ label: "LoRA settings" });
 		expect(refreshed).toHaveBeenCalledTimes(1);
 		expect(refreshed.mock.calls[0][0].detail).toEqual({ removedDuplicateCount: 1 });
 		window.removeEventListener("lora-list-refreshed", refreshed);
@@ -115,7 +115,7 @@ describe("LoRA synced settings", () => {
 			unresolvedLoraUrl
 		]);
 		expect(loraService.getAll()).toEqual([loraFixture]);
-		expect(syncServiceMock.queueSettingsPush).toHaveBeenCalledTimes(1);
+		expect(cloudSettingsMock.queueSettingsPush).toHaveBeenCalledTimes(1);
 	});
 
 	it("removes equivalent stored URLs when metadata coalesces them into one model version", async () => {
@@ -127,7 +127,7 @@ describe("LoRA synced settings", () => {
 
 		expect(JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEYS.LORAS) ?? "[]")).toEqual([loraFixture.url]);
 		expect(loraService.getAll()).toEqual([loraFixture]);
-		expect(syncServiceMock.queueSettingsPush).toHaveBeenCalledTimes(1);
+		expect(cloudSettingsMock.queueSettingsPush).toHaveBeenCalledTimes(1);
 	});
 
 	it("pushes current settings when a LoRA URL is deleted", async () => {
@@ -137,7 +137,7 @@ describe("LoRA synced settings", () => {
 		loraService.deleteLora(loraFixture.modelVersionId);
 
 		expect(JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEYS.LORAS) ?? "[]")).toEqual([]);
-		expect(syncServiceMock.queueSettingsPush).toHaveBeenCalledTimes(1);
-		expect(syncServiceMock.queueSettingsPush).toHaveBeenLastCalledWith({ label: "LoRA settings" });
+		expect(cloudSettingsMock.queueSettingsPush).toHaveBeenCalledTimes(1);
+		expect(cloudSettingsMock.queueSettingsPush).toHaveBeenLastCalledWith({ label: "LoRA settings" });
 	});
 });

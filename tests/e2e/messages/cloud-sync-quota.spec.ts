@@ -2,7 +2,7 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 
 import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
 import type { PremiumEndpointV2 } from "../../../src/backend-contract/premium-endpoint";
-import type * as SyncService from "../../../src/services/Sync.service";
+import type * as LibraryMove from "../../../src/services/LibraryMove.service";
 
 const SUPABASE_HOST = "hglcltvwunzynnzduauy.supabase.co";
 const TEST_USER_ID = "00000000-0000-4000-8000-000000000152";
@@ -128,7 +128,7 @@ async function stubSupabaseQuotaFull(page: Page): Promise<void> {
 			return;
 		}
 
-		if (url.pathname === "/rest/v1/user_synced_chats") {
+		if (["/rest/v1/user_synced_chats", "/rest/v1/user_synced_personas"].includes(url.pathname)) {
 			await route.fulfill(jsonResponse([]));
 			return;
 		}
@@ -180,8 +180,8 @@ async function seedSupabaseSession(page: Page): Promise<void> {
 
 async function enableCloudSync(page: Page): Promise<void> {
 	await page.evaluate(async () => {
-		const syncService = await window.importModule<typeof SyncService>("/services/Sync.service.ts");
-		const result = await syncService.setupSync("playwright-sync-password");
+		const { moveToCloud } = await window.importModule<typeof LibraryMove>("/services/LibraryMove.service.ts");
+		const result = await moveToCloud("playwright-sync-password");
 		if (!result.ok) {
 			throw new Error(`Failed to enable cloud sync for quota regression test: ${result.message}`);
 		}

@@ -3,7 +3,7 @@ import { LORA_STORAGE_KEY } from "../types/Lora";
 import { isLoraBaseModelSupported } from "../constants/Loras";
 import { supabase } from "./Supabase.service";
 import { dispatchAppEvent, dispatchEmptyAppEvent } from "../events";
-import * as syncService from "./Sync.service";
+import * as cloudSettings from "./CloudSettings.service";
 
 const LORA_GET_METDATA_ENDPOINT_SLUG = "get-lora-metadata-x";
 
@@ -53,7 +53,7 @@ function writeToLocalstorage(list: string[]): void {
 }
 
 function queueLoraSettingsSync(): void {
-	syncService.queueSettingsPush({ label: "LoRA settings" });
+	cloudSettings.queueSettingsPush({ label: "LoRA settings" });
 }
 
 function deleteFromLocalstorage(modelVersionId: string): void {

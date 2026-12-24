@@ -3,7 +3,7 @@ import type { ColorTheme } from "../../types/Theme";
 import * as toastService from "../../services/Toast.service";
 import { ToastSeverity } from "../../types/Toast";
 import { onAppEvent } from "../../events";
-import * as syncService from "../../services/Sync.service";
+import * as cloudSettings from "../../services/CloudSettings.service";
 
 // Query all required elements
 const modeInput = document.querySelector<HTMLInputElement>("#themeMode");
@@ -109,5 +109,5 @@ onAppEvent("settings-loaded-from-storage", rehydrateFromStorage);
 onAppEvent("sync-data-pulled", rehydrateFromStorage);
 
 function queueThemeSettingsSync() {
-	syncService.queueSettingsPush({ label: "theme settings" });
+	cloudSettings.queueSettingsPush({ label: "theme settings" });
 }

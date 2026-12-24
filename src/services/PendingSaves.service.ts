@@ -2,7 +2,7 @@
  * Changes to synced chats and personas that could not be uploaded, kept in IndexedDB until they are.
  *
  * Only what would have been sent is kept: rows that are already encrypted with the user's key. They show as saved in
- * the meantime, because reading synced data puts them on top of what the cloud has. Sync.service.ts retries them.
+ * the meantime, because reading synced data puts them on top of what the cloud has. CloudStorage.service.ts retries them.
  */
 import type { PendingChatSave, PendingPersonaSave, PendingSave } from "../types/PendingSave";
 import * as crypto from "./Crypto.service";

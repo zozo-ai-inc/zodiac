@@ -199,19 +199,7 @@
 	align-items: stretch;
 }
 
-.cloud-sync-header {
-	display: flex;
-	align-items: center;
-	gap: var(--space-3);
-}
-
-.cloud-sync-icon {
-	font-size: 1.5rem;
-	opacity: 0.7;
-}
-
 .cloud-sync-status {
-	flex-grow: 1;
 	display: flex;
 	align-items: center;
 	gap: var(--space-2);
@@ -219,6 +207,7 @@
 }
 
 .sync-status-dot {
+	flex-shrink: 0;
 	width: 8px;
 	height: 8px;
 	border-radius: 50%;
@@ -257,10 +246,12 @@
 	}
 }
 
-.cloud-sync-details {
+.cloud-sync-left {
 	display: flex;
-	flex-direction: column;
+	align-items: center;
+	justify-content: space-between;
 	gap: var(--space-3);
+	font-size: 0.85rem;
 }
 
 .cloud-sync-quota {

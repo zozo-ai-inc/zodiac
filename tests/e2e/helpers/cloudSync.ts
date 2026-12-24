@@ -94,6 +94,9 @@ export async function serveCloudSync(page: Page, isOffline: (path: string) => bo
 		if (pathname.startsWith("/rest/v1/profiles")) {
 			return await answer({ avatar: "", preferredName: "Tester", systemPromptAddition: "" });
 		}
+		if (pathname === "/functions/v1/purge-my-sync-data") {
+			return await answer((await backend.supabase.functions.invoke()).data);
+		}
 		if (/^\/rest\/v1\/(user_sync|rpc\/)/.test(pathname)) {
 			const { status, body } = await answerRest(backend, route);
 			return await answer(body, status);

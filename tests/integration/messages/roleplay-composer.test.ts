@@ -67,7 +67,7 @@ vi.mock("../../../src/services/Supabase.service", () => ({
 	getAuthHeaders: vi.fn(async () => ({}))
 }));
 
-vi.mock("../../../src/services/Sync.service", () => ({
+vi.mock("../../../src/services/CloudSettings.service", () => ({
 	isSyncActive: vi.fn(() => testState.syncActive),
 	queueSettingsPush: vi.fn(() => {
 		testState.syncPushCount += 1;

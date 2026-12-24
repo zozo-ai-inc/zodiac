@@ -20,7 +20,7 @@ import {
 } from "../types/Models";
 import { getValidImageModel } from "../constants/ImageModels";
 import { isCatalogFresh } from "../utils/catalogFreshness";
-import * as syncService from "./Sync.service";
+import * as cloudSettings from "./CloudSettings.service";
 import { SETTINGS_STORAGE_KEYS } from "../constants/SettingsStorageKeys";
 import { dispatchEmptyAppEvent, onAppEvent } from "../events";
 import { createStateStore } from "../utils/stateStore";
@@ -247,12 +247,12 @@ export function loadSettings() {
 	dispatchEmptyAppEvent("settings-loaded-from-storage");
 }
 
-const defaultPush = () => ({ label: "settings", debounceMs: syncService.SETTINGS_PUSH_DEBOUNCE_MS });
+const defaultPush = () => ({ label: "settings", debounceMs: cloudSettings.SETTINGS_PUSH_DEBOUNCE_MS });
 
 /** Saves the user's changes and queues them for the cloud. Pass push to choose when they are sent. */
 export function updateSettings(
 	changes: Partial<SavedSettings>,
-	push: Parameters<typeof syncService.queueSettingsPush>[0] = defaultPush()
+	push: Parameters<typeof cloudSettings.queueSettingsPush>[0] = defaultPush()
 ): void {
 	const names = Object.keys(changes) as Array<keyof SavedSettings>;
 
@@ -274,7 +274,7 @@ export function updateSettings(
 	}
 
 	refreshState();
-	syncService.queueSettingsPush(push);
+	cloudSettings.queueSettingsPush(push);
 }
 
 export function getSettings() {
@@ -311,7 +311,7 @@ onAppEvent("subscription-updated", (event) => setSubscriptionTier(event.detail.t
 onAppEvent("image-generation-record-refreshed", () => void refreshHostedImageAccess());
 onAppEvent("model-catalog-updated", () => {
 	refreshState();
-	if (replaceGoneModels().length > 0) syncService.queueSettingsPush(defaultPush());
+	if (replaceGoneModels().length > 0) cloudSettings.queueSettingsPush(defaultPush());
 });
 
 onAppEvent("sync-data-pulled", () => {

@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
 import { serveCloudSync } from "../helpers/cloudSync";
-import type * as SyncService from "../../../src/services/Sync.service";
+import type * as LibraryMove from "../../../src/services/LibraryMove.service";
 
 // Type 3: a message sent while Cloud Sync cannot save. The cloud is faked at the network, everything else is real.
 const PASSWORD = "correct horse battery";
@@ -25,10 +25,10 @@ test("a message sent while Cloud Sync fails to save survives a reload and upload
 	await page.evaluate(
 		async ({ password, id }) => {
 			const chatsService = await window.importModule<any>("/services/Chats.service.ts");
-			const syncService = await window.importModule<typeof SyncService>("/services/Sync.service.ts");
+			const { moveToCloud } = await window.importModule<typeof LibraryMove>("/services/LibraryMove.service.ts");
 			const content = [window.makeMessage("user", "Uploaded before")];
 			await chatsService.addChatRecord({ id, title: "Synced chat", timestamp: Date.now(), content });
-			const result = await syncService.setupSync(password);
+			const result = await moveToCloud(password);
 			if (!result.ok) throw new Error(result.message);
 			await chatsService.initialize();
 		},

@@ -177,7 +177,7 @@ export async function getTakeoutImportDestinations(): Promise<TakeoutImportDesti
 		local: syncEnabled
 			? {
 					available: false,
-					reason: "Disable Cloud Sync before importing only to this browser."
+					reason: "Your library is in Cloud Sync. Move it back to this device to import only here."
 				}
 			: { available: true },
 		cloud: cloudEligible

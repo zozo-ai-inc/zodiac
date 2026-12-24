@@ -51,13 +51,11 @@ const decryptPersona = async (key: CryptoKey, row: EncryptedRow): Promise<DbPers
 	JSON.parse(await crypto.decrypt(key, crypto.fromHex(row.encrypted_data), crypto.fromHex(row.iv)));
 
 /**
- * Reads all synced personas, with changes on top that wait to be uploaded unless the cloud has a newer version.
- * `failed` counts the ones that could not be decrypted.
+ * Reads all personas, with changes on top that wait to be uploaded unless the cloud has a newer version. `failed` counts
+ * the ones that could not be decrypted.
  */
-export async function readPersonas(
-	userId: string,
-	key: CryptoKey
-): Promise<{ personas: DbPersonality[]; deletedIds: string[]; failed: number }> {
+export async function readAllPersonas(): Promise<{ personas: DbPersonality[]; failed: number }> {
+	const { userId, key } = await getAccess();
 	const rows = await fetchPersonaRows(userId);
 	const personas = new Map<string, DbPersonality>();
 	let failed = 0;
@@ -75,14 +73,11 @@ export async function readPersonas(
 		const changed = await decryptPersona(key, pending);
 		if (!current || !isNewer(current, changed)) personas.set(pending.entityId, changed);
 	}
-	return {
-		personas: [...personas.values()],
-		deletedIds: rows.filter((row) => row.deleted && !personas.has(row.id)).map((row) => row.id),
-		failed
-	};
+	return { personas: [...personas.values()], failed };
 }
 
-const isNewer = (a: DbPersonality, b: DbPersonality) => (Number(a.lastModified) || 0) > (Number(b.lastModified) || 0);
+export const isNewer = (a: DbPersonality, b: DbPersonality) =>
+	(Number(a.lastModified) || 0) > (Number(b.lastModified) || 0);
 
 async function getAccess(): Promise<{ userId: string; key: CryptoKey }> {
 	const user = canUpload() ? await getCurrentUser() : null;
@@ -111,8 +106,7 @@ export async function listPersonas(): Promise<DbPersonality[]> {
 	if (cache && Date.now() - cache.readAt < CACHE_TTL_MS) return cache.personas;
 	if (reading) return await reading;
 
-	const run = getAccess()
-		.then(({ userId, key }) => readPersonas(userId, key))
+	const run = readAllPersonas()
 		.then(({ personas }) => {
 			if (reading === run) cache = { personas, readAt: Date.now() };
 			return personas;
@@ -219,7 +213,8 @@ export async function deletePersona(personaId: string): Promise<void> {
 }
 
 /** Uploads the personas that wait. Returns how many there were. */
-export async function retryPersonas(userId: string, key: CryptoKey): Promise<number> {
+export async function retryPersonas(): Promise<number> {
+	const { userId, key } = await getAccess();
 	return await runExclusively(PERSONAS_LOCK, async () => {
 		const pending = await pendingSaves.list("persona");
 		for (const save of pending) await retryPersona(userId, key, save);
