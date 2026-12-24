@@ -318,7 +318,9 @@ export const EventNames = {
 	SYNC_DATA_PULLED: "sync-data-pulled",
 	SYNCED_CHAT_CHANGED: "synced-chat-changed",
 	SYNCED_PERSONAS_CHANGED: "synced-personas-changed",
-	SYNC_STARTUP_SETTLED: "sync-startup-settled"
+	SYNC_STARTUP_SETTLED: "sync-startup-settled",
+	/** Something could not be uploaded and has to be tried again. */
+	CLOUD_SAVE_WAITING: "cloud-save-waiting"
 } as const;
 
 export type EventName = (typeof EventNames)[keyof typeof EventNames];
@@ -399,6 +401,7 @@ export interface AppEventMap {
 	[EventNames.SYNCED_CHAT_CHANGED]: SyncedChatChangedDetail;
 	[EventNames.SYNCED_PERSONAS_CHANGED]: Record<string, never>;
 	[EventNames.SYNC_STARTUP_SETTLED]: SyncStartupSettledDetail;
+	[EventNames.CLOUD_SAVE_WAITING]: Record<string, never>;
 }
 
 // ================================================================================

@@ -8,7 +8,7 @@ import type { PendingChatSave, PendingPersonaSave, PendingSave } from "../types/
 import * as crypto from "./Crypto.service";
 import { db } from "./Db.service";
 import { getCurrentUser } from "./Supabase.service";
-import { getCachedSyncPreferences } from "./Sync.service";
+import { getCachedSyncPreferences } from "./CloudAccount.service";
 
 type Kinds = { chat: PendingChatSave; persona: PendingPersonaSave };
 type NewSave<K extends keyof Kinds> = Omit<Kinds[K], "id" | "kind" | "userId" | "keyId">;

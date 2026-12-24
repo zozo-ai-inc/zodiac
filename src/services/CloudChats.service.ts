@@ -33,7 +33,7 @@ import {
 	notifyChangeKept,
 	notifyChangeRefused,
 	notifyIfSyncQuotaExceeded
-} from "./Sync.service";
+} from "./CloudAccount.service";
 
 /** Independent of the server's own limit on rows per request, which is higher. */
 const READ_PAGE_SIZE = 500;
