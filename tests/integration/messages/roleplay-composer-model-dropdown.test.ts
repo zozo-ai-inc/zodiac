@@ -3,14 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SETTINGS_STORAGE_KEYS } from "../../../src/constants/SettingsStorageKeys";
 import { bootstrapAppDom } from "../../helpers/dom";
 
-vi.mock("@google/genai", () => ({
-	GoogleGenAI: vi.fn(() => ({
-		models: {
-			generateContent: vi.fn()
-		}
-	}))
-}));
-
 vi.mock("../../../src/services/Chats.service", () => ({
 	getCurrentChat: vi.fn(async () => null)
 }));
@@ -21,23 +13,6 @@ vi.mock("../../../src/services/Message.service", () => ({
 
 vi.mock("../../../src/services/Personality.service", () => ({
 	getSelected: vi.fn(async () => null)
-}));
-
-vi.mock("../../../src/services/Settings.service", () => ({
-	getSettings: vi.fn(() => ({
-		roleplaySuggestionModel: "",
-		model: "openai/gpt-5.4",
-		openRouterApiKey: "test-openrouter-key",
-		geminiApiKey: "test-gemini-key",
-		maxTokens: "512",
-		temperature: "60",
-		streamResponses: false,
-		enableThinking: false,
-		reasoningEffort: "high",
-		safetySettings: []
-	})),
-	formatRoleplayDialogue: vi.fn((text: string) => text),
-	formatRoleplayAction: vi.fn((text: string) => text)
 }));
 
 vi.mock("../../../src/services/Supabase.service", () => ({
@@ -55,10 +30,6 @@ vi.mock("../../../src/services/Sync.service", () => ({
 vi.mock("../../../src/services/Toast.service", () => ({
 	warn: vi.fn(),
 	danger: vi.fn()
-}));
-
-vi.mock("../../../src/components/static/ApiKeyInput.component", () => ({
-	shouldPreferPremiumEndpoint: vi.fn(() => false)
 }));
 
 vi.mock("../../../src/services/OpenRouter.service", () => ({

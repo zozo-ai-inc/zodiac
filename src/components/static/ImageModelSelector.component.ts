@@ -1,4 +1,3 @@
-import { SETTINGS_STORAGE_KEYS } from "../../constants/SettingsStorageKeys";
 import { isImageGenerationAvailable } from "../../services/Supabase.service";
 import { onAppEvent } from "../../events";
 import { bindImageModelSelect } from "../../utils/imageModelSelect";
@@ -28,7 +27,7 @@ async function updateImageModelSelectorState() {
 	}
 }
 
-bindImageModelSelect(imageModelSelector, "generation", SETTINGS_STORAGE_KEYS.IMAGE_MODEL);
+bindImageModelSelect(imageModelSelector, "generation", "imageModel");
 
 // Update state on initialization
 void updateImageModelSelectorState();

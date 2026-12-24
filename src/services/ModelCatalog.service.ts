@@ -5,7 +5,7 @@ import { applyLoraCatalog } from "../constants/Loras";
 import { dispatchEmptyAppEvent } from "../events";
 import { applyChatCatalog } from "../types/Models";
 import { applyAttachmentLimits } from "../utils/attachments";
-import { markCatalogFresh } from "../utils/heldModelPicks";
+import { markCatalogFresh } from "../utils/catalogFreshness";
 import { parseModelCatalog } from "../utils/modelCatalog";
 import { applyMessageLimits } from "../utils/payloadLimits";
 

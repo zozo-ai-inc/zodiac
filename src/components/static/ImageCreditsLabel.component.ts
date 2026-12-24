@@ -16,8 +16,8 @@ import {
 	shouldPreferPremiumEndpoint,
 	shouldPreferPremiumImageEndpoint
 } from "./ApiKeyInput.component";
-import { DEFAULT_IMAGE_MODEL, IMAGE_MODELS } from "../../constants/ImageModels";
-import { getSelectedEditingModel } from "./ImageEditModelSelector.component";
+import { getSettings, onSettingsChange } from "../../services/Settings.service";
+import { IMAGE_MODELS } from "../../constants/ImageModels";
 import { resolveImageModelRoute } from "../../utils/imageModelRouting";
 import { loraArchitectureFromCivitaiBaseModel } from "../../constants/Loras";
 
@@ -25,8 +25,6 @@ const imageCreditsLabel = document.querySelector<HTMLDivElement>("#image-credits
 const imageCreditsPopover = document.querySelector<HTMLDivElement>("#image-credits-popover");
 const imageCreditsCount = document.querySelector<HTMLSpanElement>("#image-credits-label .image-credits-count");
 const imageCreditsType = document.querySelector<HTMLSpanElement>("#image-credits-label .image-credits-type");
-const imageModelSelector = document.querySelector<HTMLSelectElement>("#selectedImageModel");
-const modelSelector = document.querySelector<HTMLSelectElement>("#selectedModel");
 
 if (!imageCreditsLabel || !imageCreditsPopover || !imageCreditsCount || !imageCreditsType) {
 	console.error("Image credits label component initialization failed");
@@ -109,24 +107,27 @@ window.addEventListener("lora-state-changed", () => {
 	renderLabel();
 });
 
-window.addEventListener("chat-model-changed", () => {
+function refreshLabel(): void {
 	updateImageCreditsLabelVisibility();
 	renderLabel();
-});
+}
 
-window.addEventListener("edit-model-changed", () => {
-	renderLabel();
-});
+onSettingsChange(
+	[
+		"model",
+		"imageModel",
+		"imageEditModel",
+		"geminiApiKey",
+		"openRouterApiKey",
+		"preferPremiumEndpoint",
+		"preferPremiumImageEndpoint",
+		"hasHostedImageAccess"
+	],
+	refreshLabel
+);
 
-window.addEventListener("premium-endpoint-preference-changed", () => {
-	updateImageCreditsLabelVisibility();
-	renderLabel();
-});
-
-window.addEventListener("image-premium-endpoint-preference-changed", () => {
-	updateImageCreditsLabelVisibility();
-	renderLabel();
-});
+// What the selected models cost can have changed even when the selection has not.
+window.addEventListener("model-catalog-updated", refreshLabel);
 
 window.addEventListener("subscription-updated", () => void refreshSupplementalAllowanceState());
 
@@ -140,34 +141,21 @@ window.addEventListener(
 		})()
 );
 
-// Listen for image model changes
-if (imageModelSelector) {
-	imageModelSelector.addEventListener("change", () => {
-		renderLabel();
-	});
-}
-
-function getSelectedChatModel(): string | null {
-	return modelSelector?.value || null;
-}
-
 function selectedChatModelConsumesImageCredits(): boolean {
 	if (subscriptionTier === "free" || subscriptionTier === "max" || !shouldPreferPremiumEndpoint()) {
 		return false;
 	}
 
-	return getChatModelDefinition(getSelectedChatModel())?.consumesImageCredits === true;
+	return getChatModelDefinition(getSettings().model)?.consumesImageCredits === true;
 }
 
 function getActiveImageModel() {
 	if (isImageEditingActive()) {
-		return IMAGE_MODELS.find((model) => model.id === getSelectedEditingModel() && model.editing);
+		return IMAGE_MODELS.find((model) => model.id === getSettings().imageEditModel && model.editing);
 	}
 
 	if (isImageModeActive()) {
-		return IMAGE_MODELS.find(
-			(model) => model.id === (imageModelSelector?.value || DEFAULT_IMAGE_MODEL) && model.generation
-		);
+		return IMAGE_MODELS.find((model) => model.id === getSettings().imageModel && model.generation);
 	}
 
 	return undefined;
@@ -203,8 +191,7 @@ function getAllowanceMode(): AllowanceMode {
 		return null;
 	}
 
-	const selectedModel = getSelectedChatModel();
-	const modelDefinition = getChatModelDefinition(selectedModel);
+	const modelDefinition = getChatModelDefinition(getSettings().model);
 
 	if (selectedChatModelConsumesImageCredits()) {
 		return "image";

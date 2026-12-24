@@ -745,7 +745,6 @@ onAppEvent(
 		void (async () => {
 			const currentChatId = chatsService.getCurrentChatId();
 
-			settingsService.loadSettings();
 			themeService.reloadFromStorage();
 			await loraService.initialize();
 			dispatchEmptyAppEvent("lora-state-changed");

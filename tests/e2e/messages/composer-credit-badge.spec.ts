@@ -1,7 +1,6 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 
 import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
-import type * as AppEvents from "../../../src/events/index";
 
 const SUPABASE_HOST = "hglcltvwunzynnzduauy.supabase.co";
 const TEST_USER_ID = "00000000-0000-4000-8000-0000000005728";
@@ -180,10 +179,6 @@ async function openMegaComposer(page: Page, width: number): Promise<void> {
 	await expect(page.locator("#prefer-premium-image-endpoint-toggle .settings-toggle-entry-title")).toHaveText(
 		"Use Image Credits"
 	);
-	await page.evaluate(async () => {
-		const { dispatchAppEvent } = await window.importModule<typeof AppEvents>("/events/index.ts");
-		dispatchAppEvent("chat-model-changed", { model: "openai/gpt-5.5" });
-	});
 	await expect(badge).toBeVisible();
 }
 

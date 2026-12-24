@@ -97,18 +97,25 @@ describe("premium endpoint synced settings", () => {
 		expect(syncService.queueSettingsPush).not.toHaveBeenCalled();
 	});
 
-	it("treats a hidden image endpoint toggle as off so image routing falls to BYOK", async () => {
+	it("treats the image endpoint preference as off without hosted access so image routing falls to BYOK", async () => {
 		localStorage.setItem(SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_IMAGE_ENDPOINT, "true");
 
 		const apiKeyInputComponent = await import("../../../src/components/static/ApiKeyInput.component");
+		const supabaseService = await import("../../../src/services/Supabase.service");
 		const imageToggle = document.querySelector<HTMLDivElement>("#prefer-premium-image-endpoint-toggle")!;
+		const refreshImageCredits = () =>
+			window.dispatchEvent(new CustomEvent("image-generation-record-refreshed", { detail: {} }));
 
-		// Toggle visible (account has image credits) -> honors the stored preference.
-		imageToggle.classList.remove("hidden");
+		// The account has image credits -> honors the stored preference.
+		vi.mocked(supabaseService.isImageGenerationAvailable).mockResolvedValue({ enabled: true, type: "all" });
+		refreshImageCredits();
+		await vi.waitFor(() => expect(imageToggle.classList.contains("hidden")).toBe(false));
 		expect(apiKeyInputComponent.shouldPreferPremiumImageEndpoint()).toBe(true);
 
-		// Toggle hidden (no credits, edge route unusable) -> reads as off regardless of the stored "true".
-		imageToggle.classList.add("hidden");
+		// No credits, so the edge route is unusable -> reads as off regardless of the stored "true".
+		vi.mocked(supabaseService.isImageGenerationAvailable).mockResolvedValue({ enabled: true, type: "google_only" });
+		refreshImageCredits();
+		await vi.waitFor(() => expect(imageToggle.classList.contains("hidden")).toBe(true));
 		expect(apiKeyInputComponent.shouldPreferPremiumImageEndpoint()).toBe(false);
 	});
 

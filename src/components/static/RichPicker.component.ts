@@ -1,6 +1,7 @@
 import * as surfaceService from "../../services/Surface.service";
 import * as pinningService from "../../services/Pinning.service";
-import { onAppEvent, onDocumentEvent } from "../../events";
+import { getSettings, onSettingsChange } from "../../services/Settings.service";
+import { onAppEvent } from "../../events";
 import * as helpers from "../../utils/helpers";
 import { getChatModelDefinition, isChatModelDeprecated, type ChatModelDefinition } from "../../types/Models";
 import { transitionSheetHeight } from "./AdaptiveSheet.component";
@@ -367,7 +368,7 @@ function createFamilyRow(group: FamilyGroup): HTMLButtonElement {
 	row.className = "settings-list-item model-picker-family";
 	row.dataset.familyKey = family.key;
 
-	const selectedModel = models.find((entry) => entry.id === ensuredSelect.value);
+	const selectedModel = models.find((entry) => entry.id === getSettings().model);
 	row.classList.toggle("selected", Boolean(selectedModel));
 
 	row.append(createFamilyIcon(family.icon));
@@ -421,7 +422,7 @@ function createModelRow(entry: ModelEntry): HTMLDivElement {
 	row.setAttribute("role", "option");
 	row.tabIndex = 0;
 
-	const isSelected = entry.id === ensuredSelect.value;
+	const isSelected = entry.id === getSettings().model;
 	row.classList.toggle("selected", isSelected);
 	row.setAttribute("aria-selected", isSelected ? "true" : "false");
 
@@ -643,15 +644,15 @@ function selectModel(id: string): void {
 	if (ensuredSelect.value !== id) return; // option not selectable (e.g. lost access)
 
 	ensuredSelect.dispatchEvent(new Event("change", { bubbles: true }));
-	updateTrigger();
 	surfaceService.close(SHEET_ID);
 }
 
 function updateTrigger(): void {
-	const selected = ensuredSelect.selectedOptions[0];
+	const { model } = getSettings();
+	const selected = Array.from(ensuredSelect.options).find((option) => option.value === model);
 	const selectedLabel = selected?.textContent?.trim();
 	ensuredTriggerLabel.textContent = selectedLabel
-		? formatModelDisplayLabel(selectedLabel, getChatModelDefinition(selected.value))
+		? formatModelDisplayLabel(selectedLabel, getChatModelDefinition(model))
 		: "Select a model";
 	ensuredTrigger.disabled = ensuredSelect.disabled;
 }
@@ -726,11 +727,7 @@ ensuredSheet.addEventListener("surface-closed", () => {
 	searchTerm = "";
 });
 
-ensuredSelect.addEventListener("change", () => {
-	updateTrigger();
-	refreshOpenSheet();
-});
-onDocumentEvent("chat-model-changed", () => {
+onSettingsChange(["model"], () => {
 	updateTrigger();
 	refreshOpenSheet();
 });
