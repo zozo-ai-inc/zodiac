@@ -315,9 +315,9 @@ btnSyncConfirm?.addEventListener(
 				btnSyncConfirm!.textContent = "Setting up…";
 
 				try {
-					const success = await syncService.setupSync(password);
+					const result = await syncService.setupSync(password);
 
-					if (success) {
+					if (result.ok) {
 						hideModal(syncModal);
 						info({
 							title: "Cloud sync enabled",
@@ -326,7 +326,7 @@ btnSyncConfirm?.addEventListener(
 						updateSettingsUI(true);
 						settleSyncStartup();
 					} else {
-						showError("Setup failed. Please try again.");
+						showError(result.message);
 					}
 				} finally {
 					btnSyncConfirm!.disabled = false;
@@ -391,8 +391,8 @@ btnSyncConfirm?.addEventListener(
 					}
 
 					const wiped = await syncService.wipeRemoteData({ keepLocalCopy: true });
-					if (!wiped) {
-						showError("Failed to restore your local copy. Please try again.");
+					if (!wiped.ok) {
+						showError(wiped.message);
 						return;
 					}
 
@@ -433,12 +433,12 @@ btnSyncForgotPassword?.addEventListener(
 
 			resetModalFields();
 
-			const success = await syncService.wipeRemoteData({ keepLocalCopy: false });
-			if (success) {
+			const result = await syncService.wipeRemoteData({ keepLocalCopy: false });
+			if (result.ok) {
 				updateSettingsUI(false);
 				info({ title: "Cloud data wiped", text: "All synced data has been removed from the server." });
 			} else {
-				danger({ title: "Error", text: "Failed to wipe cloud data. Please try again." });
+				danger({ title: "Error", text: result.message });
 			}
 			settleSyncStartup();
 		})()
@@ -489,8 +489,8 @@ syncToggle?.addEventListener(
 						cancelText: "Disable Without Copy"
 					}
 				);
-				const success = await syncService.disableSync({ keepLocalCopy });
-				if (success) {
+				const result = await syncService.disableSync({ keepLocalCopy });
+				if (result.ok) {
 					updateSettingsUI(false);
 					info({
 						title: "Cloud sync disabled",
@@ -500,7 +500,7 @@ syncToggle?.addEventListener(
 					});
 				} else {
 					syncToggle.checked = true; // Revert
-					danger({ title: "Error", text: "Failed to disable cloud sync." });
+					danger({ title: "Error", text: result.message });
 				}
 			}
 		})()
@@ -559,8 +559,8 @@ btnSyncWipe?.addEventListener(
 					cancelText: "Wipe Without Copy"
 				}
 			);
-			const success = await syncService.wipeRemoteData({ keepLocalCopy });
-			if (success) {
+			const result = await syncService.wipeRemoteData({ keepLocalCopy });
+			if (result.ok) {
 				updateSettingsUI(false);
 				info({
 					title: "Cloud data wiped",
@@ -569,7 +569,7 @@ btnSyncWipe?.addEventListener(
 						: "All synced data has been removed from the server."
 				});
 			} else {
-				danger({ title: "Error", text: "Failed to wipe cloud data." });
+				danger({ title: "Error", text: result.message });
 			}
 		})()
 );

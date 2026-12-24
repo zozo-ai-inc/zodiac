@@ -21,7 +21,7 @@ function jsonResponse(body: unknown, status = 200) {
 }
 
 async function stubSupabaseQuotaFull(page: Page): Promise<void> {
-	let syncPreferences: unknown = {};
+	let syncPreferences: unknown = null;
 
 	await page.route(`https://${SUPABASE_HOST}/**/*`, async (route: Route) => {
 		const request = route.request();
@@ -169,9 +169,9 @@ async function seedSupabaseSession(page: Page): Promise<void> {
 async function enableCloudSync(page: Page): Promise<void> {
 	await page.evaluate(async () => {
 		const syncService = await window.importModule<typeof SyncService>("/services/Sync.service.ts");
-		const enabled = await syncService.setupSync("playwright-sync-password");
-		if (!enabled) {
-			throw new Error("Failed to enable cloud sync for quota regression test");
+		const result = await syncService.setupSync("playwright-sync-password");
+		if (!result.ok) {
+			throw new Error(`Failed to enable cloud sync for quota regression test: ${result.message}`);
 		}
 	});
 }
