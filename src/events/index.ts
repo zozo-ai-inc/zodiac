@@ -126,32 +126,12 @@ export interface StateChangedDetail<S> {
 
 export type SettingsChangedDetail = StateChangedDetail<SettingsState>;
 
-export interface ChatModelChangedDetail {
-	model: string;
-}
+export type SettingsLoadedFromStorageDetail = Record<string, never>;
 
-/** The catalog was refreshed: lists built from it have to be rebuilt, and held model picks can be resolved. */
+/** The catalog was refreshed: the offered and selected models are worked out again, and lists built from it rebuilt. */
 export interface ModelCatalogUpdatedDetail {
 	// No detail payload - listeners should read the current catalog
 }
-
-export interface ThinkingToggledDetail {
-	enabled: boolean;
-}
-
-export interface EditModelChangedDetail {
-	model: string;
-}
-
-export interface PremiumEndpointPreferenceChangedDetail {
-	preferred: boolean;
-}
-
-export interface ImagePremiumEndpointPreferenceChangedDetail {
-	preferred: boolean;
-}
-
-export type SettingsLoadedFromStorageDetail = Record<string, never>;
 
 export type SettingsPage = "api" | "chat" | "groupchat" | "image" | "personalisation" | "data";
 
@@ -293,15 +273,9 @@ export const EventNames = {
 	GROUP_CHAT_TYPING_CHANGED: "group-chat-typing-changed",
 
 	// Model & Settings
-	CHAT_MODEL_CHANGED: "chat-model-changed",
-	MODEL_CATALOG_UPDATED: "model-catalog-updated",
-	THINKING_TOGGLED: "thinking-toggled",
-	EDIT_MODEL_CHANGED: "edit-model-changed",
-	PREMIUM_ENDPOINT_PREFERENCE_CHANGED: "premium-endpoint-preference-changed",
-	IMAGE_PREMIUM_ENDPOINT_PREFERENCE_CHANGED: "image-premium-endpoint-preference-changed",
 	SETTINGS_CHANGED: "settings-changed",
 	SETTINGS_LOADED_FROM_STORAGE: "settings-loaded-from-storage",
-	API_KEYS_CHANGED: "api-keys-changed",
+	MODEL_CATALOG_UPDATED: "model-catalog-updated",
 	OPEN_SETTINGS: "open-settings",
 	ABOUT_MENU_CLOSED: "about-menu-closed",
 
@@ -376,15 +350,9 @@ export interface AppEventMap {
 	[EventNames.GROUP_CHAT_TYPING_CHANGED]: GroupChatTypingChangedDetail;
 
 	// Model & Settings
-	[EventNames.CHAT_MODEL_CHANGED]: ChatModelChangedDetail;
-	[EventNames.MODEL_CATALOG_UPDATED]: ModelCatalogUpdatedDetail;
-	[EventNames.THINKING_TOGGLED]: ThinkingToggledDetail;
-	[EventNames.EDIT_MODEL_CHANGED]: EditModelChangedDetail;
-	[EventNames.PREMIUM_ENDPOINT_PREFERENCE_CHANGED]: PremiumEndpointPreferenceChangedDetail;
-	[EventNames.IMAGE_PREMIUM_ENDPOINT_PREFERENCE_CHANGED]: ImagePremiumEndpointPreferenceChangedDetail;
 	[EventNames.SETTINGS_CHANGED]: SettingsChangedDetail;
 	[EventNames.SETTINGS_LOADED_FROM_STORAGE]: SettingsLoadedFromStorageDetail;
-	[EventNames.API_KEYS_CHANGED]: ApiKeysChangedDetail;
+	[EventNames.MODEL_CATALOG_UPDATED]: ModelCatalogUpdatedDetail;
 	[EventNames.OPEN_SETTINGS]: OpenSettingsDetail;
 	[EventNames.ABOUT_MENU_CLOSED]: AboutMenuClosedDetail;
 
@@ -495,7 +463,7 @@ export function dispatchEmptyAppEvent<K extends keyof AppEventMap>(
  * Useful for events that bubble up from elements.
  *
  * @example
- * dispatchDocumentEvent('chat-model-changed', { model: 'gemini-2.0-flash' });
+ * dispatchDocumentEvent('attachment-added', { count: 1 });
  */
 export function dispatchDocumentEvent<K extends keyof AppEventMap>(
 	name: K,
@@ -554,8 +522,8 @@ export function onAppEvent<K extends keyof AppEventMap>(
  * Returns a cleanup function to remove the listener.
  *
  * @example
- * const cleanup = onDocumentEvent('chat-model-changed', (event) => {
- *     console.log(event.detail.model);
+ * const cleanup = onDocumentEvent('attachment-added', (event) => {
+ *     console.log(event.detail.count);
  * });
  */
 export function onDocumentEvent<K extends keyof AppEventMap>(
@@ -637,5 +605,3 @@ export function getEventDetail<K extends keyof AppEventMap>(event: Event, name: 
 	}
 	return undefined;
 }
-
-export interface ApiKeysChangedDetail {}

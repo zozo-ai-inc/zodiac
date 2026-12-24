@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { ChatModelDefinition } from "../../../src/types/Models";
 import { DEFAULT_IMAGE_EDIT_MODEL, DEFAULT_IMAGE_MODEL } from "../../../src/constants/ImageModels";
 import v1812Takeout from "../../fixtures/takeout/v1.8.12-local-with-thinking-budget.json";
 import v1814Takeout from "../../fixtures/takeout/v1.8.14-local-chats-personas-settings.json";
@@ -83,6 +84,10 @@ async function startApp() {
 	for (const load of Object.values(CONTROLS)) await load();
 	settingsService.initialize();
 	return settingsService;
+}
+
+function signIn(tier: string): void {
+	window.dispatchEvent(new CustomEvent("auth-state-changed", { detail: { loggedIn: true, subscription: { tier } } }));
 }
 
 describe("settings state", () => {
@@ -289,7 +294,7 @@ describe("settings state", () => {
 
 		// Exports and synced copies carry whatever is stored, so the first save has to store the full set.
 		it("stores every setting with its default the first time one is changed", async () => {
-			save({ OPENROUTER_API_KEY: "saved-openrouter-key", model: GPT });
+			save({ OPENROUTER_API_KEY: "saved-openrouter-key" });
 			await startApp();
 
 			edit("autoscroll", false);
@@ -299,7 +304,7 @@ describe("settings state", () => {
 				OPENROUTER_API_KEY: "saved-openrouter-key",
 				maxTokens: "1000",
 				TEMPERATURE: "60",
-				model: GPT,
+				model: "google/gemini-3.1-flash-lite",
 				imageModel: DEFAULT_IMAGE_MODEL,
 				imageEditModel: DEFAULT_IMAGE_EDIT_MODEL,
 				roleplaySuggestionModel: "google/gemini-3.1-flash-lite",
@@ -316,6 +321,16 @@ describe("settings state", () => {
 				customActionInstruction: "",
 				customThoughtInstruction: ""
 			});
+		});
+
+		it("keeps the shown model when a new key makes others available", async () => {
+			save({ OPENROUTER_API_KEY: "saved-openrouter-key" });
+			await startApp();
+			expect(control("selectedModel").value).toBe("google/gemini-3.1-flash-lite");
+
+			edit("apiKeyInput", "new-gemini-key");
+
+			expect(control("selectedModel").value).toBe("google/gemini-3.1-flash-lite");
 		});
 
 		it("keeps the suggestion model when the chat model changes", async () => {
@@ -343,5 +358,139 @@ describe("settings state", () => {
 			expect(settingsService.getSettings().enableThinking).toBe(true);
 			expect(control("enableThinkingSelect").disabled).toBe(false);
 		});
+	});
+
+	it("does not push settings back to the cloud when they arrive from it", async () => {
+		save({ OPENROUTER_API_KEY: "saved-openrouter-key", model: GPT, autoscroll: "true" });
+		const settingsService = await startApp();
+
+		save({ model: CLAUDE, autoscroll: "false" });
+		settingsService.loadSettings();
+
+		expect(settingsService.getSettings()).toMatchObject({ model: CLAUDE, autoscroll: false });
+		expect(control("selectedModel").value).toBe(CLAUDE);
+		expect(control<HTMLInputElement>("autoscroll").checked).toBe(false);
+		expect(queueSettingsPush).not.toHaveBeenCalled();
+	});
+
+	it("keeps the saved chat model when another setting changes while no models are available", async () => {
+		save({ model: CLAUDE });
+		await startApp();
+
+		edit("autoscroll", false);
+
+		expect(localStorage.getItem("model")).toBe(CLAUDE);
+	});
+
+	it("keeps a premium user's chat model across a reload when they also have their own Gemini key", async () => {
+		save({ API_KEY: "saved-gemini-key", model: CLAUDE });
+		const settingsService = await startApp();
+		// Until the account loads, only the Gemini key's models are available.
+		expect(control("selectedModel").value).toBe("gemini-3.1-flash-lite");
+
+		signIn("pro");
+
+		expect(control("selectedModel").value).toBe(CLAUDE);
+		expect(settingsService.getSettings().model).toBe(CLAUDE);
+		expect(localStorage.getItem("model")).toBe(CLAUDE);
+	});
+
+	describe("when the model list changes after startup", () => {
+		/** What ModelCatalog.service does once it has fetched a catalog with these chat models. */
+		async function receiveCatalog(change: (models: ChatModelDefinition[]) => ChatModelDefinition[]): Promise<void> {
+			const { applyChatCatalog } = await import("../../../src/types/Models");
+			const { BUNDLED_MODEL_CATALOG } = await import("../../../src/backend-contract/bundled-model-catalog");
+			const { markCatalogFresh } = await import("../../../src/utils/catalogFreshness");
+			const { chat } = BUNDLED_MODEL_CATALOG;
+			applyChatCatalog({ ...chat, models: change(chat.models) });
+			markCatalogFresh();
+			window.dispatchEvent(new CustomEvent("model-catalog-updated", { detail: {} }));
+		}
+		const offeredModels = () =>
+			Array.from(control<HTMLSelectElement>("selectedModel").options).map((option) => option.value);
+
+		it("offers and selects a saved model that was not in the list at startup", async () => {
+			save({ OPENROUTER_API_KEY: "saved-openrouter-key", model: "new-provider/new-model" });
+			const settingsService = await startApp();
+			expect(offeredModels()).not.toContain("new-provider/new-model");
+			edit("autoscroll", false);
+
+			await receiveCatalog((models) => [
+				...models,
+				{ ...models.find((model) => model.id === GPT)!, id: "new-provider/new-model", label: "New Model" }
+			]);
+
+			expect(offeredModels()).toContain("new-provider/new-model");
+			expect(control("selectedModel").value).toBe("new-provider/new-model");
+			expect(settingsService.getSettings().model).toBe("new-provider/new-model");
+			expect(localStorage.getItem("model")).toBe("new-provider/new-model");
+		});
+
+		it("saves the replacement of a retired model, not the one shown until the account has loaded", async () => {
+			save({ API_KEY: "saved-gemini-key", model: GPT });
+			const settingsService = await startApp();
+			expect(control("selectedModel").value).toBe("gemini-3.1-flash-lite");
+
+			await receiveCatalog((models) =>
+				models.map((model) =>
+					model.id === GPT
+						? { ...model, deprecationDate: "2026-01-01T00:00:00Z", replacementModel: CLAUDE }
+						: model
+				)
+			);
+			expect(localStorage.getItem("model")).toBe(CLAUDE);
+
+			signIn("pro");
+			expect(control("selectedModel").value).toBe(CLAUDE);
+			expect(settingsService.getSettings().model).toBe(CLAUDE);
+		});
+
+		it("keeps a model for premium users when only its version for own API keys is retired", async () => {
+			save({ API_KEY: "saved-gemini-key", model: "gemini-3.5-flash" });
+			const settingsService = await startApp();
+			signIn("pro");
+
+			await receiveCatalog((models) =>
+				models.map((model) =>
+					model.id === "gemini-3.5-flash"
+						? {
+								...model,
+								deprecationDate: "2026-01-01T00:00:00Z",
+								replacementModel: "gemini-3-flash-preview"
+							}
+						: model
+				)
+			);
+
+			expect(control("selectedModel").value).toBe("google/gemini-3.5-flash");
+			expect(settingsService.getSettings().model).toBe("google/gemini-3.5-flash");
+		});
+
+		it("stops offering the selected model once it leaves the list", async () => {
+			save({ OPENROUTER_API_KEY: "saved-openrouter-key", model: CLAUDE });
+			const settingsService = await startApp();
+
+			await receiveCatalog((models) => models.filter((model) => model.id !== CLAUDE));
+
+			expect(offeredModels()).not.toContain(CLAUDE);
+			expect(control("selectedModel").value).toBe("google/gemini-3.1-flash-lite");
+			expect(settingsService.getSettings().model).toBe("google/gemini-3.1-flash-lite");
+			expect(localStorage.getItem("model")).toBe("google/gemini-3.1-flash-lite");
+		});
+	});
+
+	it("reads settings and premium mode without any controls on the page", async () => {
+		document.body.innerHTML = "";
+		save({ model: CLAUDE, autoscroll: "false" });
+
+		const settingsService = await import("../../../src/services/Settings.service");
+		settingsService.initialize();
+		expect(settingsService.getSettings()).toMatchObject({ autoscroll: false, model: "", isPremiumMode: false });
+
+		signIn("pro");
+		expect(settingsService.getSettings()).toMatchObject({ model: CLAUDE, isPremiumMode: true });
+
+		settingsService.updateSettings({ preferPremiumEndpoint: false });
+		expect(settingsService.getSettings().isPremiumMode).toBe(false);
 	});
 });

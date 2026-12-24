@@ -10,19 +10,14 @@ import * as syncService from "../../services/Sync.service";
 import * as toastService from "../../services/Toast.service";
 import * as surfaceService from "../../services/Surface.service";
 import { confirmDialogDanger } from "../../utils/helpers";
-import { holdModelPick, takeHeldModelPick } from "../../utils/heldModelPicks";
-import { shouldPreferPremiumEndpoint } from "./ApiKeyInput.component";
 import { buildOpenRouterRequest, requestOpenRouterCompletion } from "../../services/OpenRouter.service";
 import {
 	formatChatModelLabel,
-	getAccessibleRoleplaySuggestionModels,
-	getValidRoleplaySuggestionModel,
 	isOpenRouterModel,
 	modelRequiresThinking,
 	getRoleplaySuggestionThinkingCap,
 	modelSupportsTemperature,
-	REASONING_EFFORTS,
-	type ChatModelAccess
+	REASONING_EFFORTS
 } from "../../types/Models";
 import { PRO_REQUEST_ENDPOINT } from "../../services/Supabase.service";
 import type { PremiumEndpoint } from "../../types/PremiumEndpoint";
@@ -202,7 +197,6 @@ let lastSuggestionSignature = "";
 let lastLoadedChatId: string | null = null;
 let isGenerating = false;
 let isGeneratingSuggestions = false;
-let hasPremiumModelAccess = false;
 let pendingAddMode: "category" | "action" | "edit-category" | "edit-action" | null = null;
 let pendingEditCategoryId: CustomActionCategoryId | null = null;
 let pendingEditActionId: string | null = null;
@@ -371,7 +365,7 @@ function parseStoredCustomActions(): RoleplayAction[] {
 }
 
 function hasSuggestionModelAccess(): boolean {
-	return getAccessibleRoleplaySuggestionModels(buildAccess()).length > 0;
+	return settingsService.getSettings().roleplaySuggestionModels.length > 0;
 }
 
 function syncSuggestionControls(): void {
@@ -1165,18 +1159,6 @@ function buildSuggestionPrompts(args: {
 	return { systemInstruction, userPrompt };
 }
 
-function buildAccess(): ChatModelAccess {
-	const usePremiumEndpoint = hasPremiumModelAccess && shouldPreferPremiumEndpoint();
-	return {
-		hasGeminiAccess:
-			hasPremiumModelAccess || (localStorage.getItem(SETTINGS_STORAGE_KEYS.API_KEY) || "").trim().length > 0,
-		hasOpenRouterAccess:
-			hasPremiumModelAccess ||
-			(localStorage.getItem(SETTINGS_STORAGE_KEYS.OPENROUTER_API_KEY) || "").trim().length > 0,
-		isPremiumEndpointPreferred: usePremiumEndpoint
-	};
-}
-
 function buildRoleplaySuggestionThinkingConfig(
 	model: string
 ): { includeThoughts: false; thinkingBudget: number } | undefined {
@@ -1207,43 +1189,27 @@ function buildRoleplaySuggestionBaseConfig(model: string) {
 	};
 }
 
-function populateRoleplayModelOptions(heldPick: string | null = null): void {
-	const access = buildAccess();
-	const available = getAccessibleRoleplaySuggestionModels(access);
-	const usePremiumLabel = access.isPremiumEndpointPreferred === true;
-	const savedPick = localStorage.getItem(SETTINGS_STORAGE_KEYS.ROLEPLAY_SUGGESTION_MODEL);
-	const currentValue =
-		heldPick ||
-		ensuredRoleplaySuggestionModelSelect.value ||
-		savedPick ||
-		localStorage.getItem(SETTINGS_STORAGE_KEYS.MODEL) ||
-		"";
-	if (savedPick && !available.some((model) => model.id === savedPick)) {
-		holdModelPick(SETTINGS_STORAGE_KEYS.ROLEPLAY_SUGGESTION_MODEL, savedPick);
-	}
+function renderSuggestionModelOptions(): void {
+	const { roleplaySuggestionModels, isPremiumMode } = settingsService.getSettings();
 
-	ensuredRoleplaySuggestionModelSelect.replaceChildren();
+	ensuredRoleplaySuggestionModelSelect.replaceChildren(
+		...roleplaySuggestionModels.map(
+			(model) => new Option(formatChatModelLabel(model, { usePremiumLabel: isPremiumMode }), model.id)
+		)
+	);
 
-	if (available.length === 0) {
-		const option = document.createElement("option");
-		option.value = "";
+	if (roleplaySuggestionModels.length === 0) {
+		const option = new Option("Add access to enable roleplay suggestions", "");
 		option.disabled = true;
-		option.selected = true;
-		option.textContent = "Add access to enable roleplay suggestions";
-		ensuredRoleplaySuggestionModelSelect.append(option);
-		syncSuggestionControls();
-		return;
-	}
-
-	for (const model of available) {
-		const option = document.createElement("option");
-		option.value = model.id;
-		option.textContent = formatChatModelLabel(model, { usePremiumLabel });
 		ensuredRoleplaySuggestionModelSelect.append(option);
 	}
 
-	ensuredRoleplaySuggestionModelSelect.value = getValidRoleplaySuggestionModel(currentValue, access);
+	renderSelectedSuggestionModel();
 	syncSuggestionControls();
+}
+
+function renderSelectedSuggestionModel(): void {
+	ensuredRoleplaySuggestionModelSelect.value = settingsService.getSettings().roleplaySuggestionModel;
 }
 
 async function requestWithPremiumEndpoint(
@@ -1348,10 +1314,7 @@ async function refreshSuggestions(force = false): Promise<void> {
 
 	try {
 		const settings = settingsService.getSettings();
-		const model = getValidRoleplaySuggestionModel(
-			settings.roleplaySuggestionModel || settings.model,
-			buildAccess()
-		);
+		const model = settings.roleplaySuggestionModel;
 		const { systemInstruction, userPrompt } = buildSuggestionPrompts({
 			transcript,
 			personaName: personality.name,
@@ -1363,7 +1326,7 @@ async function refreshSuggestions(force = false): Promise<void> {
 		const subscription = await supabaseService.getUserSubscription();
 		const tier = supabaseService.getSubscriptionTier(subscription);
 		const canUsePremium =
-			(tier === "pro" || tier === "pro_plus" || tier === "max") && shouldPreferPremiumEndpoint();
+			(tier === "pro" || tier === "pro_plus" || tier === "max") && settings.preferPremiumEndpoint;
 		const hasLocalKey = isOpenRouterModel(model)
 			? settings.openRouterApiKey.trim().length > 0
 			: settings.geminiApiKey.trim().length > 0;
@@ -1500,34 +1463,8 @@ onAppEvent("chat-loaded", () => {
 	void refreshComposerAvailability();
 });
 
-onAppEvent("auth-state-changed", (event) => {
-	const tier = supabaseService.getSubscriptionTier(event.detail.subscription ?? null);
-	hasPremiumModelAccess = tier === "pro" || tier === "pro_plus" || tier === "max";
-	populateRoleplayModelOptions();
-});
-
-onAppEvent("subscription-updated", (event) => {
-	hasPremiumModelAccess =
-		event.detail.tier === "pro" || event.detail.tier === "pro_plus" || event.detail.tier === "max";
-	populateRoleplayModelOptions();
-});
-
-onAppEvent("api-keys-changed", () => {
-	populateRoleplayModelOptions();
-});
-
-onAppEvent("premium-endpoint-preference-changed", () => {
-	populateRoleplayModelOptions();
-});
-
-onAppEvent("model-catalog-updated", () => {
-	const heldPick = takeHeldModelPick(SETTINGS_STORAGE_KEYS.ROLEPLAY_SUGGESTION_MODEL);
-	populateRoleplayModelOptions(heldPick);
-	// Saved by the settings, in case its stand-in was saved with another setting in the meantime.
-	if (heldPick && ensuredRoleplaySuggestionModelSelect.value) {
-		ensuredRoleplaySuggestionModelSelect.dispatchEvent(new Event("change", { bubbles: true }));
-	}
-});
+settingsService.onSettingsChange(["roleplaySuggestionModels", "isPremiumMode"], renderSuggestionModelOptions);
+settingsService.onSettingsChange(["roleplaySuggestionModel"], renderSelectedSuggestionModel);
 
 onAppEvent("sync-data-pulled", () => {
 	loadActionState();
@@ -1537,8 +1474,6 @@ onAppEvent("sync-data-pulled", () => {
 
 onAppEvent("settings-loaded-from-storage", () => {
 	loadActionState();
-	takeHeldModelPick(SETTINGS_STORAGE_KEYS.ROLEPLAY_SUGGESTION_MODEL);
-	populateRoleplayModelOptions();
 	renderActions();
 	updateSelectedActionsSummary();
 });
@@ -1548,12 +1483,12 @@ document.querySelector<HTMLDivElement>("#personalitiesDiv")?.addEventListener("c
 });
 
 ensuredRoleplaySuggestionModelSelect.addEventListener("change", () => {
-	takeHeldModelPick(SETTINGS_STORAGE_KEYS.ROLEPLAY_SUGGESTION_MODEL);
+	settingsService.updateSettings({ roleplaySuggestionModel: ensuredRoleplaySuggestionModelSelect.value });
 	lastSuggestionSignature = "";
 });
 
 loadActionState();
-populateRoleplayModelOptions();
+renderSuggestionModelOptions();
 renderActions();
 renderSuggestions();
 updateSelectedActionsSummary();

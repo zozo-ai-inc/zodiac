@@ -1757,7 +1757,7 @@ function setupAdvancedSettings(): void {
 		advancedReasoningEffort!.replaceChildren(
 			...efforts.map((effort) => new Option(REASONING_EFFORT_LABELS[effort], effort))
 		);
-		const selected = resolveReasoningEffort(selectedModel, settingsService.getStoredReasoningEffort());
+		const selected = resolveReasoningEffort(selectedModel, settingsService.getSettings().reasoningEffort);
 		if (selected) advancedReasoningEffort!.value = selected;
 	};
 

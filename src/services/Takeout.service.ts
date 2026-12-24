@@ -1,5 +1,4 @@
 import { TAKEOUT_SETTING_KEYS } from "../constants/Takeout";
-import { dispatchAppEvent } from "../events";
 import type { DbChat } from "../types/Chat";
 import type { DbPersonality } from "../types/Personality";
 import type {
@@ -351,7 +350,6 @@ async function commitLocalImport(plan: TakeoutImportPlan): Promise<void> {
 		throw error;
 	}
 
-	dispatchAppEvent("settings-loaded-from-storage", {});
 	settingsService.loadSettings();
 	await loraService.initialize();
 	await chatsService.initialize();
@@ -428,7 +426,7 @@ async function commitCloudImport(
 		if (ok) {
 			applySettings(plan.settings);
 			result.imported.settings = Object.keys(plan.settings).length;
-			dispatchAppEvent("settings-loaded-from-storage", {});
+			settingsService.loadSettings();
 		} else {
 			result.failed.settings = Object.keys(plan.settings).length;
 			result.errors.push("Failed to import settings to Cloud Sync.");

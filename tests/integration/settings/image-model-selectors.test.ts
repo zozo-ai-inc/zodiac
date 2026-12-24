@@ -100,7 +100,7 @@ describe("image model selectors", () => {
 		expect(localStorage.getItem(SETTINGS_STORAGE_KEYS.IMAGE_MODEL)).toBe("missing-generation-model");
 		expect(localStorage.getItem(SETTINGS_STORAGE_KEYS.IMAGE_EDIT_MODEL)).toBe("missing-editing-model");
 
-		const { markCatalogFresh } = await import("../../../src/utils/heldModelPicks");
+		const { markCatalogFresh } = await import("../../../src/utils/catalogFreshness");
 		markCatalogFresh();
 		settingsService.loadSettings();
 
@@ -115,12 +115,12 @@ describe("image model selectors", () => {
 		await import("../../../src/components/static/ImageEditModelSelector.component");
 		const settingsService = await import("../../../src/services/Settings.service");
 		settingsService.initialize();
-		// Saving any other setting writes the models shown on screen.
-		settingsService.saveSettings();
+		// Saving another setting keeps the saved picks, not the models shown in their place.
+		settingsService.updateSettings({ autoscroll: false });
 
 		const { applyImageCatalog } = await import("../../../src/constants/ImageModels");
 		const { BUNDLED_MODEL_CATALOG } = await import("../../../src/backend-contract/bundled-model-catalog");
-		const { markCatalogFresh } = await import("../../../src/utils/heldModelPicks");
+		const { markCatalogFresh } = await import("../../../src/utils/catalogFreshness");
 		applyImageCatalog({
 			...BUNDLED_MODEL_CATALOG.images,
 			models: [
@@ -156,7 +156,7 @@ describe("image model selectors", () => {
 
 		localStorage.setItem(SETTINGS_STORAGE_KEYS.IMAGE_MODEL, "seedream-4-5");
 		settingsService.loadSettings();
-		const { markCatalogFresh } = await import("../../../src/utils/heldModelPicks");
+		const { markCatalogFresh } = await import("../../../src/utils/catalogFreshness");
 		markCatalogFresh();
 		window.dispatchEvent(new Event("model-catalog-updated"));
 

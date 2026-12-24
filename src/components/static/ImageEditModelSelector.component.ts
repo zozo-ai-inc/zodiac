@@ -1,7 +1,6 @@
 import { isImageGenerationAvailable } from "../../services/Supabase.service";
-import { dispatchAppEvent, onAppEvent } from "../../events";
-import { getValidImageModel } from "../../constants/ImageModels";
-import { SETTINGS_STORAGE_KEYS } from "../../constants/SettingsStorageKeys";
+import { getSettings } from "../../services/Settings.service";
+import { onAppEvent } from "../../events";
 import { bindImageModelSelect } from "../../utils/imageModelSelect";
 
 const imageEditModelSelector = document.querySelector<HTMLSelectElement>("#selectedImageEditingModel")!;
@@ -9,11 +8,6 @@ if (!imageEditModelSelector) {
 	console.error("Image edit model selector component initialization failed");
 	throw new Error("Missing DOM element: #selectedImageEditingModel");
 }
-
-// Dispatch event when model changes
-imageEditModelSelector.addEventListener("change", () => {
-	dispatchAppEvent("edit-model-changed", { model: imageEditModelSelector.value });
-});
 
 async function updateImageEditModelSelectorState() {
 	const imageGenStatus = await isImageGenerationAvailable();
@@ -32,7 +26,7 @@ async function updateImageEditModelSelectorState() {
 	}
 }
 
-bindImageModelSelect(imageEditModelSelector, "editing", SETTINGS_STORAGE_KEYS.IMAGE_EDIT_MODEL);
+bindImageModelSelect(imageEditModelSelector, "editing", "imageEditModel");
 
 // Initial check
 void updateImageEditModelSelectorState();
@@ -45,5 +39,5 @@ onAppEvent("image-generation-record-refreshed", () => void updateImageEditModelS
  * Get the currently selected image editing model
  */
 export function getSelectedEditingModel(): string {
-	return getValidImageModel(imageEditModelSelector.value, "editing");
+	return getSettings().imageEditModel;
 }

@@ -1,26 +1,25 @@
-import { getValidImageModel, IMAGE_MODELS } from "../constants/ImageModels";
+import { IMAGE_MODELS } from "../constants/ImageModels";
 import { onAppEvent } from "../events";
-import { takeHeldModelPick } from "./heldModelPicks";
+import { getSettings, onSettingsChange, updateSettings } from "../services/Settings.service";
 
-/** Fills a select with the image models that can do `capability`, and keeps it in step with the model catalog. */
+/** Fills a select with the image models that can do `capability`, and keeps it in step with its setting and the catalog. */
 export function bindImageModelSelect(
 	select: HTMLSelectElement,
 	capability: "generation" | "editing",
-	storageKey: string
+	setting: "imageModel" | "imageEditModel"
 ): void {
-	const render = () =>
+	const renderSelected = () => {
+		select.value = getSettings()[setting];
+	};
+	const renderOptions = () => {
 		select.replaceChildren(
 			...IMAGE_MODELS.filter((model) => model[capability]).map((model) => new Option(model.label, model.id))
 		);
-	render();
+		renderSelected();
+	};
 
-	select.addEventListener("change", () => takeHeldModelPick(storageKey));
-	onAppEvent("model-catalog-updated", () => {
-		const selected = select.value;
-		const heldPick = takeHeldModelPick(storageKey);
-		render();
-		select.value = getValidImageModel(heldPick ?? selected, capability);
-		// Saved by the settings, like a change made by the user.
-		if (heldPick || select.value !== selected) select.dispatchEvent(new Event("change", { bubbles: true }));
-	});
+	select.addEventListener("change", () => updateSettings({ [setting]: select.value }));
+	onSettingsChange([setting], renderSelected);
+	onAppEvent("model-catalog-updated", renderOptions);
+	renderOptions();
 }

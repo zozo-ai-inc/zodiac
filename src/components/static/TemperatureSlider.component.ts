@@ -1,3 +1,5 @@
+import { getSettings, onSettingsChange, updateSettings } from "../../services/Settings.service";
+
 const temperatureLabel = document.querySelector<HTMLLabelElement>("#label-temperature");
 const temperatureInput = document.querySelector<HTMLInputElement>("#temperature");
 if (!temperatureLabel || !temperatureInput) {
@@ -5,7 +7,16 @@ if (!temperatureLabel || !temperatureInput) {
 	throw new Error("Temperature slider component is not properly initialized.");
 }
 
-temperatureLabel.textContent = (parseInt(temperatureInput.value) / 100).toFixed(2) + "";
-temperatureInput.addEventListener("input", () => {
-	temperatureLabel.textContent = (parseInt(temperatureInput.value) / 100).toFixed(2) + "";
-});
+const ensuredTemperatureLabel = temperatureLabel;
+const ensuredTemperatureInput = temperatureInput;
+
+function renderTemperature(): void {
+	const { temperature } = getSettings();
+	ensuredTemperatureInput.value = temperature;
+	ensuredTemperatureLabel.textContent = (parseInt(temperature) / 100).toFixed(2);
+}
+
+ensuredTemperatureInput.addEventListener("input", () => updateSettings({ temperature: ensuredTemperatureInput.value }));
+
+onSettingsChange(["temperature"], renderTemperature);
+renderTemperature();

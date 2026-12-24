@@ -1,6 +1,5 @@
 import { modelRequiresThinking, modelSupportsThinking } from "../../types/Models";
-import { createChatModelChangedEvent, modelSelect } from "./ModelSelector.component";
-import { createEvent, dispatchDocumentEvent, onDocumentEvent } from "../../events";
+import { getSettings, onSettingsChange, updateSettings } from "../../services/Settings.service";
 
 const thinkingSelector = document.querySelector<HTMLSelectElement>("#enableThinkingSelect");
 const thinkingHint = document.querySelector<HTMLDivElement>("#thinking-required-hint");
@@ -9,43 +8,29 @@ if (!thinkingSelector || !thinkingHint) {
 	throw new Error("Missing DOM element: #enableThinkingSelect or #thinking-required-hint");
 }
 
-//notifies when thinking is toggled on or off
-export const createThinkingToggledEvent = () =>
-	createEvent(
-		"thinking-toggled",
-		{
-			enabled: thinkingSelector.value === "enabled"
-		},
-		{ bubbles: true }
-	);
+const ensuredThinkingSelector = thinkingSelector;
+const ensuredThinkingHint = thinkingHint;
 
-thinkingSelector.addEventListener("change", () => {
-	dispatchDocumentEvent("thinking-toggled", { enabled: thinkingSelector.value === "enabled" });
-});
+//the model decides whether thinking is a choice at all
+function getModelHint(model: string): string {
+	if (!model) return "";
+	if (modelRequiresThinking(model)) return "Thinking is required for the selected model.";
+	if (!modelSupportsThinking(model)) return "Thinking is not available for the selected model.";
+	return "";
+}
 
-onDocumentEvent("chat-model-changed", (event) => {
-	const { model } = event.detail;
+function renderThinking(): void {
+	const { model, enableThinking } = getSettings();
+	const hint = getModelHint(model);
+	ensuredThinkingSelector.value = enableThinking ? "enabled" : "disabled";
+	ensuredThinkingSelector.disabled = hint !== "";
+	ensuredThinkingHint.textContent = hint;
+	ensuredThinkingHint.style.display = hint ? "" : "none";
+}
 
-	if (!model) return;
+ensuredThinkingSelector.addEventListener("change", () =>
+	updateSettings({ enableThinking: ensuredThinkingSelector.value === "enabled" })
+);
 
-	if (modelRequiresThinking(model)) {
-		thinkingSelector.value = "enabled";
-		thinkingHint.style.display = "";
-		thinkingHint.textContent = "Thinking is required for the selected model.";
-		thinkingSelector.dispatchEvent(new Event("change"));
-		thinkingSelector.disabled = true;
-	} else if (!modelSupportsThinking(model)) {
-		thinkingSelector.value = "disabled";
-		thinkingHint.style.display = "";
-		thinkingHint.textContent = "Thinking is not available for the selected model.";
-		thinkingSelector.dispatchEvent(new Event("change"));
-		thinkingSelector.disabled = true;
-	} else {
-		thinkingSelector.disabled = false;
-		thinkingHint.style.display = "none";
-		thinkingSelector.dispatchEvent(new Event("change"));
-	}
-});
-
-//initial check
-modelSelect?.dispatchEvent(createChatModelChangedEvent());
+onSettingsChange(["model", "chatModels", "enableThinking"], renderThinking);
+renderThinking();
