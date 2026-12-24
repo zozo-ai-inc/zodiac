@@ -37,13 +37,14 @@ async function openSeededChat(page: Page): Promise<void> {
 			title: "Controls",
 			timestamp: Date.now(),
 			content: [
-				{ role: "user", parts: [{ text: "Draw a pixel" }] },
-				{
-					role: "model",
+				window.makeMessage("user", "Draw a pixel"),
+				window.makeMessage("assistant", "Here it is", {
 					personalityid: "persona-pixel",
-					parts: [{ text: "Here it is" }],
-					generatedImages: [{ mimeType: "image/png", base64: pixel }]
-				}
+					content: [
+						{ type: "text", text: "Here it is" },
+						{ type: "image", mimeType: "image/png", data: pixel }
+					]
+				})
 			]
 		});
 	}, PIXEL_PNG);

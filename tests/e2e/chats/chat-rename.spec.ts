@@ -13,7 +13,7 @@ async function openAppWithChat(page: Page): Promise<void> {
 			id: "chat-rename",
 			title: "Original title",
 			timestamp: Date.now(),
-			content: [{ role: "user", parts: [{ text: "Hello" }] }]
+			content: [window.makeMessage("user", "Hello")]
 		});
 	});
 }

@@ -135,13 +135,17 @@ async function stubSupabaseQuotaFull(page: Page): Promise<void> {
 			return;
 		}
 
-		if (url.pathname.startsWith("/rest/v1/user_synced_chats")) {
+		if (url.pathname === "/rest/v1/user_synced_chats") {
+			await route.fulfill(jsonResponse([]));
+			return;
+		}
+
+		if (url.pathname === "/rest/v1/rpc/save_synced_chat") {
 			await route.fulfill(
 				jsonResponse(
 					{
 						code: "P0001",
-						message: "Storage quota exceeded by trg_enforce_quota_synced_chats",
-						details: "Cloud sync storage quota exceeded"
+						message: "Storage quota exceeded (10485761 > 10485760 bytes)"
 					},
 					400
 				)

@@ -5,18 +5,18 @@
  * - send(msg): Send a message in normal chat mode
  * - sendRpgTurn(msg?): Send user turn in RPG group chat mode
  * - skipRpgTurn(): Skip user turn in RPG group chat mode
- * - regenerate(modelMessageIndex): Regenerate a response
+ * - regenerate(messageId): Regenerate a response
  * - abortGeneration(): Stop current generation
  * - getIsGenerating(): Check if generation is in progress
- * - insertMessage(message, index): Insert a message into the DOM
+ * - insertMessage(message): Add a message to the end of the page
  * - ensureRoundBlockUi(block, roundIndex): Ensure round block UI elements
- * - createPersonalityMarkerMessage(personalityId): Create a personality marker
  */
 
 import hljs from "highlight.js";
 
-import type { Message, MessageDebugInfo, MessageDebugMode } from "../types/Message";
-import type { Chat, DbChat } from "../types/Chat";
+import type { ChatMessage, FilePart } from "../types/ChatMessage";
+import type { MessageDebugInfo, MessageDebugMode } from "../types/Message";
+import { ChatChangeError, type Chat, type MessageEdit } from "../types/Chat";
 import type { GenerateProvider, GenerateReply, RequestMessage } from "../types/Generate";
 import type { DbPersonality } from "../types/Personality";
 import {
@@ -33,9 +33,7 @@ import * as settingsService from "./Settings.service";
 import * as personalityService from "./Personality.service";
 import * as chatsService from "./Chats.service";
 import * as supabaseService from "./Supabase.service";
-import * as syncService from "./Sync.service";
 import * as helpers from "../utils/helpers";
-import { db } from "./Db.service";
 import { info, warn, danger } from "./Toast.service";
 import { parseMarkdownToHtml } from "./Parser.service";
 import { SUPABASE_URL, getAuthHeaders } from "./Supabase.service";
@@ -65,21 +63,20 @@ import {
 } from "../utils/imageModelRouting";
 import {
 	NARRATOR_PERSONALITY_ID,
-	createPersonalityMarkerMessage,
-	isPersonalityMarker,
-	getPersonalityMarkerInfo,
-	isLegacyPersonalityIntro,
-	pruneTrailingPersonalityMarkers,
-	buildPersonalityInstructionMessages
+	buildPersonalityInstructionMessages,
+	getMarkedPersonalityId,
+	getTrailingMarkers,
+	planPersonalityMarkers
 } from "../utils/personalityMarkers";
 import {
 	toRequestMessage,
 	renderGroundingToShadowDom,
-	ensureThinkingUi,
 	createThinkingUiElements,
 	createErrorMessage
 } from "../utils/chatHistoryBuilder";
-import { resolveAttachmentFile } from "../utils/blobResolver";
+import { loadFile } from "../utils/blobResolver";
+import { messageFiles, messageImages, messageText, toFilePart, type NewMessage } from "../utils/messageContent";
+import { findMessageElement, removeMessageElements } from "../utils/messageElements";
 import {
 	formatFileListForToast,
 	getAttachmentValidationSummary,
@@ -89,16 +86,8 @@ import {
 import { getPremiumMessageCharacterLimit, validateMessagePayloadLimit } from "../utils/payloadLimits";
 import { OpenRouterFreeLimitError } from "../utils/openRouterFreeLimits";
 
-import { sendGroupChatRpg, type RpgInputArgs } from "./RpgGroupChat";
+import { sendGroupChatRpg } from "./RpgGroupChat";
 import { sendGroupChatDynamic, type DynamicInputArgs } from "./DynamicGroupChat";
-
-// ================================================================================
-// CONSTANTS
-// ================================================================================
-
-export const USER_SKIP_TURN_MARKER_TEXT = "__user_skip_turn__";
-
-export { NARRATOR_PERSONALITY_ID, createPersonalityMarkerMessage };
 
 // ================================================================================
 // GENERATION STATE
@@ -106,7 +95,6 @@ export { NARRATOR_PERSONALITY_ID, createPersonalityMarkerMessage };
 
 const abortControllerByChatId = new Map<string, AbortController>();
 const sendInFlightByChatId = new Map<string, boolean>();
-const hydrateForWriteInFlightByChatId = new Map<string, Promise<void>>();
 const NEW_CHAT_SEND_LOCK_KEY = "__new_chat__";
 
 function getAnyGenerating(): boolean {
@@ -165,44 +153,6 @@ function moveSendInFlight(fromChatId: string | null | undefined, toChatId: strin
 	sendInFlightByChatId.set(toChatId, true);
 }
 
-async function ensureChatFullyHydratedForWrite(chatId?: string | null): Promise<void> {
-	if (!syncService.isSyncActive()) return;
-	const targetChatId = chatId ?? chatsService.getCurrentChatId();
-	if (!targetChatId) return;
-	const isCurrentChat = targetChatId === chatsService.getCurrentChatId();
-	const existingChat = await chatsService.getChatById(targetChatId);
-	if (!existingChat) return;
-	const isFullyHydrated = syncService.isChatSnapshotFullyHydrated(targetChatId, existingChat.content.length);
-
-	if (isCurrentChat && !chatsService.isCurrentChatRemotePagedMode() && isFullyHydrated) return;
-	if (!isCurrentChat && syncService.isChatSnapshotFullyHydrated(targetChatId, existingChat.content.length)) return;
-
-	const inFlight = hydrateForWriteInFlightByChatId.get(targetChatId);
-	if (inFlight) {
-		await inFlight;
-		return;
-	}
-
-	const hydrateForWriteInFlight = (async () => {
-		const fullMessages = await syncService.fetchAllSyncedChatMessages(targetChatId);
-		if (!fullMessages) return;
-		if (isCurrentChat) {
-			await chatsService.replaceCurrentChatMessages(fullMessages);
-			return;
-		}
-
-		chatsService.replaceCachedChatMessages(targetChatId, fullMessages);
-	})();
-
-	hydrateForWriteInFlightByChatId.set(targetChatId, hydrateForWriteInFlight);
-
-	try {
-		await hydrateForWriteInFlight;
-	} finally {
-		hydrateForWriteInFlightByChatId.delete(targetChatId);
-	}
-}
-
 function startGeneration(chatId: string): AbortController {
 	const currentAbortController = new AbortController();
 	abortControllerByChatId.set(chatId, currentAbortController);
@@ -234,8 +184,8 @@ function endGeneration(chatId?: string | null): void {
 // MESSAGE DOM
 // ================================================================================
 
-export async function insertMessage(message: Message, index: number): Promise<HTMLElement> {
-	const messageElm = await messageElement(message, index);
+export async function insertMessage(message: ChatMessage): Promise<HTMLElement> {
+	const messageElm = await messageElement(message);
 	const messageContainer = document.querySelector<HTMLDivElement>(".message-container");
 
 	if (messageContainer) {
@@ -371,10 +321,6 @@ export function ensureRoundBlockUi(block: HTMLDivElement, roundIndex: number): v
 	block.prepend(header);
 }
 
-function ensureThinkingUiOnMessageElement(msgElement: HTMLElement): HTMLDivElement | null {
-	return ensureThinkingUi(msgElement);
-}
-
 // ================================================================================
 // HELPERS
 // ================================================================================
@@ -385,57 +331,24 @@ function getSelectedPersonalityId(): string {
 	return parentId.startsWith("personality-") ? parentId.slice("personality-".length) : "-1";
 }
 
-function cloneFilesToFileList(files?: Iterable<File> | ArrayLike<File> | null): FileList {
-	const dt = new DataTransfer();
-	const sourceFiles = Array.from(files ?? []);
-	for (const file of sourceFiles) {
-		dt.items.add(file);
-	}
-	for (let index = 0; index < sourceFiles.length; index++) {
-		const sourceMetadata = sourceFiles[index] as any;
-		const clonedFile = dt.files[index] as File | undefined;
-		if (!clonedFile) continue;
-		for (const key of Object.keys(sourceMetadata)) {
-			(clonedFile as any)[key] = sourceMetadata[key];
-		}
-	}
-	return dt.files;
+function toFileList(files: Iterable<File>): FileList {
+	const transfer = new DataTransfer();
+	for (const file of files) transfer.items.add(file);
+	return transfer.files;
 }
 
-function normalizeMessageAttachmentsForStorage(message: Message): Message {
-	return {
-		...message,
-		parts: message.parts.map((part) => ({
-			...part,
-			attachments: part.attachments ? Array.from(part.attachments) : part.attachments
-		}))
-	};
+async function loadFilesForRegenerate(parts: FilePart[]): Promise<FileList> {
+	const files = await Promise.all(parts.map(loadFile));
+	return toFileList(
+		files.map((file) => {
+			if (!file) throw new Error("Unable to restore the original attachment for regeneration.");
+			return file;
+		})
+	);
 }
 
-async function materializeFilesForRegenerate(files?: Iterable<File> | ArrayLike<File> | null): Promise<FileList> {
-	const resolvedFiles: File[] = [];
-	for (const file of Array.from(files ?? [])) {
-		const originalBlobRef = (file as any)._blobRef;
-		const resolvedFile = await resolveAttachmentFile(file);
-		if (originalBlobRef && resolvedFile.size === 0) {
-			throw new Error("Unable to restore the original attachment for regeneration.");
-		}
-		delete (resolvedFile as any)._blobRef;
-		resolvedFiles.push(resolvedFile);
-	}
-	return cloneFilesToFileList(resolvedFiles);
-}
-
-function createModelPlaceholderMessage(
-	personalityid: string,
-	groundingContent?: string,
-	roundIndex?: number,
-	originModel?: string
-): Message {
-	const m: Message = { role: "model", parts: [{ text: "" }], personalityid, originModel };
-	if (groundingContent !== undefined) (m as any).groundingContent = groundingContent;
-	if (roundIndex !== undefined) m.roundIndex = roundIndex;
-	return m;
+export function createUserMessage(text: string, files: FileList, debugInfo: MessageDebugInfo): NewMessage {
+	return { role: "user", content: [{ type: "text", text }, ...Array.from(files, toFilePart)], debugInfo };
 }
 
 function getPendingOriginModel(settings: ReturnType<typeof settingsService.getSettings>): string {
@@ -518,86 +431,30 @@ function buildUserMessageDebugInfo(args: {
 	});
 }
 
-/** Notes on a user message, in memory, that a request was made for it. */
-export function addRequestSlug(userMessage: Message | undefined, requestSlug?: string): void {
-	if (!requestSlug || !userMessage?.debugInfo) return;
-	userMessage.debugInfo.requestSlug ||= requestSlug;
-	userMessage.debugInfo.requestSlugs = Array.from(
-		new Set([...(userMessage.debugInfo.requestSlugs ?? []), requestSlug])
-	);
+/** Notes on a stored user message which requests were made for it. */
+export function noteRequests(messageId: string, requestIds: string[]): MessageEdit[] {
+	if (requestIds.length === 0) return [];
+	const change = (current: ChatMessage): ChatMessage => {
+		const { debugInfo } = current;
+		if (!debugInfo) return current;
+		const requestSlugs = Array.from(new Set([...(debugInfo.requestSlugs ?? []), ...requestIds]));
+		return {
+			...current,
+			debugInfo: { ...debugInfo, requestSlug: debugInfo.requestSlug || requestIds[0], requestSlugs }
+		};
+	};
+	return [{ id: messageId, change, onNewerVersion: true }];
 }
 
-export async function getChatForWrite(chatId: string): Promise<DbChat | undefined> {
-	await ensureChatFullyHydratedForWrite(chatId);
-	return chatsService.getChatById(chatId);
-}
-
-interface MessageUpdate {
-	index: number;
-	/** Gets the message as it is stored now, which the user may have edited meanwhile. */
-	change: (current: Message) => Message;
-}
-
-/** Updates the user's stored message with the requests that answered it. */
-export function withRequestSlugsOf(userMessage: Message, index: number): MessageUpdate {
-	return { index, change: (current) => ({ ...current, debugInfo: userMessage.debugInfo }) };
-}
-
-/** Adds messages to the end of a chat, and applies updates to earlier ones in the same write. */
-export async function persistMessagesToChat(
-	chatId: string,
-	messages: Message[],
-	updates: MessageUpdate[] = []
-): Promise<{ startIndex: number } | null> {
-	await ensureChatFullyHydratedForWrite(chatId);
-	const storableMessages = messages.map(normalizeMessageAttachmentsForStorage);
-	const startIndex = await chatsService.mutateChat(chatId, (chat) => {
-		const nextStartIndex = chat.content.length;
-		chat.content.push(...storableMessages);
-		applyMessageUpdates(chat, updates);
-		chat.lastModified = new Date();
-		return nextStartIndex;
-	});
-	return typeof startIndex === "number" ? { startIndex } : null;
-}
-
-function applyMessageUpdates(chat: Chat, updates: MessageUpdate[]): void {
-	for (const { index, change } of updates) {
-		const current = chat.content[index];
-		if (current) chat.content[index] = normalizeMessageAttachmentsForStorage(change(current));
-	}
-}
-
-async function updateChatMessages(chatId: string, updates: MessageUpdate[]): Promise<void> {
-	await ensureChatFullyHydratedForWrite(chatId);
-	await chatsService.mutateChat(chatId, (chat) => {
-		applyMessageUpdates(chat, updates);
-		chat.lastModified = new Date();
-		return true;
-	});
-}
-
-async function removeChatMessageRange(chatId: string, startIndex: number, count: number): Promise<boolean> {
-	await ensureChatFullyHydratedForWrite(chatId);
-	const didRemove = await chatsService.mutateChat(chatId, (chat) => {
-		if (count <= 0 || startIndex < 0 || startIndex >= chat.content.length) return undefined;
-
-		chat.content.splice(startIndex, count);
-		chat.lastModified = new Date();
-		return true;
-	});
-	return didRemove === true;
-}
-
-function createModelErrorMessage(selectedPersonalityId: string, originModel?: string): Message {
+function createModelErrorMessage(selectedPersonalityId: string, originModel?: string): NewMessage {
 	return { ...createErrorMessage("generation", selectedPersonalityId), originModel };
 }
 
-function createImageGenerationErrorMessage(selectedPersonalityId: string, originModel?: string): Message {
+function createImageGenerationErrorMessage(selectedPersonalityId: string, originModel?: string): NewMessage {
 	return { ...createErrorMessage("image_generation", selectedPersonalityId), originModel };
 }
 
-function createImageEditingErrorMessage(selectedPersonalityId: string, originModel?: string): Message {
+function createImageEditingErrorMessage(selectedPersonalityId: string, originModel?: string): NewMessage {
 	return { ...createErrorMessage("image_editing", selectedPersonalityId), originModel };
 }
 
@@ -623,36 +480,32 @@ function getLocalApiKeyForModel(model: string, settings: ReturnType<typeof setti
 	return (isOpenRouterModel(model) ? settings.openRouterApiKey : settings.geminiApiKey).trim();
 }
 
-async function finalizeResponseElement(args: {
+interface FinalizedResponse {
 	chatId: string;
-	messageIndex: number;
 	responseElement?: HTMLElement;
-	message: Message;
+	message: ChatMessage;
 	scroll?: boolean;
-}): Promise<void> {
+}
+
+/** Shows a message as it was saved, in place of the element it was streamed into. */
+export async function finalizeResponseElement(args: FinalizedResponse): Promise<void> {
 	if (chatsService.getCurrentChatId() !== args.chatId) {
 		return;
 	}
 
 	const connectedTarget = args.responseElement?.isConnected
 		? args.responseElement
-		: document.querySelector<HTMLElement>(`[data-chat-index="${args.messageIndex}"]`);
+		: findMessageElement(args.message.id);
 
 	if (!connectedTarget && chatsService.isChatLoading(args.chatId)) {
-		pendingFinalizedResponseByChatId.set(args.chatId, {
-			chatId: args.chatId,
-			messageIndex: args.messageIndex,
-			message: args.message,
-			scroll: args.scroll
-		});
+		pendingFinalizedResponseByChatId.set(args.chatId, { ...args, responseElement: undefined });
 		return;
 	}
 
 	if (connectedTarget) {
-		const newElm = await messageElement(args.message, args.messageIndex);
-		connectedTarget.replaceWith(newElm);
+		connectedTarget.replaceWith(await messageElement(args.message));
 	} else {
-		await insertMessage(args.message, args.messageIndex);
+		await insertMessage(args.message);
 	}
 
 	if (args.scroll ?? true) {
@@ -665,22 +518,14 @@ interface ActiveStreamingSession {
 }
 
 const activeStreamingSessionByChatId = new Map<string, ActiveStreamingSession>();
-const pendingFinalizedResponseByChatId = new Map<
-	string,
-	{
-		chatId: string;
-		messageIndex: number;
-		message: Message;
-		scroll?: boolean;
-	}
->();
+const pendingFinalizedResponseByChatId = new Map<string, FinalizedResponse>();
 
 function rebindResponseElement(ctx: SendContext): boolean {
 	if (!isViewingChat(ctx.chatId)) return false;
 
 	const responseElement = ctx.responseElement.isConnected
 		? ctx.responseElement
-		: document.querySelector<HTMLElement>(`[data-chat-index="${ctx.modelIndex}"]`);
+		: findMessageElement(ctx.modelMessage.id);
 	if (!responseElement) return false;
 
 	const messageContent = responseElement.querySelector(".message-text .message-text-content");
@@ -730,28 +575,13 @@ window.addEventListener("chat-loaded", (event: any) => {
 
 /** The stored form of a model's reply. */
 export function createReplyMessage(
-	reply: GenerateReply,
-	fields: Pick<Message, "personalityid" | "originModel"> & Partial<Message>
-): Message {
-	const parts: Message["parts"] = [];
-	const generatedImages: NonNullable<Message["generatedImages"]> = [];
-	for (const part of reply.content) {
-		if (part.type === "text") {
-			parts.push({ text: part.text, thoughtSignature: part.signature });
-		} else if (part.type === "reasoning") {
-			if (part.detail) parts.push({ text: part.text, thought: true, reasoningDetail: part.detail });
-		} else if (part.fromReasoning) {
-			parts.push({ inlineData: { data: part.data, mimeType: part.mimeType }, thought: true });
-		} else {
-			generatedImages.push({ mimeType: part.mimeType, base64: part.data, thoughtSignature: part.signature });
-		}
-	}
+	reply: Pick<GenerateReply, "content" | "grounding">,
+	fields: Partial<NewMessage>
+): NewMessage {
 	return {
-		role: "model",
-		parts,
-		thinking: reply.reasoning || undefined,
-		groundingContent: reply.grounding,
-		generatedImages: generatedImages.length > 0 ? generatedImages : undefined,
+		role: "assistant",
+		content: reply.content,
+		...(reply.grounding ? { grounding: reply.grounding } : {}),
 		...fields
 	};
 }
@@ -760,148 +590,18 @@ export function createReplyMessage(
 // HISTORY BUILDING
 // ================================================================================
 
-async function migrateLegacyPersonalityMarkers(chat: Chat): Promise<boolean> {
-	let mutated = false;
-	let index = 0;
-	while (index < chat.content.length) {
-		const message = chat.content[index];
-		if (!isLegacyPersonalityIntro(message)) {
-			index++;
-			continue;
-		}
-
-		let end = index + 1;
-		let personalityId: string | undefined = message.personalityid;
-		while (end < chat.content.length) {
-			const current = chat.content[end];
-			if (!current.hidden || isPersonalityMarker(current)) {
-				break;
-			}
-			if (!personalityId && current.personalityid) {
-				personalityId = current.personalityid;
-			}
-			end++;
-		}
-
-		if (!personalityId) {
-			const nextMessage = chat.content[index + 1];
-			if (nextMessage?.personalityid) {
-				personalityId = nextMessage.personalityid;
-			}
-		}
-
-		if (!personalityId) {
-			index = end;
-			continue;
-		}
-
-		removeMessagesFromDom(index, end);
-		chat.content.splice(index, end - index);
-
-		const markerMessage = createPersonalityMarkerMessage(personalityId);
-		chat.content.splice(index, 0, markerMessage);
-		await insertHiddenMessageIntoDom(markerMessage, index);
-		index++;
-
-		mutated = true;
-	}
-	return mutated;
-}
-
-async function backfillMissingPersonalityMarkers(chat: Chat): Promise<boolean> {
-	let mutated = false;
-	let activePersonalityId: string | undefined;
-	const content = chat.content;
-
-	for (let index = 0; index < content.length; index++) {
-		const message = content[index];
-
-		if (isPersonalityMarker(message)) {
-			activePersonalityId = getPersonalityMarkerInfo(message)?.personalityId;
-			continue;
-		}
-
-		if (message.hidden) continue;
-
-		const personaId = message.personalityid;
-		if (!personaId) continue;
-		if (personaId === activePersonalityId) continue;
-
-		let insertionIndex = index;
-		for (let cursor = index - 1; cursor >= 0; cursor--) {
-			const candidate = content[cursor];
-			if (isPersonalityMarker(candidate)) {
-				insertionIndex = cursor;
-				break;
-			}
-			if (candidate.hidden) continue;
-			if (candidate.role === "user") {
-				insertionIndex = cursor;
-			}
-			break;
-		}
-
-		const markerMessage = createPersonalityMarkerMessage(personaId);
-		content.splice(insertionIndex, 0, markerMessage);
-		await insertHiddenMessageIntoDom(markerMessage, insertionIndex);
-		activePersonalityId = personaId;
-		mutated = true;
-		if (insertionIndex <= index) {
-			index++;
-		}
-	}
-
-	return mutated;
-}
-
-async function ensurePersonalityMarker(chat: Chat, personalityId: string): Promise<boolean> {
-	const content = chat.content;
-	for (let i = content.length - 1; i >= 0; i--) {
-		if (!isPersonalityMarker(content[i])) continue;
-		const info = getPersonalityMarkerInfo(content[i]);
-		if (info?.personalityId === personalityId) {
-			return false;
-		}
-	}
-
-	const markerMessage = createPersonalityMarkerMessage(personalityId);
-	content.push(markerMessage);
-	await insertHiddenMessageIntoDom(markerMessage, content.length - 1);
-	return true;
-}
-
-function removeMessagesFromDom(startIndex: number, endIndex: number): void {
-	const container = document.querySelector<HTMLDivElement>(".message-container");
-	if (!container) return;
-	for (let idx = endIndex - 1; idx >= startIndex; idx--) {
-		const node = container.children[idx];
-		if (node) node.remove();
-	}
-}
-
-async function insertHiddenMessageIntoDom(message: Message, index: number): Promise<void> {
-	const container = document.querySelector<HTMLDivElement>(".message-container");
-	if (!container) return;
-	const element = await messageElement(message, index);
-	const referenceNode = container.children[index] ?? null;
-	container.insertBefore(element, referenceNode);
-}
-
-/** The conversation so far as a model is sent it, with each persona introduced where it took over. */
+/**
+ * The conversation so far as a model is sent it, with each persona introduced where it took over. The markers that note
+ * where that was may be missing; `insert` and `remove` are what has to be saved to correct them.
+ */
 export async function buildChatHistory(
-	currentChat: Chat,
+	chat: Chat,
 	selectedPersonality: DbPersonality
-): Promise<RequestMessage[]> {
-	const migrated = await migrateLegacyPersonalityMarkers(currentChat);
-	const backfilled = await backfillMissingPersonalityMarkers(currentChat);
-	const markerEnsured = await ensurePersonalityMarker(currentChat, selectedPersonality.id);
-	if (migrated || backfilled || markerEnsured) {
-		await chatsService.saveChat(currentChat as any);
-	}
-
+): Promise<{ history: RequestMessage[]; insert: ChatMessage[]; remove: string[] }> {
+	const { messages, add, remove } = planPersonalityMarkers(chat.content, selectedPersonality.id);
 	const history: RequestMessage[] = [];
-	for (const message of currentChat.content) {
-		const personaId = getPersonalityMarkerInfo(message)?.personalityId;
+	for (const message of messages) {
+		const personaId = getMarkedPersonalityId(message);
 		if (personaId && personaId !== NARRATOR_PERSONALITY_ID) {
 			const isSelected = personaId === selectedPersonality.id;
 			const persona = isSelected
@@ -917,7 +617,7 @@ export async function buildChatHistory(
 		const request = await toRequestMessage(message);
 		if (request) history.push(request);
 	}
-	return history;
+	return { history, insert: add, remove };
 }
 
 /** The system prompt as text; group chats add their roster to it. */
@@ -948,13 +648,14 @@ function resolveTitleRequest(
 	throw new Error("No API key available for chat creation.");
 }
 
+/** Returns the id of the open chat, creating and opening one if there is none. */
 async function createChatIfAbsent(
 	settings: ReturnType<typeof settingsService.getSettings>,
 	message: string,
 	isPremiumEndpointPreferred: boolean
-): Promise<DbChat> {
+): Promise<string> {
 	const currentChat = await chatsService.getCurrentChat();
-	if (currentChat) return currentChat;
+	if (currentChat) return currentChat.id;
 
 	const { provider, model } = resolveTitleRequest(settings, isPremiumEndpointPreferred);
 	let title = "";
@@ -982,10 +683,10 @@ async function createChatIfAbsent(
 	}
 
 	const id = await chatsService.addChat(title || "New Chat");
-	const chat = await chatsService.loadChat(id, db);
+	await chatsService.loadChat(id);
 	const chatInput = document.querySelector<HTMLInputElement>(`#chat${id}`);
 	if (chatInput) chatInput.checked = true;
-	return chat!;
+	return id;
 }
 
 // ================================================================================
@@ -1015,9 +716,9 @@ export async function send(msg: string, options: SendOptions = {}): Promise<HTML
 			}
 
 			const existingChat = options.targetChatId
-				? await getChatForWrite(options.targetChatId)
+				? await chatsService.getChatById(options.targetChatId)
 				: await chatsService.getCurrentChat();
-			const mode = (existingChat as any)?.groupChat?.mode as "rpg" | "dynamic" | undefined;
+			const mode = existingChat?.groupChat?.mode;
 
 			if (mode === "dynamic") {
 				const dynamicArgs: DynamicInputArgs = {
@@ -1075,7 +776,7 @@ export async function sendRpgTurn(msg?: string): Promise<HTMLElement | undefined
 		if (!validation.canProceed) return;
 
 		const existingChat = await chatsService.getCurrentChat();
-		const mode = (existingChat as any)?.groupChat?.mode;
+		const mode = existingChat?.groupChat?.mode;
 		if (mode !== "rpg") {
 			warn({ title: "Not in group chat", text: "This function is only available in RPG group chats." });
 			return;
@@ -1111,7 +812,7 @@ export async function skipRpgTurn(): Promise<HTMLElement | undefined> {
 		if (!validation.canProceed) return;
 
 		const existingChat = await chatsService.getCurrentChat();
-		const mode = (existingChat as any)?.groupChat?.mode;
+		const mode = existingChat?.groupChat?.mode;
 		if (mode !== "rpg") {
 			warn({ title: "Not in group chat", text: "This function is only available in RPG group chats." });
 			return;
@@ -1146,52 +847,36 @@ export function showSendErrorToast(title: string, error: any): void {
 // REGENERATE
 // ================================================================================
 
-export async function regenerate(modelMessageIndex: number): Promise<void> {
-	const targetChatId = chatsService.getCurrentChatId();
-	if (!targetChatId) {
-		console.error("No chat found");
-		return;
+/** Deletes messages, and the markers of personas that say nothing in what is left. */
+async function removeMessages(chatId: string, messages: ChatMessage[], removed: ChatMessage[]): Promise<void> {
+	const kept = messages.filter((message) => !removed.includes(message));
+	const remove = [...removed, ...getTrailingMarkers(kept)].map((message) => message.id);
+	try {
+		await chatsService.changeChat(chatId, { remove });
+	} catch (error) {
+		// Nothing was deleted. What the user sees is out of date, so show them the chat as it is now.
+		if (error instanceof ChatChangeError && isViewingChat(chatId)) await chatsService.loadChat(chatId);
+		throw error;
 	}
+	if (isViewingChat(chatId)) removeMessageElements(remove);
+}
 
-	await chatsService.waitForPendingWrites(targetChatId);
-	await ensureChatFullyHydratedForWrite(targetChatId);
-	const chat = await getChatForWrite(targetChatId);
-	if (!chat) {
+/** Answers again from a message on, which deletes it and everything after it. */
+export async function regenerate(messageId: string): Promise<void> {
+	const targetChatId = chatsService.getCurrentChatId();
+	const chat = targetChatId ? await chatsService.getChatWithMessages(targetChatId) : undefined;
+	if (!targetChatId || !chat) {
 		console.error("No chat found");
 		return;
 	}
+	const messages = chat.content;
+	const index = messages.findIndex((message) => message.id === messageId);
+	if (index < 0) throw new ChatChangeError("message-changed");
 
 	if (chat.groupChat) {
-		const deletionStart = modelMessageIndex;
-		if (deletionStart < 0 || deletionStart >= chat.content.length) {
-			console.error("Invalid message index for regeneration");
-			return;
-		}
-
-		chat.content = chat.content.slice(0, deletionStart);
-		pruneTrailingPersonalityMarkers(chat);
-		await chatsService.saveChat(chat as any);
-
-		const container = isViewingChat(targetChatId)
-			? document.querySelector<HTMLDivElement>(".message-container")
-			: null;
-		if (container) {
-			for (const node of Array.from(container.querySelectorAll<HTMLElement>("[data-chat-index]"))) {
-				const indexAttr = node.getAttribute("data-chat-index");
-				if (!indexAttr) continue;
-				const chatIndex = Number.parseInt(indexAttr, 10);
-				if (!Number.isFinite(chatIndex)) continue;
-				if (chatIndex >= deletionStart) node.remove();
-			}
-
-			for (const block of Array.from(container.querySelectorAll<HTMLDivElement>(".round-block"))) {
-				const hasAnyMessages = !!block.querySelector<HTMLElement>("[data-chat-index]");
-				if (!hasAnyMessages) block.remove();
-			}
-		}
-
+		await removeMessages(targetChatId, messages, messages.slice(index));
 		try {
-			if (chat.groupChat?.mode === "rpg") {
+			if (chat.groupChat.mode === "rpg") {
 				await send("", { targetChatId });
 			} else {
 				warn({ title: "Not supported", text: "Regeneration for dynamic group chats is not supported yet." });
@@ -1205,47 +890,25 @@ export async function regenerate(modelMessageIndex: number): Promise<void> {
 	}
 
 	const targetPersonalityId = getSelectedPersonalityId();
-	const message = chat.content[modelMessageIndex - 1];
-	if (!message) {
+	const userIndex = messages.findLastIndex(
+		(message, position) => position <= index && message.role === "user" && !message.hidden
+	);
+	if (userIndex < 0) {
 		console.error("No message found");
 		return;
 	}
-
-	const userIndex = modelMessageIndex - 1;
-	let deletionStart = userIndex;
-	for (let i = userIndex - 1; i >= 0; i--) {
-		const candidate = chat.content[i];
-		if (!candidate.hidden) break;
-		if (candidate.role === "model" && isPersonalityMarker(candidate)) break;
-		deletionStart = i;
-	}
+	const userMessage = messages[userIndex];
+	// Hidden messages right before it belong to it, except for the marker of the persona it was sent to.
+	let start = userIndex;
+	while (start > 0 && messages[start - 1].hidden && !getMarkedPersonalityId(messages[start - 1])) start--;
 
 	try {
-		const attachments = await materializeFilesForRegenerate(message.parts[0]?.attachments);
-
-		chat.content = chat.content.slice(0, deletionStart);
-		pruneTrailingPersonalityMarkers(chat);
-		await chatsService.saveChat(chat as any);
-
-		const container = isViewingChat(targetChatId)
-			? document.querySelector<HTMLDivElement>(".message-container")
-			: null;
-		if (container) {
-			const toRemove: Element[] = [];
-			for (const child of Array.from(container.children)) {
-				const indexAttr = child.getAttribute("data-chat-index");
-				if (!indexAttr) continue;
-				const chatIndex = Number.parseInt(indexAttr, 10);
-				if (!Number.isFinite(chatIndex)) continue;
-				if (chatIndex >= deletionStart) toRemove.push(child);
-			}
-			for (const node of toRemove) node.remove();
-		}
-
-		await send(message.parts[0]?.text || "", {
+		const attachmentFiles = await loadFilesForRegenerate(messageFiles(userMessage));
+		await removeMessages(targetChatId, messages, messages.slice(start));
+		await send(messageText(userMessage), {
 			targetChatId,
 			selectedPersonalityId: targetPersonalityId,
-			attachmentFiles: attachments
+			attachmentFiles
 		});
 	} catch (error: any) {
 		console.error(error);
@@ -1256,41 +919,27 @@ export async function regenerate(modelMessageIndex: number): Promise<void> {
 
 export async function deleteRound(roundIndex: number): Promise<void> {
 	const targetChatId = chatsService.getCurrentChatId();
-	if (!targetChatId) return;
+	const chat = targetChatId ? await chatsService.getChatWithMessages(targetChatId) : undefined;
+	if (!targetChatId || !chat) return;
 
-	await chatsService.waitForPendingWrites(targetChatId);
-	await ensureChatFullyHydratedForWrite(targetChatId);
-	const chat = await getChatForWrite(targetChatId);
-	if (!chat) return;
-
-	const beforeLen = chat.content.length;
-	chat.content = (chat.content || []).filter((m) => m.roundIndex !== roundIndex);
-	if (chat.content.length === beforeLen) return;
-
-	pruneTrailingPersonalityMarkers(chat);
-	await chatsService.saveChat(chat as any);
+	const round = chat.content.filter((message) => message.roundIndex === roundIndex);
+	if (round.length === 0) return;
+	await removeMessages(targetChatId, chat.content, round);
 	if (isViewingChat(targetChatId)) {
-		await chatsService.loadChat((chat as any).id, db);
+		await chatsService.loadChat(targetChatId);
 	}
 }
 
 export async function regenerateRound(roundIndex: number): Promise<void> {
 	const targetChatId = chatsService.getCurrentChatId();
-	if (!targetChatId) return;
+	const chat = targetChatId ? await chatsService.getChatWithMessages(targetChatId) : undefined;
+	if (!targetChatId || !chat) return;
 
-	await chatsService.waitForPendingWrites(targetChatId);
-	await ensureChatFullyHydratedForWrite(targetChatId);
-	const chat = await getChatForWrite(targetChatId);
-	if (!chat) return;
-
-	const startIndex = (chat.content || []).findIndex((m) => m.roundIndex === roundIndex);
+	const startIndex = chat.content.findIndex((message) => message.roundIndex === roundIndex);
 	if (startIndex < 0) return;
-
-	chat.content = chat.content.slice(0, startIndex);
-	pruneTrailingPersonalityMarkers(chat);
-	await chatsService.saveChat(chat as any);
+	await removeMessages(targetChatId, chat.content, chat.content.slice(startIndex));
 	if (isViewingChat(targetChatId)) {
-		await chatsService.loadChat((chat as any).id, db);
+		await chatsService.loadChat(targetChatId);
 	}
 
 	try {
@@ -1432,7 +1081,6 @@ function warnImageRouteUnavailable(reason: ImageRouteUnavailableReason, isEditin
 }
 
 async function performEarlyValidation(msg: string, options: SendOptions = {}): Promise<EarlyValidationResult> {
-	await ensureChatFullyHydratedForWrite(options.targetChatId);
 	const settings = settingsService.getSettings();
 	const selectedPersonalityId = options.selectedPersonalityId ?? getSelectedPersonalityId();
 	const selectedPersonality = await personalityService.get(selectedPersonalityId);
@@ -1447,7 +1095,7 @@ async function performEarlyValidation(msg: string, options: SendOptions = {}): P
 
 	const historyImageDataUri = options.historyImageDataUri ?? getCurrentHistoryImageDataUri();
 
-	const attachmentFiles: FileList = options.attachmentFiles ?? cloneFilesToFileList(attachmentsInput.files);
+	const attachmentFiles: FileList = options.attachmentFiles ?? toFileList(attachmentsInput.files ?? []);
 
 	if (!selectedPersonality) {
 		return { canProceed: false };
@@ -1533,9 +1181,9 @@ async function performEarlyValidation(msg: string, options: SendOptions = {}): P
 	}
 
 	const existingChat = options.targetChatId
-		? await getChatForWrite(options.targetChatId)
+		? await chatsService.getChatById(options.targetChatId)
 		: await chatsService.getCurrentChat();
-	const groupMode = (existingChat as any)?.groupChat?.mode as "rpg" | "dynamic" | undefined;
+	const groupMode = existingChat?.groupChat?.mode;
 	const isGroupChat = groupMode === "rpg" || groupMode === "dynamic";
 	const allowsEmptyMessage = groupMode === "rpg";
 
@@ -1565,11 +1213,12 @@ async function performEarlyValidation(msg: string, options: SendOptions = {}): P
 
 interface SendContext {
 	chatId: string;
-	userIndex: number;
-	modelIndex: number;
 	msg: string;
-	userMessage: Message;
-	modelPlaceholder: Message;
+	userMessage: ChatMessage;
+	/** The model's message as it was first saved, still empty. */
+	modelMessage: ChatMessage;
+	/** The requests made for the user's message, to be noted on it. */
+	requestIds: string[];
 	userMessageElement: HTMLElement;
 	responseElement: HTMLElement;
 	selectedPersonalityId: string;
@@ -1608,16 +1257,12 @@ async function buildSendContext(
 
 	const system = await getSystemPromptText("chat");
 
-	const currentChat = options.targetChatId
-		? await getChatForWrite(options.targetChatId)
-		: await createChatIfAbsent(settings, msg, isPremiumEndpointPreferred);
-
+	const chatId = options.targetChatId ?? (await createChatIfAbsent(settings, msg, isPremiumEndpointPreferred));
+	const currentChat = await chatsService.getChatWithMessages(chatId);
 	if (!currentChat) {
 		console.error("No current chat found");
 		return null;
 	}
-
-	const chatId = currentChat.id;
 
 	const selectedPersonality = await personalityService.get(selectedPersonalityId);
 	const selectedPersonaForHistory = {
@@ -1626,52 +1271,52 @@ async function buildSendContext(
 		lastModified: Date.now(),
 		...selectedPersonality!
 	};
-	const history = await buildChatHistory(currentChat, selectedPersonaForHistory);
+	const { history, insert, remove } = await buildChatHistory(currentChat, selectedPersonaForHistory);
 
-	const userMessage: Message = {
-		role: "user",
-		parts: [{ text: msg, attachments: attachmentFiles }],
-		debugInfo: buildUserMessageDebugInfo({
-			settings,
-			isPremiumEndpointPreferred,
-			isImagePremiumEndpointPreferred
-		})
-	};
-
-	const pendingOriginModel = getPendingOriginModel(settings);
-	const modelPlaceholder = createModelPlaceholderMessage(selectedPersonalityId, "", undefined, pendingOriginModel);
-	const persistedIndices = await persistMessagesToChat(chatId, [userMessage, modelPlaceholder]);
-	if (!persistedIndices) {
-		console.error("Failed to persist pending messages");
-		return null;
-	}
+	const debugInfo = buildUserMessageDebugInfo({
+		settings,
+		isPremiumEndpointPreferred,
+		isImagePremiumEndpointPreferred
+	});
+	const [userMessage, modelMessage] = await chatsService.appendMessages(
+		chatId,
+		[
+			createUserMessage(msg, attachmentFiles, debugInfo),
+			{
+				role: "assistant",
+				content: [],
+				personalityid: selectedPersonalityId,
+				originModel: getPendingOriginModel(settings)
+			}
+		],
+		{ insert, remove }
+	);
 
 	moveSendInFlight(NEW_CHAT_SEND_LOCK_KEY, chatId);
 	const abortController = startGeneration(chatId);
 	// Until the context reaches send(), nothing else will end this generation if building it throws.
 	try {
 		const userMessageElement = isViewingChat(chatId)
-			? await insertMessage(userMessage, persistedIndices.startIndex)
-			: await messageElement(userMessage, persistedIndices.startIndex);
+			? await insertMessage(userMessage)
+			: await messageElement(userMessage);
 		if (isViewingChat(chatId)) {
 			hljs.highlightAll();
 			helpers.messageContainerScrollToBottom(true);
 		}
 
 		const responseElement = isViewingChat(chatId)
-			? await insertMessage(modelPlaceholder, persistedIndices.startIndex + 1)
-			: await messageElement(modelPlaceholder, persistedIndices.startIndex + 1);
+			? await insertMessage(modelMessage)
+			: await messageElement(modelMessage);
 		if (isViewingChat(chatId)) {
 			helpers.messageContainerScrollToBottom(true);
 		}
 
 		const ctx: SendContext = {
 			chatId,
-			userIndex: persistedIndices.startIndex,
-			modelIndex: persistedIndices.startIndex + 1,
 			msg,
 			userMessage,
-			modelPlaceholder,
+			modelMessage,
+			requestIds: [],
 			userMessageElement,
 			responseElement,
 			selectedPersonalityId,
@@ -1741,7 +1386,7 @@ async function handleTextChat(ctx: SendContext): Promise<HTMLElement | undefined
 			webSearch: ctx.isInternetSearchEnabled,
 			signal: ctx.abortController.signal,
 			onRequestId: (requestId) => {
-				addRequestSlug(ctx.userMessage, requestId);
+				ctx.requestIds.push(requestId);
 			},
 			onUpdate: async (partial) => {
 				reply = partial;
@@ -1759,19 +1404,14 @@ async function handleTextChat(ctx: SendContext): Promise<HTMLElement | undefined
 	return await finalizeReply(ctx, reply, false);
 }
 
-/** Saves the model's message together with the user's, which now knows its request id. */
-async function saveModelMessage(ctx: SendContext, message: Message, scroll?: boolean): Promise<void> {
-	await updateChatMessages(ctx.chatId, [
-		withRequestSlugsOf(ctx.userMessage, ctx.userIndex),
-		{ index: ctx.modelIndex, change: () => message }
-	]);
-	await finalizeResponseElement({
-		chatId: ctx.chatId,
-		messageIndex: ctx.modelIndex,
-		responseElement: ctx.responseElement,
-		message,
-		scroll
+/** Saves the model's message, and in the same write notes the requests behind it on the user's. */
+async function saveModelMessage(ctx: SendContext, content: NewMessage, scroll?: boolean): Promise<void> {
+	const { id, position } = ctx.modelMessage;
+	const message: ChatMessage = { ...content, id, position };
+	await chatsService.changeChat(ctx.chatId, {
+		edit: [...noteRequests(ctx.userMessage.id, ctx.requestIds), { id, change: () => message, onNewerVersion: true }]
 	});
+	await finalizeResponseElement({ chatId: ctx.chatId, responseElement: ctx.responseElement, message, scroll });
 	endGeneration(ctx.chatId);
 }
 
@@ -1787,8 +1427,9 @@ async function finalizeReply(ctx: SendContext, reply: GenerateReply, interrupted
 		originModel: ctx.settings.model,
 		...(interrupted ? { interrupted } : {})
 	});
-	if (interrupted && !reply.text.trim() && !message.generatedImages) {
-		message.parts.push({ text: "*Response interrupted.*" });
+	const hasImages = messageImages(message).length > 0;
+	if (interrupted && !reply.text.trim() && !hasImages) {
+		message.content = [...message.content, { type: "text", text: "*Response interrupted.*" }];
 	}
 
 	await saveModelMessage(ctx, message, interrupted);
@@ -1796,7 +1437,7 @@ async function finalizeReply(ctx: SendContext, reply: GenerateReply, interrupted
 	helpers.messageContainerScrollToBottom();
 	if (
 		ctx.isPremiumEndpointPreferred &&
-		message.generatedImages &&
+		hasImages &&
 		getChatModelDefinition(ctx.settings.model)?.consumesImageCredits
 	) {
 		void supabaseService.refreshImageGenerationRecord();
@@ -1862,8 +1503,6 @@ async function completeImageRequest(args: {
 					signature: UNSIGNED_MODEL_CONTENT
 				}
 			],
-			text: args.text,
-			reasoning: "",
 			grounding: ""
 		},
 		{ personalityid: args.ctx.selectedPersonalityId, originModel: args.originModel }
@@ -1917,10 +1556,11 @@ async function handleImageGeneration(ctx: SendContext): Promise<HTMLElement | un
 			});
 			if (!response.ok) {
 				const errorData = await response.json().catch(() => ({}));
-				addRequestSlug(ctx.userMessage, errorData?.requestId);
+				if (errorData?.requestId) ctx.requestIds.push(errorData.requestId);
 				throw new Error(errorData?.error || `Image endpoint error: ${response.status}`);
 			}
-			addRequestSlug(ctx.userMessage, response.headers.get("X-Request-Id") ?? undefined);
+			const requestId = response.headers.get("X-Request-Id");
+			if (requestId) ctx.requestIds.push(requestId);
 			image = {
 				base64: await helpers.arrayBufferToBase64(await response.arrayBuffer()),
 				mimeType: response.headers.get("Content-Type") || "image/png"
@@ -1977,7 +1617,7 @@ async function handleImageEditing(ctx: SendContext): Promise<HTMLElement | undef
 
 	if (imagesToEdit.length === 0) {
 		danger({ title: "No images to edit", text: "Please attach an image or select an image for editing." });
-		await removeChatMessageRange(ctx.chatId, ctx.userIndex, 2);
+		await chatsService.changeChat(ctx.chatId, { remove: [ctx.userMessage.id, ctx.modelMessage.id] });
 		ctx.responseElement.remove();
 		ctx.userMessageElement.remove();
 		endGeneration(ctx.chatId);
@@ -2006,7 +1646,8 @@ async function handleImageEditing(ctx: SendContext): Promise<HTMLElement | undef
 				signal: ctx.abortController.signal
 			});
 			const result = await response.json().catch(() => ({}));
-			addRequestSlug(ctx.userMessage, result?.requestId ?? response.headers.get("X-Request-Id") ?? undefined);
+			const requestId = result?.requestId ?? response.headers.get("X-Request-Id");
+			if (requestId) ctx.requestIds.push(requestId);
 			if (!response.ok) {
 				throw new Error(result?.error || `Image endpoint error: ${response.status}`);
 			}
@@ -2046,26 +1687,12 @@ async function handleImageEditing(ctx: SendContext): Promise<HTMLElement | undef
 	}
 }
 
-// ================================================================================
-// EXPORTS FOR RPG GROUP CHAT MODULE
-// ================================================================================
-
 export {
 	startGeneration,
 	endGeneration,
 	endGenerationIfCurrent,
-	createModelPlaceholderMessage,
 	createModelErrorMessage,
 	buildMessageDebugInfo,
 	buildUserMessageDebugInfo,
-	showGeminiBlockedToast,
-	finalizeResponseElement,
-	ensureThinkingUiOnMessageElement,
-	isPersonalityMarker,
-	getPersonalityMarkerInfo,
-	isLegacyPersonalityIntro,
-	pruneTrailingPersonalityMarkers,
-	buildPersonalityInstructionMessages
+	showGeminiBlockedToast
 };
-
-export type { RpgInputArgs };

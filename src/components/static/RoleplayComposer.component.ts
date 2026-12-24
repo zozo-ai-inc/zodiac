@@ -1,3 +1,4 @@
+import { messageText } from "../../utils/messageContent";
 import { onAppEvent } from "../../events";
 import { SETTINGS_STORAGE_KEYS } from "../../constants/SettingsStorageKeys";
 import * as chatsService from "../../services/Chats.service";
@@ -1042,10 +1043,7 @@ function buildTranscript(
 	return visibleMessages
 		.map((message) => {
 			const speaker = message.role === "user" ? "User" : personaName;
-			const text = message.parts
-				.filter((part) => !part.thought)
-				.map((part) => part.text || "")
-				.join("\n")
+			const text = messageText(message)
 				.replace(/<[^>]+>/g, " ")
 				.replace(/\s+/g, " ")
 				.trim();

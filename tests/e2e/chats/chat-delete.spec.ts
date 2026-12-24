@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
+import type { ChatMessage } from "../../../src/types/ChatMessage";
 import type * as ChatsService from "../../../src/services/Chats.service";
 import type * as DbService from "../../../src/services/Db.service";
 
@@ -27,10 +28,7 @@ async function seedChats(page: Page, chats: SeedChat[]): Promise<void> {
 				id: chat.id,
 				title: chat.title,
 				timestamp: Date.now(),
-				content: chat.messages.map((text) => ({
-					role: "user",
-					parts: [{ text }]
-				}))
+				content: chat.messages.map((text) => window.makeMessage("user", text))
 			});
 		}
 	}, chats);
@@ -43,10 +41,10 @@ async function readDeleteState(page: Page): Promise<BrowserDeleteState> {
 
 		const currentChat = await chatsService.getCurrentChat();
 		const persistedChats = await dbService.db.chats.toArray();
-		const readVisibleMessages = (messages: Array<{ hidden?: boolean; parts?: Array<{ text?: string }> }> = []) => {
+		const readVisibleMessages = (messages: ChatMessage[] = []) => {
 			return messages
 				.filter((message) => !message.hidden)
-				.map((message) => message.parts?.[0]?.text ?? "")
+				.map((message) => (message.content[0]?.type === "text" ? message.content[0].text : ""))
 				.filter(Boolean);
 		};
 

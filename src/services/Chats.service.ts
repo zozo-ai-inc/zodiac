@@ -1,68 +1,24 @@
 import * as messageService from "./Message.service";
 import { messageElement } from "../components/dynamic/message";
 import * as helpers from "../utils/helpers";
-import type { Db } from "./Db.service";
-import { db } from "./Db.service";
-import type { Chat, ChatSortMode, DbChat } from "../types/Chat";
-import type { Message } from "../types/Message";
+import type { Chat, ChatChange, ChatSortMode, DbChat } from "../types/Chat";
+import type { ChatMessage } from "../types/ChatMessage";
 import { dispatchAppEvent } from "../events";
 import hljs from "highlight.js";
 import { v4 as uuidv4 } from "uuid";
 import { assertCloudExportReady } from "./CloudExport.service";
+import * as cloudChats from "./CloudChats.service";
+import * as localChats from "./LocalChats.service";
 import * as syncService from "./Sync.service";
 import * as toastService from "./Toast.service";
 import * as pinningService from "./Pinning.service";
 import { openDropdownPortal, type DropdownPortal } from "../utils/dropdownPortal";
-import type { BlobReference } from "../types/BlobReference";
 import type { TakeoutDocument } from "../types/Takeout";
 import { createTakeoutDocument, describeMediaCount } from "../utils/takeout";
-
-/**
- * `structuredClone` clones `File` objects but silently drops expando properties
- * such as the `_blobRef` we attach to blob-backed attachment placeholders during
- * cloud-sync deserialization. Without that ref, the chat snapshot/cache can no
- * longer resolve the original attachment bytes, so it gets omitted from request
- * history even though the rendered message still shows the image (the renderer
- * reads the un-cloned in-memory messages). Re-attach the ref by index after
- * cloning so write/history paths keep working for cloud-loaded attachments.
- */
-function reattachAttachmentBlobRefs(source: Message[] | undefined, cloned: Message[] | undefined): void {
-	if (!Array.isArray(source) || !Array.isArray(cloned)) return;
-	for (let i = 0; i < cloned.length; i++) {
-		const sourceParts = source[i]?.parts;
-		const clonedParts = cloned[i]?.parts;
-		if (!Array.isArray(sourceParts) || !Array.isArray(clonedParts)) continue;
-		for (let p = 0; p < clonedParts.length; p++) {
-			const sourceAttachments = Array.from(sourceParts[p]?.attachments ?? []);
-			const clonedAttachments = Array.from(clonedParts[p]?.attachments ?? []);
-			for (let a = 0; a < clonedAttachments.length; a++) {
-				const ref = (sourceAttachments[a] as { _blobRef?: BlobReference } | undefined)?._blobRef;
-				if (ref && clonedAttachments[a]) {
-					(clonedAttachments[a] as { _blobRef?: BlobReference })._blobRef = ref;
-				}
-			}
-		}
-	}
-}
-
-/**
- * Clone a message array while preserving blob-backed attachment references.
- */
-export function cloneChatContent(content: Message[] | undefined): Message[] {
-	const cloned = structuredClone(content ?? []);
-	reattachAttachmentBlobRefs(content, cloned);
-	return cloned;
-}
-
-/**
- * Clone a chat (or chat-shaped object) while preserving blob-backed attachment
- * references on its message content.
- */
-function cloneChat<T extends { content?: Message[] }>(chat: T): T {
-	const cloned = structuredClone(chat);
-	reattachAttachmentBlobRefs(chat.content, (cloned as { content?: Message[] }).content);
-	return cloned;
-}
+import { findMessageElement } from "../utils/messageElements";
+import { withPosition, type NewMessage } from "../utils/messageContent";
+import { byPosition, positionAfter } from "../utils/messageIds";
+import { isSkipTurnMarker } from "../utils/personalityMarkers";
 
 const messageContainer = document.querySelector<HTMLDivElement>(".message-container");
 const scrollableChatContainerSelector = "#scrollable-chat-container";
@@ -70,22 +26,29 @@ const chatHistorySection = document.querySelector<HTMLDivElement>("#chatHistoryS
 const sidebar = document.querySelector<HTMLDivElement>(".sidebar");
 const chatLoadingIndicator = document.querySelector<HTMLDivElement>("#chat-loading-indicator");
 
-// Incremental loading state for the currently opened chat
-const PAGE_SIZE = 50; // number of messages to load per page
-const REMOTE_INITIAL_BATCH_SIZE = 10;
+const PAGE_SIZE = 50; // number of messages to show per page
+/** Synced messages are downloaded in smaller steps, so the first ones show sooner. */
+const REMOTE_BATCH_SIZE = 10;
+
+/** The messages of a chat that are in memory: the latest ones, without gaps, in order. Replaced, never modified. */
+interface LoadedMessages {
+	messages: ChatMessage[];
+	/** Where to continue loading a synced chat from; null once all of it is here. */
+	older: cloudChats.OlderMessages | null;
+}
+
 let currentChatIdState: string | null = null;
-let currentChatMessages: Message[] = [];
-let loadedStartIndex = 0; // inclusive
-let loadedEndIndex = 0; // exclusive
+/** The first message on the page. Older ones are added when the user scrolls up. */
+let oldestShownId: string | null = null;
 let isLoadingOlder = false;
-let hasMoreOlder = false;
 let scrollListenerAttached = false;
-let isRemotePagedMode = false;
-let remoteOldestLoadedIndex = 0;
-let remoteWindowStartIndex = 0;
-const remoteChatsById = new Map<string, DbChat>();
-let currentChatSnapshot: DbChat | null = null;
-const chatWriteQueueById = new Map<string, Promise<void>>();
+/** Details of all synced chats as last read, so sorting the list does not download it again. */
+const syncedChats = new Map<string, DbChat>();
+/** Of the open chat, and of every synced chat that was opened or written to. */
+const loadedMessages = new Map<string, LoadedMessages>();
+/** Chats deleted in this tab. A reply that was still being written to one is dropped without an error. */
+const deletedChatIds = new Set<string>();
+const chatWriteQueueById = new Map<string, Promise<unknown>>();
 let chatLoadInFlight = 0;
 let chatLoadDelayTimer: number | null = null;
 let activeChatLoadToken = 0;
@@ -183,15 +146,6 @@ function updateChatGenerationIndicator(chatId: string): void {
 	label.classList.toggle("chat-is-generating", isGenerating);
 }
 
-function syncAllChatGenerationIndicators(): void {
-	for (const label of Array.from(document.querySelectorAll<HTMLLabelElement>("label.label-currentchat"))) {
-		const target = label.htmlFor;
-		const chatId = target.startsWith("chat") ? target.slice("chat".length) : "";
-		if (!chatId) continue;
-		updateChatGenerationIndicator(chatId);
-	}
-}
-
 window.addEventListener("generation-state-changed", (event: any) => {
 	const chatId = event?.detail?.chatId;
 	if (!chatId) return;
@@ -268,19 +222,13 @@ function settleChatScrollToBottom(isCurrent: () => boolean) {
 }
 
 function getLastInteractionTimestamp(chat: DbChat): number {
-	const raw = (chat as any).lastModified;
+	const raw = chat.lastModified as unknown;
 	if (raw instanceof Date) {
 		const ts = raw.getTime();
 		if (!Number.isNaN(ts)) return ts;
 	} else if (typeof raw === "string" || typeof raw === "number") {
-		const ts = new Date(raw as any).getTime();
+		const ts = new Date(raw).getTime();
 		if (!Number.isNaN(ts)) return ts;
-	}
-
-	const lastMsg = chat.content && chat.content.length > 0 ? chat.content[chat.content.length - 1] : undefined;
-
-	if (lastMsg && typeof (lastMsg as any).timestamp === "number") {
-		return (lastMsg as any).timestamp as number;
 	}
 
 	return chat.timestamp;
@@ -344,16 +292,13 @@ export function getCurrentChatId(): string | null {
 	return null;
 }
 
-export function isCurrentChatRemotePagedMode(): boolean {
-	return isRemotePagedMode;
-}
-
 export function isChatLoading(chatId?: string | null): boolean {
 	if (!chatId) return false;
 	return currentChatIdState === chatId && chatLoadInFlight > 0;
 }
 
-async function enqueueChatWrite(chatId: string, task: () => Promise<void>): Promise<void> {
+/** Runs tasks on a chat one after another, so each sees what the one before it saved. */
+async function enqueueChatWrite<T>(chatId: string, task: () => Promise<T>): Promise<T> {
 	const previous = chatWriteQueueById.get(chatId) ?? Promise.resolve();
 	const run = previous.catch(() => undefined).then(task);
 
@@ -367,127 +312,77 @@ async function enqueueChatWrite(chatId: string, task: () => Promise<void>): Prom
 	return tracked;
 }
 
-async function persistChatWithinQueue(chat: DbChat): Promise<void> {
-	if (syncService.isOnlineSyncEnabled()) {
-		if (!syncService.isSyncActive()) {
-			throw new Error("Cloud sync is enabled but locked. Unlock sync before saving chat changes.");
-		}
-		let chatToSave = chat;
-		let previousForSync =
-			remoteChatsById.get(chat.id) ?? (currentChatSnapshot?.id === chat.id ? currentChatSnapshot : undefined);
+/** Whether chats are in the cloud. Throws while they are but cannot be reached, so nothing is saved elsewhere. */
+function savesToCloud(): boolean {
+	if (!syncService.isOnlineSyncEnabled()) return false;
+	if (!syncService.isSyncActive()) {
+		throw new Error("Cloud sync is enabled but locked. Unlock sync before changing chats.");
+	}
+	return true;
+}
 
-		if (isRemotePagedMode && currentChatIdState === chat.id) {
-			const fullMessages = await syncService.fetchAllSyncedChatMessages(chat.id);
-			if (fullMessages) {
-				const localMessages = chat.content || [];
-				const rebased = [...fullMessages];
-				const previousLocalMessages =
-					currentChatSnapshot?.id === chat.id ? currentChatSnapshot.content || [] : [];
+async function getSyncedChat(id: string): Promise<DbChat | null> {
+	const known = syncedChats.get(id);
+	if (known) return known;
+	const chat = await cloudChats.getChat(id);
+	if (chat) syncedChats.set(id, chat);
+	return chat;
+}
 
-				for (let localIndex = 0; localIndex < localMessages.length; localIndex++) {
-					const absoluteIndex = remoteWindowStartIndex + localIndex;
-					rebased[absoluteIndex] = localMessages[localIndex];
-				}
-
-				if (localMessages.length < previousLocalMessages.length) {
-					const truncateAt = Math.max(0, remoteWindowStartIndex + localMessages.length);
-					rebased.length = Math.min(rebased.length, truncateAt);
-				}
-
-				chatToSave = {
-					...chat,
-					content: rebased
-				};
-
-				previousForSync = {
-					...(chat as any),
-					content: fullMessages
-				} as DbChat;
-			}
-		}
-
-		const ok = await syncService.upsertSyncedChat(chatToSave, previousForSync);
-		if (!ok) {
-			throw new Error(`Failed to sync chat ${chat.id}`);
-		}
-		upsertRemoteChat(chatToSave);
-		if (currentChatSnapshot?.id === chat.id) {
-			currentChatSnapshot = cloneChat(chatToSave);
-		}
-		await refreshChatListAfterActivity(db);
-		return;
+async function saveWithinQueue(id: string, change: ChatChange): Promise<void> {
+	if (deletedChatIds.has(id)) return;
+	let saved: ChatMessage[];
+	if (savesToCloud()) {
+		const chat = await getSyncedChat(id);
+		if (!chat) throw new Error("Chat not found.");
+		const details: DbChat = { ...chat, ...change.details, lastModified: new Date() };
+		saved = await cloudChats.changeChat(id, change, getLoadedMessages(id), details);
+		syncedChats.set(id, details);
+	} else {
+		saved = await localChats.changeChat(id, change);
 	}
 
-	await db.chats.put(chat);
-	await refreshChatListAfterActivity(db);
+	const loaded = loadedMessages.get(id);
+	if (loaded) {
+		const replaced = new Set([...saved.map((message) => message.id), ...(change.remove ?? [])]);
+		const kept = loaded.messages.filter((message) => !replaced.has(message.id));
+		loadedMessages.set(id, { ...loaded, messages: [...kept, ...saved].sort(byPosition) });
+	}
+	await refreshChatListAfterActivity();
 }
 
-export async function mutateChat<T>(
-	chatId: string,
-	mutator: (chat: DbChat) => Promise<T | undefined> | T | undefined
-): Promise<T | undefined> {
-	let result: T | undefined;
-
-	await enqueueChatWrite(chatId, async () => {
-		const chat = await getChatById(chatId);
-		if (!chat) return;
-
-		result = await mutator(chat);
-		if (typeof result === "undefined") return;
-
-		await persistChatWithinQueue(chat);
-	});
-
-	return result;
+/** Saves a change to a chat, all of it or nothing. Throws when it could not be saved. */
+export async function changeChat(id: string, change: ChatChange): Promise<void> {
+	await enqueueChatWrite(id, () => saveWithinQueue(id, change));
 }
 
-export async function waitForPendingWrites(chatId: string): Promise<void> {
-	const pending = chatWriteQueueById.get(chatId);
-	if (!pending) return;
-	await pending.catch(() => undefined);
-}
-
-export async function waitForCurrentChatPendingWrites(): Promise<void> {
-	const chatId = getCurrentChatId();
-	if (!chatId) return;
-	await waitForPendingWrites(chatId);
-}
-
-function cacheRemoteChats(chats: DbChat[]) {
-	const nextRemoteChatsById = new Map<string, DbChat>();
-	for (const chat of chats) {
-		const existing = currentChatSnapshot?.id === chat.id ? currentChatSnapshot : remoteChatsById.get(chat.id);
-
-		const preservedContent =
-			existing && existing.content.length > chat.content.length
-				? cloneChatContent(existing.content)
-				: cloneChatContent(chat.content || []);
-
-		nextRemoteChatsById.set(chat.id, {
-			...structuredClone(chat),
-			content: preservedContent
+/**
+ * Adds messages to the end of a chat, together with other changes to it, and returns them as they were added.
+ * `insert` are messages that already have a place in it.
+ */
+export async function appendMessages(
+	id: string,
+	messages: NewMessage[],
+	{ insert = [], ...change }: Omit<ChatChange, "add"> & { insert?: ChatMessage[] } = {}
+): Promise<ChatMessage[]> {
+	return await enqueueChatWrite(id, async () => {
+		let last: number | undefined;
+		if (deletedChatIds.has(id)) {
+			last = undefined;
+		} else if (savesToCloud()) {
+			const loaded = loadedMessages.get(id) ?? (await cloudChats.loadMessages(id, { limit: 1 }));
+			last = loaded.messages.at(-1)?.position;
+		} else {
+			last = await localChats.getLastPosition(id);
+		}
+		for (const message of insert) last = Math.max(last ?? message.position, message.position);
+		const add = messages.map((message) => {
+			last = positionAfter(last);
+			return withPosition(message, last);
 		});
-	}
-
-	remoteChatsById.clear();
-	for (const [chatId, chat] of nextRemoteChatsById) {
-		remoteChatsById.set(chatId, chat);
-	}
-}
-
-function upsertRemoteChat(chat: DbChat) {
-	remoteChatsById.set(chat.id, cloneChat(chat));
-}
-
-function pickRicherChatSnapshot(
-	primary: DbChat | null | undefined,
-	secondary: DbChat | null | undefined
-): DbChat | undefined {
-	if (primary && secondary) {
-		return (primary.content?.length ?? 0) >= (secondary.content?.length ?? 0) ? primary : secondary;
-	}
-
-	return primary ?? secondary ?? undefined;
+		await saveWithinQueue(id, { ...change, add: [...insert, ...add] });
+		return add;
+	});
 }
 
 /**
@@ -500,7 +395,7 @@ export async function initialize(): Promise<boolean> {
 		return false;
 	}
 	// Read before clearing, so a failed read (for example offline during "Sync Now") cannot empty the sidebar.
-	const chats = await readAllChats(db);
+	const chats = await readAllChats();
 	if (!chats) return false;
 
 	// The open chat is whichever sidebar radio is checked, so note it before the entries are replaced.
@@ -545,12 +440,12 @@ export function getChatSortMode(): ChatSortMode {
 // Helper to get the current chat ordering based on the active sort mode,
 // using real data from Dexie so that created_at and last_interaction behave correctly.
 // Reorder existing DOM nodes in #chatHistorySection to match the current sort mode.
-// Pass the chats when they were just read; a failed read leaves the list as it is rather than emptying it.
+// Pass the chats when they were just read.
 async function reorderChatListInDom(chats?: DbChat[]) {
 	if (!chatHistorySection) return;
 
-	const source = chats ?? (await readAllChats(db));
-	if (!source) return;
+	const isSynced = syncService.isOnlineSyncEnabled();
+	const source = chats ?? (isSynced ? [...syncedChats.values()] : await localChats.listChats());
 	const sorted = sortChats(source, getChatSortMode());
 	const pinnedIds = new Set(pinningService.getPinnedChatIds());
 	const pinnedCount = sorted.reduce((count, chat) => count + (pinnedIds.has(chat.id) ? 1 : 0), 0);
@@ -592,7 +487,7 @@ async function reorderChatListInDom(chats?: DbChat[]) {
 
 // Rebuild the chat list according to the current sort mode after data changes
 // (e.g., when messages are persisted and lastModified is updated).
-export async function refreshChatListAfterActivity(_dbArg: Db = db): Promise<void> {
+export async function refreshChatListAfterActivity(): Promise<void> {
 	try {
 		const mode = getChatSortMode();
 
@@ -783,7 +678,7 @@ function insertChatEntry(chat: DbChat, position: "append" | "prepend" = "prepend
 				});
 
 				try {
-					await deleteChat(chat.id, db);
+					await deleteChat(chat.id);
 					toastService.info({
 						title: "Chat deleted",
 						text: "Chat deleted successfully."
@@ -913,7 +808,7 @@ function insertChatEntry(chat: DbChat, position: "append" | "prepend" = "prepend
 		"change",
 		() =>
 			void (async () => {
-				await loadChat(chat.id, db);
+				await loadChat(chat.id);
 				if (window.innerWidth < 1032 && sidebar) {
 					helpers.hideElement(sidebar);
 				}
@@ -930,103 +825,59 @@ function insertChatEntry(chat: DbChat, position: "append" | "prepend" = "prepend
 	updateChatGenerationIndicator(chat.id);
 }
 
-export async function addChat(title: string, content?: Message[]): Promise<string> {
-	const id = uuidv4();
-	const chat: DbChat = {
-		id,
-		title: title,
-		timestamp: Date.now(),
-		content: content || []
-	};
-	if (syncService.isOnlineSyncEnabled()) {
-		if (!syncService.isSyncActive()) {
-			throw new Error("Cloud sync is enabled but locked. Unlock sync before creating chats.");
-		}
-		const ok = await syncService.upsertSyncedChat(chat);
-		if (!ok) {
-			try {
-				await syncService.deleteSyncedChat(chat.id);
-			} catch (cleanupError) {
-				console.warn("addChat cleanup failed for chat id=%s", chat.id, cleanupError);
-			}
-			throw new Error("Failed to create synced chat");
-		}
-		upsertRemoteChat(chat);
-	} else {
-		await db.chats.put(chat);
-	}
-	// New chats should appear at the top when they are created.
-	insertChatEntry(chat, "prepend");
-	await reorderChatListInDom();
-	return id;
+export async function addChat(title: string, content: NewMessage[] = []): Promise<string> {
+	let last: number | undefined;
+	const messages = content.map((message) => {
+		last = positionAfter(last);
+		return withPosition(message, last);
+	});
+	return await addChatRecord({ title, timestamp: Date.now(), content: messages });
 }
 
-export async function addChatRecord(chat: Chat): Promise<string> {
-	const id = (chat as any).id ?? uuidv4();
+export async function addChatRecord(chat: Chat & { id?: string }): Promise<string> {
 	const record: DbChat = {
-		id,
+		id: chat.id ?? uuidv4(),
 		title: chat.title,
 		timestamp: chat.timestamp ?? Date.now(),
-		content: chat.content || [],
-		lastModified: (chat as any).lastModified,
-		groupChat: (chat as any).groupChat
+		content: chat.content,
+		lastModified: chat.lastModified,
+		groupChat: chat.groupChat
 	};
-	if (syncService.isOnlineSyncEnabled()) {
-		if (!syncService.isSyncActive()) {
-			throw new Error("Cloud sync is enabled but locked. Unlock sync before importing chats.");
-		}
-		const ok = await syncService.upsertSyncedChat(record);
-		if (!ok) {
-			try {
-				await syncService.deleteSyncedChat(record.id);
-			} catch (cleanupError) {
-				console.warn("addChatRecord cleanup failed for chat id=%s", record.id, cleanupError);
-			}
-			throw new Error("Failed to add synced chat record");
-		}
-		upsertRemoteChat(record);
+	if (savesToCloud()) {
+		const messages = await cloudChats.createChat(record);
+		loadedMessages.set(record.id, { messages, older: null });
+		syncedChats.set(record.id, { ...record, content: [] });
 	} else {
-		await db.chats.put(record);
+		await localChats.putChats([record]);
 	}
+	deletedChatIds.delete(record.id);
+	// New chats should appear at the top when they are created.
 	insertChatEntry(record, "prepend");
 	await reorderChatListInDom();
-	return id;
+	return record.id;
 }
 
-export async function getCurrentChat(dbArg: Db = db) {
-	if (syncService.isOnlineSyncEnabled()) {
-		if (!syncService.isSyncActive()) return null;
-		if (currentChatSnapshot) return cloneChat(currentChatSnapshot);
-		const id = getCurrentChatId();
-		if (!id) return null;
-		const remote = remoteChatsById.get(id) ?? (await syncService.fetchSyncedChatMetadata(id));
-		if (!remote) return null;
-		currentChatSnapshot = cloneChat(remote);
-		upsertRemoteChat(remote);
-		return cloneChat(remote);
-	}
-
+/** The open chat, like getChatById(). */
+export async function getCurrentChat(): Promise<DbChat | null> {
 	const id = getCurrentChatId();
-	if (!id) {
-		return null;
-	}
-	return await dbArg.chats.get(id);
+	return id ? ((await getChatById(id)) ?? null) : null;
 }
 
-export async function deleteAllChats(db: Db) {
-	if (syncService.isOnlineSyncEnabled()) {
-		if (!syncService.isSyncActive()) {
-			throw new Error("Cloud sync is enabled but locked. Unlock sync before deleting chats.");
-		}
-		const chats = await getAllChats(db);
+export async function deleteAllChats(): Promise<void> {
+	if (savesToCloud()) {
+		const chats = await cloudChats.listChats();
+		if (!chats) throw new Error("Failed to read your cloud chats.");
 		for (const chat of chats) {
-			await syncService.deleteSyncedChat(chat.id);
+			await cloudChats.deleteChat(chat.id);
+			deletedChatIds.add(chat.id);
 		}
-		remoteChatsById.clear();
-		currentChatSnapshot = null;
+		syncedChats.clear();
 	} else {
-		await db.chats.clear();
+		const chats = await localChats.listChats();
+		await localChats.deleteAllChats();
+		for (const chat of chats) deletedChatIds.add(chat.id);
 	}
+	loadedMessages.clear();
 
 	await pinningService.clearChatPins();
 
@@ -1037,20 +888,17 @@ export async function deleteAllChats(db: Db) {
 	newChat();
 }
 
-export async function deleteChat(id: string, db: Db) {
-	if (syncService.isOnlineSyncEnabled()) {
-		if (!syncService.isSyncActive()) {
-			throw new Error("Cloud sync is enabled but locked. Unlock sync before deleting chats.");
+export async function deleteChat(id: string): Promise<void> {
+	await enqueueChatWrite(id, async () => {
+		if (savesToCloud()) {
+			await cloudChats.deleteChat(id);
+			syncedChats.delete(id);
+		} else {
+			await localChats.deleteChat(id);
 		}
-		const deleted = await syncService.deleteSyncedChat(id);
-		if (!deleted) {
-			throw new Error(`Failed to delete synced chat ${id}`);
-		}
-		remoteChatsById.delete(id);
-		if (currentChatSnapshot?.id === id) currentChatSnapshot = null;
-	} else {
-		await db.chats.delete(id);
-	}
+		loadedMessages.delete(id);
+		deletedChatIds.add(id);
+	});
 
 	await pinningService.removeChatPin(id);
 
@@ -1087,15 +935,7 @@ export function newChat() {
 	messageContainer.innerHTML = "";
 	document.querySelector("#chat-title")!.textContent = "";
 
-	// Reset pagination state
-	currentChatIdState = null;
-	currentChatMessages = [];
-	loadedStartIndex = 0;
-	loadedEndIndex = 0;
-	isLoadingOlder = false;
-	hasMoreOlder = false;
-	currentChatSnapshot = null;
-	remoteWindowStartIndex = 0;
+	forgetOpenChat();
 	resetChatLoadingFeedback();
 
 	// Uncheck current chat selection
@@ -1110,86 +950,72 @@ export function newChat() {
 	dispatchAppEvent("chat-loaded", { chat: null });
 }
 
-export async function saveChat(chat: DbChat): Promise<void> {
-	await enqueueChatWrite(chat.id, async () => {
-		await persistChatWithinQueue(chat);
-	});
+/** Stops tracking the open chat's messages. Synced ones stay in memory, since reading them again means a download. */
+function forgetOpenChat(): void {
+	if (currentChatIdState && !syncService.isOnlineSyncEnabled()) loadedMessages.delete(currentChatIdState);
+	currentChatIdState = null;
+	oldestShownId = null;
+	isLoadingOlder = false;
 }
 
+/**
+ * A chat with the messages that are at hand: all of them on this device, but of a synced chat only those already
+ * loaded. Use getChatWithMessages() for anything that depends on the whole chat.
+ */
 export async function getChatById(id: string): Promise<DbChat | undefined> {
-	if (syncService.isOnlineSyncEnabled()) {
-		if (!syncService.isSyncActive()) return undefined;
-		if (currentChatSnapshot?.id === id) {
-			const richestCurrent = pickRicherChatSnapshot(currentChatSnapshot, remoteChatsById.get(id));
-			if (richestCurrent) {
-				return cloneChat(richestCurrent);
-			}
+	if (!syncService.isOnlineSyncEnabled()) return await localChats.getChat(id);
+	if (!syncService.isSyncActive()) return undefined;
+	const chat = await getSyncedChat(id);
+	return chat ? { ...chat, content: getLoadedMessages(id) } : undefined;
+}
+
+/** The messages of a chat that are in memory: those of the open chat, as last saved. */
+export function getLoadedMessages(id: string | null): ChatMessage[] {
+	return loadedMessages.get(id ?? "")?.messages ?? [];
+}
+
+/** A chat with all of its messages, downloading any that are missing. Waits for changes that are being saved. */
+export async function getChatWithMessages(id: string): Promise<DbChat | undefined> {
+	return await enqueueChatWrite(id, async () => {
+		if (deletedChatIds.has(id)) return undefined;
+		if (syncService.isOnlineSyncEnabled() && syncService.isSyncActive()) {
+			const loaded = loadedMessages.get(id);
+			if (!loaded || loaded.older) await loadOlderSyncedMessages(id);
 		}
-		const cached = remoteChatsById.get(id);
-		if (cached) return cloneChat(cached);
-
-		const remote = await syncService.fetchSyncedChatMetadata(id);
-		if (!remote) return undefined;
-		upsertRemoteChat(remote);
-		return cloneChat(remote);
-	}
-
-	return db.chats.get(id);
-}
-
-export async function replaceCurrentChatMessages(messages: Message[]): Promise<void> {
-	if (!currentChatSnapshot) return;
-	currentChatMessages = cloneChatContent(messages);
-	loadedStartIndex = 0;
-	loadedEndIndex = currentChatMessages.length;
-	hasMoreOlder = false;
-	isRemotePagedMode = false;
-	remoteOldestLoadedIndex = 0;
-	remoteWindowStartIndex = 0;
-
-	currentChatSnapshot = {
-		...currentChatSnapshot,
-		content: cloneChatContent(currentChatMessages)
-	};
-	upsertRemoteChat(currentChatSnapshot);
-	syncAllChatGenerationIndicators();
-}
-
-export function replaceCachedChatMessages(chatId: string, messages: Message[]): void {
-	const cached = remoteChatsById.get(chatId);
-	if (!cached) return;
-
-	remoteChatsById.set(chatId, {
-		...cached,
-		content: cloneChatContent(messages)
+		return await getChatById(id);
 	});
 }
 
-async function renderMessagesSlice(
-	start: number,
-	end: number,
+/** Downloads messages before the ones that are loaded, or the latest when none are. Must run in the chat's queue. */
+async function loadOlderSyncedMessages(id: string, limit?: number, signal?: AbortSignal): Promise<void> {
+	const loaded = loadedMessages.get(id);
+	const { messages, older } = await cloudChats.loadMessages(id, {
+		before: loaded?.older ?? undefined,
+		limit,
+		signal
+	});
+	loadedMessages.set(id, { messages: [...messages, ...(loaded?.messages ?? [])], older });
+}
+
+async function renderMessages(
+	messages: ChatMessage[],
 	prepend: boolean,
 	isCurrentLoad: () => boolean = () => true
-) {
+): Promise<void> {
 	if (!messageContainer) {
-		console.error("Message container not found while rendering messages slice");
+		console.error("Message container not found while rendering messages");
 		return;
 	}
-
-	if (!isCurrentLoad()) {
-		return;
-	}
-
-	const slice = currentChatMessages.slice(start, end);
-	if (slice.length === 0) {
+	if (!isCurrentLoad() || messages.length === 0) {
 		return;
 	}
 	const scrollContainer = document.querySelector<HTMLDivElement>(scrollableChatContainerSelector);
 	const previousScrollHeight = scrollContainer?.scrollHeight ?? 0;
 	const previousScrollTop = scrollContainer?.scrollTop ?? 0;
-	const absoluteBase = isRemotePagedMode ? remoteWindowStartIndex : 0;
+	// Personas' markers have nothing to show.
+	const slice = messages.filter((message) => !message.hidden || isSkipTurnMarker(message));
 
-	const appendToRoundContainer = (target: DocumentFragment | HTMLElement, msg: Message, element: HTMLElement) => {
+	const appendToRoundContainer = (target: DocumentFragment | HTMLElement, msg: ChatMessage, element: HTMLElement) => {
 		const lastBlock = target.lastElementChild as HTMLElement | null;
 		const currentRoundIndex = msg.roundIndex;
 
@@ -1223,8 +1049,7 @@ async function renderMessagesSlice(
 			}
 
 			const msg = slice[i];
-			const chatIndex = absoluteBase + start + i;
-			const element = await messageElement(msg, chatIndex);
+			const element = await messageElement(msg);
 
 			if (!isCurrentLoad()) {
 				return;
@@ -1245,8 +1070,7 @@ async function renderMessagesSlice(
 				return;
 			}
 			const msg = slice[i];
-			const chatIndex = absoluteBase + start + i;
-			const element = await messageElement(msg, chatIndex);
+			const element = await messageElement(msg);
 
 			appendToRoundContainer(fragment, msg, element);
 		}
@@ -1305,13 +1129,13 @@ function attachScrollListener() {
 
 	const onScroll = () =>
 		void (async () => {
-			if (!hasMoreOlder || isLoadingOlder) {
+			if (isLoadingOlder || !hasOlderMessages()) {
 				return;
 			}
 			// When the user scrolls near the top of the scrollable container, load older messages
 			const threshold = 200; // px
 			if (scrollContainer.scrollTop <= threshold) {
-				await loadOlderMessages();
+				await showOlderMessages(PAGE_SIZE);
 			}
 		})();
 
@@ -1319,87 +1143,61 @@ function attachScrollListener() {
 	scrollListenerAttached = true;
 }
 
-async function loadOlderMessages() {
-	if (isLoadingOlder) return;
+/** How many loaded messages are not on the page yet. */
+function countUnshownMessages(): number {
+	const messages = getLoadedMessages(currentChatIdState);
+	const oldest = messages.find((message) => message.id === oldestShownId);
+	if (oldest) return messages.indexOf(oldest);
+	// The first message shown was deleted. Whatever is still on the page follows the ones that are not.
+	const shown = messages.findIndex((message) => findMessageElement(message.id));
+	return shown < 0 ? 0 : shown;
+}
+
+function hasOlderMessages(): boolean {
+	return !!loadedMessages.get(currentChatIdState ?? "")?.older || countUnshownMessages() > 0;
+}
+
+/** Adds up to `count` older messages to the top of the page, downloading them first where needed. */
+async function showOlderMessages(count: number): Promise<void> {
+	const chatId = currentChatIdState;
+	if (isLoadingOlder || !chatId) return;
 	isLoadingOlder = true;
-	const loadChatId = currentChatIdState;
 	const signal = activeChatLoadAbortController?.signal;
+	const loadToken = activeChatLoadToken;
+	const isCurrent = () => activeChatLoadToken === loadToken;
 
 	try {
-		if (isRemotePagedMode && currentChatIdState) {
-			let fetchedThisPass = 0;
-
-			while (currentChatIdState === loadChatId && hasMoreOlder && fetchedThisPass < PAGE_SIZE) {
-				const remaining = PAGE_SIZE - fetchedThisPass;
-				const nextBatchSize = Math.min(REMOTE_INITIAL_BATCH_SIZE, remaining);
-
-				const window = await syncService.hydrateOlderChatMessagesWindow(
-					currentChatIdState,
-					remoteOldestLoadedIndex,
-					nextBatchSize,
-					{ signal }
-				);
-
-				if (currentChatIdState !== loadChatId) {
-					return;
-				}
-				if (!window || window.messages.length === 0) {
-					hasMoreOlder = false;
-					break;
-				}
-
-				currentChatMessages = [...window.messages, ...currentChatMessages];
-				if (currentChatSnapshot) {
-					currentChatSnapshot = {
-						...currentChatSnapshot,
-						content: cloneChatContent(currentChatMessages)
-					};
-					upsertRemoteChat(currentChatSnapshot);
-				}
-
-				remoteWindowStartIndex = window.startIndex;
-				await renderMessagesSlice(0, window.messages.length, true, () => currentChatIdState === loadChatId);
-				if (currentChatIdState !== loadChatId) {
-					return;
-				}
-
-				remoteOldestLoadedIndex = window.startIndex;
-				hasMoreOlder = window.hasMoreOlder;
-				loadedStartIndex = 0;
-				loadedEndIndex = currentChatMessages.length;
-				fetchedThisPass += window.messages.length;
+		let remaining = count;
+		while (isCurrent() && remaining > 0 && hasOlderMessages()) {
+			if (countUnshownMessages() === 0) {
+				const size = Math.min(REMOTE_BATCH_SIZE, remaining);
+				await enqueueChatWrite(chatId, async () => {
+					// Something else may have loaded the whole chat meanwhile.
+					if (isCurrent() && countUnshownMessages() === 0 && loadedMessages.get(chatId)?.older) {
+						await loadOlderSyncedMessages(chatId, size, signal);
+					}
+				});
+				if (!isCurrent()) return;
 			}
-
-			return;
+			const end = countUnshownMessages();
+			if (end === 0) continue;
+			const batch = loadedMessages.get(chatId)!.messages.slice(Math.max(0, end - remaining), end);
+			oldestShownId = batch[0].id;
+			await renderMessages(batch, true, isCurrent);
+			remaining -= batch.length;
 		}
-
-		const nextStart = Math.max(0, loadedStartIndex - PAGE_SIZE);
-		if (nextStart === loadedStartIndex) {
-			hasMoreOlder = false;
-			return;
-		}
-
-		await renderMessagesSlice(nextStart, loadedStartIndex, true, () => currentChatIdState === loadChatId);
-		if (currentChatIdState !== loadChatId) {
-			return;
-		}
-		loadedStartIndex = nextStart;
-		hasMoreOlder = loadedStartIndex > 0;
 	} catch (error) {
-		if (error instanceof DOMException && error.name === "AbortError") {
-			return;
-		}
+		if (error instanceof DOMException && error.name === "AbortError") return;
 		console.error("Failed to load older messages", error);
 	} finally {
-		isLoadingOlder = false;
+		if (isCurrent()) isLoadingOlder = false;
 	}
 }
 
-export async function loadChat(chatID: string, dbArg: Db = db) {
+export async function loadChat(chatID: string): Promise<DbChat | null | undefined> {
 	const chatLoadRequest = beginChatLoadRequest();
 	beginChatLoadingFeedback();
-	const previousChatId = currentChatIdState;
-	const shouldResetComposerState = previousChatId !== chatID;
+	const shouldResetComposerState = currentChatIdState !== chatID;
 
 	try {
 		if (!chatID || !messageContainer) {
@@ -1407,29 +1205,46 @@ export async function loadChat(chatID: string, dbArg: Db = db) {
 			throw new Error("Chat ID is null or message container not found");
 		}
 
-		if (!chatLoadRequest.isCurrent()) {
-			return null;
-		}
-
-		// Reset state for new chat
+		forgetOpenChat();
 		currentChatIdState = chatID;
-		currentChatMessages = [];
-		loadedStartIndex = 0;
-		loadedEndIndex = 0;
-		isLoadingOlder = false;
-		hasMoreOlder = false;
-		isRemotePagedMode = false;
-		remoteOldestLoadedIndex = 0;
-		remoteWindowStartIndex = 0;
 
 		if (shouldResetComposerState) {
 			dispatchComposerStateReset("chat-switch", chatID);
 		}
 
 		messageContainer.innerHTML = ""; // Clear existing messages
-		const chat = syncService.isOnlineSyncEnabled()
-			? (remoteChatsById.get(chatID) ?? (await syncService.fetchSyncedChatMetadata(chatID)))
-			: await dbArg.chats.get(chatID);
+		const isSynced = syncService.isOnlineSyncEnabled();
+		// Known before its messages have arrived.
+		document.querySelector("#chat-title")!.textContent = syncedChats.get(chatID)?.title ?? "";
+		if (isSynced && !syncService.isSyncActive()) {
+			document.querySelector("#chat-title")!.textContent = "";
+			return null;
+		}
+
+		const chat = await enqueueChatWrite(chatID, async (): Promise<DbChat | null> => {
+			if (!isSynced) {
+				const stored = await localChats.getChat(chatID);
+				if (stored && chatLoadRequest.isCurrent()) {
+					loadedMessages.set(chatID, { messages: stored.content, older: null });
+				}
+				return stored ?? null;
+			}
+			try {
+				// Read again even when loaded before: another device may have changed the chat since.
+				const details = await cloudChats.getChat(chatID);
+				if (!details) return null;
+				syncedChats.set(chatID, details);
+				const latest = await cloudChats.loadMessages(chatID, {
+					limit: REMOTE_BATCH_SIZE,
+					signal: chatLoadRequest.signal
+				});
+				loadedMessages.set(chatID, latest);
+			} catch (error) {
+				if (!chatLoadRequest.isCurrent() || !loadedMessages.has(chatID)) throw error;
+				console.error("Showing a chat as it was last loaded", error);
+			}
+			return (await getChatById(chatID)) ?? null;
+		});
 		if (!chatLoadRequest.isCurrent()) {
 			return null;
 		}
@@ -1438,133 +1253,20 @@ export async function loadChat(chatID: string, dbArg: Db = db) {
 			document.querySelector("#chat-title")!.textContent = "";
 			return null;
 		}
-
 		document.querySelector("#chat-title")!.textContent = chat.title || "";
-		const richestKnownChat = pickRicherChatSnapshot(chat, remoteChatsById.get(chatID));
-		currentChatSnapshot = cloneChat(richestKnownChat ?? chat);
 
-		if (syncService.isOnlineSyncEnabled()) {
-			if (!syncService.isSyncActive()) {
-				document.querySelector("#chat-title")!.textContent = "";
-				return null;
-			}
-			const latestWindow = await syncService.hydrateLatestChatMessagesWindow(chatID, REMOTE_INITIAL_BATCH_SIZE, {
-				signal: chatLoadRequest.signal
-			});
-			if (!chatLoadRequest.isCurrent()) {
-				return null;
-			}
-			if (latestWindow) {
-				isRemotePagedMode = true;
-				remoteOldestLoadedIndex = latestWindow.startIndex;
-				remoteWindowStartIndex = latestWindow.startIndex;
-				currentChatMessages = latestWindow.messages;
-				currentChatSnapshot = {
-					...chat,
-					content: cloneChatContent(currentChatMessages)
-				};
-				upsertRemoteChat(currentChatSnapshot);
-				loadedStartIndex = 0;
-				loadedEndIndex = currentChatMessages.length;
-				hasMoreOlder = latestWindow.hasMoreOlder;
-
-				if (loadedEndIndex > 0) {
-					await renderMessagesSlice(loadedStartIndex, loadedEndIndex, false, chatLoadRequest.isCurrent);
-				}
-				if (!chatLoadRequest.isCurrent()) {
-					return null;
-				}
-
-				settleChatScrollToBottom(chatLoadRequest.isCurrent);
-
-				void (async () => {
-					if (isLoadingOlder) return;
-					isLoadingOlder = true;
-
-					try {
-						while (chatLoadRequest.isCurrent() && hasMoreOlder && currentChatMessages.length < PAGE_SIZE) {
-							const remaining = PAGE_SIZE - currentChatMessages.length;
-							const nextBatchSize = Math.min(REMOTE_INITIAL_BATCH_SIZE, remaining);
-							const olderWindow = await syncService.hydrateOlderChatMessagesWindow(
-								chatID,
-								remoteOldestLoadedIndex,
-								nextBatchSize,
-								{ signal: chatLoadRequest.signal }
-							);
-
-							if (!chatLoadRequest.isCurrent()) {
-								return;
-							}
-
-							if (!olderWindow || olderWindow.messages.length === 0) {
-								hasMoreOlder = false;
-								break;
-							}
-
-							currentChatMessages = [...olderWindow.messages, ...currentChatMessages];
-							remoteWindowStartIndex = olderWindow.startIndex;
-							remoteOldestLoadedIndex = olderWindow.startIndex;
-							loadedStartIndex = 0;
-							loadedEndIndex = currentChatMessages.length;
-							hasMoreOlder = olderWindow.hasMoreOlder;
-
-							currentChatSnapshot = {
-								...chat,
-								content: cloneChatContent(currentChatMessages)
-							};
-							upsertRemoteChat(currentChatSnapshot);
-
-							await renderMessagesSlice(0, olderWindow.messages.length, true, chatLoadRequest.isCurrent);
-						}
-					} catch (error) {
-						if (error instanceof DOMException && error.name === "AbortError") {
-							return;
-						}
-						console.error("Failed to prefetch older messages", error);
-					} finally {
-						isLoadingOlder = false;
-					}
-				})();
-
-				if (!chatLoadRequest.isCurrent()) {
-					return null;
-				}
-
-				attachScrollListener();
-				const loadedChat = {
-					...chat,
-					content: currentChatMessages
-				};
-				dispatchAppEvent("chat-loaded", { chat: loadedChat });
-				return chat;
-			}
-		}
-
-		currentChatMessages = chat.content || [];
-		currentChatSnapshot = {
-			...chat,
-			content: cloneChatContent(currentChatMessages)
-		};
-
-		const total = currentChatMessages.length;
-		if (total === 0) {
-			//dispatch event even for empty chats so UI can update
-			dispatchAppEvent("chat-loaded", { chat });
-			return chat;
-		}
-
-		loadedEndIndex = total;
-		loadedStartIndex = Math.max(0, total - PAGE_SIZE);
-		hasMoreOlder = loadedStartIndex > 0;
-
-		await renderMessagesSlice(loadedStartIndex, loadedEndIndex, false, chatLoadRequest.isCurrent);
+		const latest = chat.content.slice(-PAGE_SIZE);
+		oldestShownId = latest[0]?.id ?? null;
+		await renderMessages(latest, false, chatLoadRequest.isCurrent);
 		if (!chatLoadRequest.isCurrent()) {
 			return null;
 		}
-		settleChatScrollToBottom(chatLoadRequest.isCurrent);
+		if (latest.length > 0) settleChatScrollToBottom(chatLoadRequest.isCurrent);
 		attachScrollListener();
-		dispatchAppEvent("chat-loaded", { chat });
+		if (latest.length < PAGE_SIZE) void showOlderMessages(PAGE_SIZE - latest.length);
 
+		// Dispatched for empty chats too, so the UI can update.
+		dispatchAppEvent("chat-loaded", { chat });
 		return chat;
 	} catch (error) {
 		if (error instanceof DOMException && error.name === "AbortError") {
@@ -1581,32 +1283,21 @@ export async function loadChat(chatID: string, dbArg: Db = db) {
 	}
 }
 
-/** All chats, or null when synced chats could not be read; the remote cache is only replaced by a successful read. */
-async function readAllChats(db: Db): Promise<DbChat[] | null> {
-	if (syncService.isOnlineSyncEnabled()) {
-		if (!syncService.isSyncActive()) return [];
-		const remoteChats = await syncService.fetchSyncedChatsMetadata();
-		if (!remoteChats) return null;
-		cacheRemoteChats(remoteChats);
-		return remoteChats;
-	}
-	return await db.chats.orderBy("timestamp").toArray();
-}
-
-export async function getAllChats(db: Db): Promise<DbChat[]> {
-	return (await readAllChats(db)) ?? [];
+/** All chats, or null when synced chats could not be read; the known ones are only replaced by a successful read. */
+async function readAllChats(): Promise<DbChat[] | null> {
+	if (!syncService.isOnlineSyncEnabled()) return await localChats.listChats();
+	if (!syncService.isSyncActive()) return [];
+	const chats = await cloudChats.listChats();
+	if (!chats) return null;
+	syncedChats.clear();
+	for (const chat of chats) syncedChats.set(chat.id, chat);
+	return chats;
 }
 
 /** Returns whether the new title was saved. */
 export async function editChat(id: string, title: string): Promise<boolean> {
-	const didUpdate = await mutateChat(id, (chat) => {
-		chat.title = title;
-		return true;
-	});
-	if (!didUpdate) return false;
-
-	// Resort entries in place to reflect updated title without full reload
-	void reorderChatListInDom();
+	if (!(await getChatById(id))) return false;
+	await changeChat(id, { details: { title } });
 	return true;
 }
 
@@ -1636,21 +1327,7 @@ export async function exportChat(id: string): Promise<void> {
 		if (syncEnabled) {
 			// Unsynced local edits would otherwise be missing from a file that looks complete.
 			assertCloudExportReady();
-			const syncedMessages = await syncService.fetchAllSyncedChatMessages(chat.id);
-			if (syncedMessages === null) {
-				toastService.danger({
-					title: "Export Failed",
-					text: "Failed to fetch chat messages from cloud sync."
-				});
-				return;
-			}
-			if (!syncService.isChatSnapshotFullyHydrated(chat.id, syncedMessages.length)) {
-				throw new Error("Failed to read this chat's complete message history.");
-			}
-			chatForExport = {
-				...chat,
-				content: await syncService.materializeMessagesForPortableExport(syncedMessages)
-			};
+			chatForExport = { ...chat, content: await cloudChats.loadCompleteMessages(chat.id, { media: true }) };
 		}
 
 		// Uses the takeout format so the file embeds media bytes: synced media is otherwise only a reference
@@ -1660,7 +1337,7 @@ export async function exportChat(id: string): Promise<void> {
 		exportedTakeout = await createTakeoutDocument({
 			source: syncEnabled ? "cloud" : "local",
 			categories: ["chats", "media"],
-			chats: [portableChat as DbChat],
+			chats: [portableChat],
 			personas: [],
 			settings: {}
 		});
@@ -1704,112 +1381,4 @@ export async function exportChat(id: string): Promise<void> {
 		title: "Chat exported",
 		text: `Exported \"${chatForExport.title || "chat"}\".`
 	});
-}
-
-export async function exportAllChats(): Promise<void> {
-	if (syncService.isOnlineSyncEnabled() && !syncService.isSyncActive()) {
-		toastService.danger({
-			title: "Export unavailable",
-			text: "Unlock cloud sync before exporting chats."
-		});
-		return;
-	}
-
-	const chats = await getAllChats(db);
-
-	const chatsForExport: DbChat[] = [];
-	for (const chat of chats) {
-		if (syncService.isOnlineSyncEnabled()) {
-			const syncedMessages = await syncService.fetchAllSyncedChatMessages(chat.id);
-			if (syncedMessages === null) {
-				toastService.danger({
-					title: "Export Failed",
-					text: `Failed to fetch messages for chat \"${chat.title || chat.id}\".`
-				});
-				return;
-			}
-			chatsForExport.push({
-				...chat,
-				content: syncedMessages
-			});
-			continue;
-		}
-
-		chatsForExport.push(chat);
-	}
-
-	//we remove the id
-	const blob = new Blob(
-		[
-			JSON.stringify(
-				chatsForExport.map(({ id: _id, ...rest }) => rest),
-				null,
-				2
-			)
-		],
-		{ type: "application/json" }
-	);
-	const url = URL.createObjectURL(blob);
-	const a = document.createElement("a");
-	a.href = url;
-	a.download = "chats.json";
-	document.body.appendChild(a);
-	a.click();
-	document.body.removeChild(a);
-	URL.revokeObjectURL(url);
-
-	toastService.info({
-		title: "Chats exported",
-		text: `Exported ${chatsForExport.length} chat${chatsForExport.length === 1 ? "" : "s"}.`
-	});
-}
-
-export async function importChats(files: FileList): Promise<void> {
-	if (!files || files.length === 0) return;
-
-	if (syncService.isOnlineSyncEnabled() && !syncService.isSyncActive()) {
-		toastService.danger({
-			title: "Import unavailable",
-			text: "Unlock cloud sync before importing chats."
-		});
-		return;
-	}
-
-	try {
-		const allChatsToImport: Chat[] = [];
-
-		for (const file of Array.from(files)) {
-			const content = await file.text();
-			const chatOrChats = JSON.parse(content);
-			const chats: Chat[] = Array.isArray(chatOrChats) ? chatOrChats : [chatOrChats];
-			allChatsToImport.push(...chats);
-		}
-
-		for (const chat of allChatsToImport) {
-			await addChatRecord(chat);
-		}
-
-		await initialize();
-
-		toastService.info({
-			title: "Chats imported",
-			text: `Imported ${allChatsToImport.length} chat${allChatsToImport.length === 1 ? "" : "s"}.`
-		});
-	} catch (error) {
-		console.error("Error importing chats:", error);
-		toastService.danger({
-			title: "Import Failed",
-			text: "Failed to import chats. Please ensure the file is in the correct format."
-		});
-	}
-}
-
-export async function moveChatDomEntryToTop(id: string) {
-	const identifier = "chat" + id;
-	const radioButton = document.querySelector<HTMLInputElement>(`input[value='${identifier}']`);
-	const label = document.querySelector<HTMLLabelElement>(`label[for='${identifier}']`);
-	if (radioButton && label && chatHistorySection) {
-		chatHistorySection.prepend(label);
-		chatHistorySection.prepend(radioButton);
-	}
 }

@@ -2,12 +2,13 @@
  * Turns stored messages into what a model is sent, and holds the small DOM helpers replies are rendered with.
  */
 
+import type { ChatMessage, ImagePart, TextPart } from "../types/ChatMessage";
 import type { RequestMessage, RequestPart } from "../types/Generate";
-import type { Message } from "../types/Message";
 import { isOpenRouterModel } from "../types/Models";
-import { resolveAttachmentFile, resolveGeneratedImageSrc, resolveThoughtSignature } from "./blobResolver";
+import { loadFile, loadImageData, loadSignature } from "./blobResolver";
 import { maybePrefixSpeaker } from "./chatHistory";
 import * as helpers from "./helpers";
+import type { NewMessage } from "./messageContent";
 
 // ================================================================================
 // REQUEST HISTORY
@@ -17,47 +18,36 @@ import * as helpers from "./helpers";
  * What a model is sent of one stored message, or null when nothing of it is. Reasoning is left out: no provider wants
  * it back. In group chats, `speaker` says who wrote the message.
  */
-export async function toRequestMessage(message: Message, speaker?: string): Promise<RequestMessage | null> {
+export async function toRequestMessage(message: ChatMessage, speaker?: string): Promise<RequestMessage | null> {
 	// Signatures of models reached through OpenRouter are in a format Google rejects.
-	const isSignedByGoogle = message.role === "model" && !isOpenRouterModel(message.originModel || "");
+	const isSignedByGoogle = message.role === "assistant" && !isOpenRouterModel(message.originModel || "");
+	const signed = async (part: TextPart | ImagePart) => {
+		const signature = isSignedByGoogle ? await loadSignature(part.signature) : undefined;
+		return signature ? { signature } : {};
+	};
 	const content: RequestPart[] = [];
 
-	for (const part of message.parts) {
-		if (part.thought) continue;
-		const text = part.text || "";
-		if (text.trim()) {
+	for (const part of message.content) {
+		if (part.type === "text" && part.text.trim()) {
 			const isFirstText = !content.some((other) => other.type === "text");
-			const signature = isSignedByGoogle ? await resolveThoughtSignature(part) : undefined;
-			content.push({
-				type: "text",
-				text: speaker && isFirstText ? maybePrefixSpeaker(text, speaker) : text,
-				...(signature ? { signature } : {})
-			});
-		}
-		for (const attachment of Array.from(part.attachments ?? [])) {
-			const file = await resolveAttachmentFile(attachment);
-			const data = await helpers.fileToBase64(file);
+			const text = speaker && isFirstText ? maybePrefixSpeaker(part.text, speaker) : part.text;
+			content.push({ type: "text", text, ...(await signed(part)) });
+		} else if (part.type === "image" && !part.fromReasoning) {
+			const data = await loadImageData(part);
+			if (data) content.push({ type: "image", mimeType: part.mimeType, data, ...(await signed(part)) });
+		} else if (part.type === "file") {
+			const file = await loadFile(part);
+			const data = file && (await helpers.fileToBase64(file));
 			if (!data) continue;
-			const mimeType = file.type || "application/octet-stream";
 			content.push(
-				mimeType.startsWith("image/")
-					? { type: "image", mimeType, data }
-					: { type: "file", mimeType, data, name: file.name }
+				part.mimeType.startsWith("image/")
+					? { type: "image", mimeType: part.mimeType, data }
+					: { type: "file", mimeType: part.mimeType, data, name: part.name }
 			);
 		}
 	}
 
-	for (const image of message.generatedImages ?? []) {
-		if (image.thought) continue;
-		const src = await resolveGeneratedImageSrc(image);
-		const data = src.slice(src.indexOf(",") + 1);
-		if (!data) continue;
-		const signature = isSignedByGoogle ? await resolveThoughtSignature(image) : undefined;
-		content.push({ type: "image", mimeType: image.mimeType, data, ...(signature ? { signature } : {}) });
-	}
-
-	if (content.length === 0) return null;
-	return { role: message.role === "user" ? "user" : "assistant", content: withSignaturesSentOnce(content) };
+	return content.length > 0 ? { role: message.role, content: withSignaturesSentOnce(content) } : null;
 }
 
 /** Messages saved up to v1.8.19 can carry a copy of the reply's signature on an earlier part than the one it covers. */
@@ -181,10 +171,10 @@ const ERROR_MESSAGES: Record<ErrorMessageType, string> = {
 /**
  * Creates an error message for the given error type.
  */
-export function createErrorMessage(type: ErrorMessageType, personalityId: string): Message {
+export function createErrorMessage(type: ErrorMessageType, personalityId: string): NewMessage {
 	return {
-		role: "model",
-		parts: [{ text: ERROR_MESSAGES[type] }],
+		role: "assistant",
+		content: [{ type: "text", text: ERROR_MESSAGES[type] }],
 		personalityid: personalityId
 	};
 }

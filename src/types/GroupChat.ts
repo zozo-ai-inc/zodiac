@@ -4,7 +4,7 @@
 
 import type { DbChat } from "./Chat";
 import type { getSettings } from "../services/Settings.service";
-import type { Message } from "./Message";
+import type { ChatMessage } from "./ChatMessage";
 
 /**
  * Participant persona data used in group chats.
@@ -59,8 +59,7 @@ export interface RpgContext {
 	chatId: string;
 	workingChat: DbChat;
 	currentRoundIndex: number;
-	rootUserMessageIndex?: number;
-	rootUserMessageRef?: Message;
+	rootUserMessage?: ChatMessage;
 
 	// Group chat config
 	turnOrder: string[];

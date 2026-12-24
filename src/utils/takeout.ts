@@ -11,7 +11,7 @@
  * Frozen exports from older versions live in tests/fixtures/takeout/ and must keep importing.
  * Add one there whenever the format or its settings change.
  */
-import { v4 as uuidv4 } from "uuid";
+import { v4 as uuidv4, validate as isUuid } from "uuid";
 import { APP_VERSION } from "../constants/App";
 import {
 	DEFAULT_TAKEOUT_CATEGORIES,
@@ -21,28 +21,33 @@ import {
 	TAKEOUT_SETTING_KEYS
 } from "../constants/Takeout";
 import { SETTINGS_STORAGE_KEYS } from "../constants/SettingsStorageKeys";
-import type { DbChat } from "../types/Chat";
-import type { Message } from "../types/Message";
+import { isBlobReference } from "../types/BlobReference";
+import type { Chat, DbChat } from "../types/Chat";
+import type { ChatMessage } from "../types/ChatMessage";
 import type { DbPersonality, Personality } from "../types/Personality";
 import type {
+	ImportedChat,
+	ImportPayload,
 	ParsedTakeout,
 	TakeoutCategory,
 	TakeoutChat,
 	TakeoutConflictResolution,
 	TakeoutDocument,
 	TakeoutImportPlan,
-	TakeoutMessage,
 	TakeoutMissingMedia,
 	TakeoutPayload,
 	TakeoutSource
 } from "../types/Takeout";
+import { base64Size } from "./messageContent";
+import { createMessageId, legacyMessageId } from "./messageIds";
+import { messageFromJson, messageToJson } from "./messageJson";
 
 export { DEFAULT_TAKEOUT_CATEGORIES, TAKEOUT_CATEGORIES, TAKEOUT_FORMAT, TAKEOUT_SCHEMA_VERSION };
 
 interface CreateTakeoutDocumentArgs {
 	source: TakeoutSource;
 	categories: readonly TakeoutCategory[];
-	chats: DbChat[];
+	chats: Array<Chat & { id?: string }>;
 	personas: DbPersonality[];
 	settings: Record<string, string>;
 	exportedAt?: string;
@@ -51,7 +56,7 @@ interface CreateTakeoutDocumentArgs {
 
 interface PlanTakeoutImportArgs {
 	payload: {
-		chats?: Array<DbChat | TakeoutChat>;
+		chats?: Array<Omit<ImportedChat, "lostMedia"> & { lostMedia?: number }>;
 		personas?: Array<DbPersonality | (Personality & { id?: string })>;
 		settings?: Record<string, string>;
 	};
@@ -64,107 +69,44 @@ interface PlanTakeoutImportArgs {
 
 const RESERVED_PERSONA_REFERENCES = new Set(["-1", "user", "__narrator__"]);
 
-function fileToBase64(file: File): Promise<string> {
-	return new Promise((resolve, reject) => {
-		const reader = new FileReader();
-		reader.onerror = () => reject(reader.error ?? new Error(`Failed to read attachment ${file.name}`));
-		reader.onload = () => {
-			const result = String(reader.result ?? "");
-			const comma = result.indexOf(",");
-			resolve(comma >= 0 ? result.slice(comma + 1) : result);
-		};
-		reader.readAsDataURL(file);
-	});
-}
-
-function base64ToFile(base64: string, name: string, mimeType: string, lastModified: number): File {
-	const binary = atob(base64);
-	const bytes = new Uint8Array(binary.length);
-	for (let index = 0; index < binary.length; index++) {
-		bytes[index] = binary.charCodeAt(index);
-	}
-	return new File([bytes], name, { type: mimeType, lastModified });
-}
-
-function cloneWithoutRuntimeFields<T extends object>(value: T, runtimeFields: readonly string[]): any {
-	const clone: Record<string, unknown> = {};
-	for (const [key, fieldValue] of Object.entries(value)) {
-		if (!runtimeFields.includes(key) && fieldValue !== undefined) clone[key] = fieldValue;
-	}
-	return clone;
-}
-
 export function describeMediaCount(count: number): string {
 	return count === 1 ? "1 attachment or image" : `${count} attachments or images`;
 }
 
-async function serializeMessage(
-	message: Message,
-	includeMedia: boolean,
-	onMissingMedia: () => void
-): Promise<TakeoutMessage> {
-	const serialized = cloneWithoutRuntimeFields(message, ["parts", "generatedImages"]);
-	const parts = [];
-
-	for (const part of message.parts || []) {
-		const portablePart = cloneWithoutRuntimeFields(part, ["attachments", "_thoughtSignatureRef"]);
-		if (!includeMedia) {
-			delete portablePart.inlineData;
-		} else {
-			// A blob ref with no bytes is media this device doesn't hold, so leaving it out loses nothing here.
-			const attachments = Array.from(part.attachments || []).filter((attachment) => {
-				const unresolved = !!(attachment as File & { _blobRef?: unknown })._blobRef && attachment.size === 0;
-				if (unresolved) onMissingMedia();
-				return !unresolved;
-			});
-			if (attachments.length > 0) {
-				portablePart.attachments = await Promise.all(
-					attachments.map(async (attachment) => ({
-						__takeoutAttachment: true as const,
-						name: attachment.name,
-						mimeType: attachment.type || "application/octet-stream",
-						size: attachment.size,
-						lastModified: attachment.lastModified,
-						base64: await fileToBase64(attachment)
-					}))
-				);
-			}
-		}
-		parts.push(portablePart);
-	}
-
-	serialized.parts = parts;
-	if (includeMedia && Array.isArray(message.generatedImages)) {
-		const images = message.generatedImages.filter((image) => {
-			const unresolved = !!image._blobRef && !image.base64;
-			if (unresolved) onMissingMedia();
-			return !unresolved;
-		});
-		if (images.length > 0) {
-			serialized.generatedImages = images.map((image) =>
-				cloneWithoutRuntimeFields(image, ["_blobRef", "_thoughtSignatureRef"])
-			);
-		}
-	}
-
-	return serialized as TakeoutMessage;
-}
-
 async function serializeChat(
-	chat: DbChat,
+	{ content, lastModified, ...details }: Chat & { id?: string },
 	includeMedia: boolean,
 	missingMedia: TakeoutMissingMedia[]
 ): Promise<TakeoutChat> {
 	let missing = 0;
-	const content = await Promise.all(
-		(chat.content || []).map((message) => serializeMessage(message, includeMedia, () => missing++))
+	const messages = content.map(
+		(message): ChatMessage => ({
+			...message,
+			content: message.content.flatMap((part) => {
+				if (part.type === "file" || part.type === "image") {
+					if (!includeMedia) return [];
+					// Media still referenced here no longer exists in the cloud, so leaving it out loses nothing.
+					if (isBlobReference(part.data)) {
+						missing++;
+						return [];
+					}
+				}
+				if ("signature" in part && isBlobReference(part.signature)) return { ...part, signature: undefined };
+				return part;
+			})
+		})
 	);
-	if (missing > 0) missingMedia.push({ chat: chat.title || chat.id, count: missing });
+	if (missing > 0) missingMedia.push({ chat: details.title || details.id || "", count: missing });
 	return {
-		...cloneWithoutRuntimeFields(chat, ["content", "lastModified"]),
-		id: chat.id,
-		content,
-		lastModified: chat.lastModified ? new Date(chat.lastModified).toISOString() : undefined
+		...details,
+		content: await Promise.all(
+			messages.map(async (message) => ({
+				id: message.id,
+				position: message.position,
+				...(await messageToJson(message))
+			}))
+		),
+		lastModified: lastModified ? new Date(lastModified).toISOString() : undefined
 	};
 }
 
@@ -213,23 +155,28 @@ function countPortableMedia(chats: TakeoutChat[]): {
 	generatedImages: number;
 	mediaBytes: number;
 } {
-	let attachments = 0;
-	let generatedImages = 0;
-	let mediaBytes = 0;
-	for (const chat of chats) {
-		for (const message of chat.content) {
-			generatedImages += message.generatedImages?.length ?? 0;
-			for (const image of message.generatedImages || []) {
-				mediaBytes += Math.floor((image.base64.length * 3) / 4);
-			}
-			for (const part of message.parts) {
-				attachments += part.attachments?.length ?? 0;
-				for (const attachment of part.attachments || []) mediaBytes += attachment.size;
-				if (part.inlineData?.data) mediaBytes += Math.floor((part.inlineData.data.length * 3) / 4);
-			}
-		}
-	}
-	return { attachments, generatedImages, mediaBytes };
+	const parts = chats.flatMap((chat) => chat.content.flatMap((message) => message.content));
+	const files = parts.filter((part) => part.type === "file");
+	const images = parts.filter((part) => part.type === "image");
+	return {
+		attachments: files.length,
+		generatedImages: images.length,
+		mediaBytes: [...files, ...images].reduce(
+			(total, part) => total + (typeof part.data === "string" ? base64Size(part.data) : 0),
+			0
+		)
+	};
+}
+
+/** The same counts for a schema 1 document, whose messages have Gemini's shape. */
+function countOldMedia(chats: any[]): { attachments: number; generatedImages: number } {
+	const messages = chats.flatMap((chat) => chat.content);
+	return {
+		attachments: messages
+			.flatMap((message) => message.parts ?? [])
+			.reduce((total, part) => total + (part.attachments?.length ?? 0), 0),
+		generatedImages: messages.reduce((total, message) => total + (message.generatedImages?.length ?? 0), 0)
+	};
 }
 
 function integrityInput(document: Omit<TakeoutDocument, "integrity">): string {
@@ -304,7 +251,7 @@ function isObject(value: unknown): value is Record<string, any> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isLegacyChat(value: unknown): value is DbChat {
+function isChatLike(value: unknown): value is TakeoutChat {
 	return isObject(value) && typeof value.title === "string" && Array.isArray(value.content);
 }
 
@@ -332,7 +279,7 @@ function validateTakeoutPayload(
 	if (payload.personas !== undefined && !categories.includes("personas")) {
 		throw new Error("Takeout payload contains personas without declaring the personas category.");
 	}
-	if (payload.chats !== undefined && (!Array.isArray(payload.chats) || !payload.chats.every(isLegacyChat))) {
+	if (payload.chats !== undefined && (!Array.isArray(payload.chats) || !payload.chats.every(isChatLike))) {
 		throw new Error("Takeout chats are invalid.");
 	}
 	if (
@@ -354,13 +301,13 @@ function validateTakeoutPayload(
 	}
 }
 
-function withoutUnknownSettings(payload: TakeoutPayload): TakeoutPayload {
+function withoutUnknownSettings<T extends { settings?: Record<string, string> }>(payload: T): T {
 	if (!payload.settings) return payload;
 	const settings = Object.fromEntries(
 		Object.entries(payload.settings).filter(([key]) => takeoutCategoryForSetting(key) !== undefined)
 	);
 	const { settings: _settings, ...rest } = payload;
-	return Object.keys(settings).length > 0 ? { ...rest, settings } : rest;
+	return (Object.keys(settings).length > 0 ? { ...rest, settings } : rest) as T;
 }
 
 // Settings counts are not compared: older exports count settings this version no longer has,
@@ -368,7 +315,7 @@ function withoutUnknownSettings(payload: TakeoutPayload): TakeoutPayload {
 function validateManifestCounts(document: TakeoutDocument): void {
 	const chats = document.payload.chats || [];
 	const personas = document.payload.personas || [];
-	const media = countPortableMedia(chats);
+	const media = document.schemaVersion === 1 ? countOldMedia(chats) : countPortableMedia(chats);
 	const actual = {
 		chats: chats.length,
 		messages: chats.reduce((total, chat) => total + chat.content.length, 0),
@@ -383,6 +330,73 @@ function validateManifestCounts(document: TakeoutDocument): void {
 	}
 }
 
+/**
+ * Reads a chat from a file of any version. References to cloud storage are dropped even when the bytes are there too:
+ * an imported copy would share them with its original, and deleting either chat would destroy them for both.
+ */
+function readImportedChat(raw: any): ImportedChat {
+	let lostMedia = 0;
+	const id = typeof raw.id === "string" && raw.id ? raw.id : undefined;
+	const usedIds = new Set<string>();
+	const content = (raw.content as unknown[]).map((json, index): ChatMessage => {
+		const { id: messageId, position, ...rest } = (isObject(json) ? json : {}) as Record<string, any>;
+		// A file edited by hand can repeat an id, and two messages with the same one would overwrite each other.
+		const isUsable = typeof messageId === "string" && isUuid(messageId) && !usedIds.has(messageId);
+		if (isUsable) usedIds.add(messageId);
+		const message = messageFromJson(
+			isObject(json) ? rest : json,
+			isUsable ? messageId : legacyMessageId(id ?? "", index),
+			typeof position === "number" ? position : index,
+			{ onLostMedia: () => lostMedia++ }
+		);
+		return {
+			...message,
+			content: message.content.flatMap((part) => {
+				if ((part.type === "file" || part.type === "image") && isBlobReference(part.data)) {
+					lostMedia++;
+					return [];
+				}
+				if (!("signature" in part) || !isBlobReference(part.signature)) return part;
+				const { signature: _signature, ...unsigned } = part;
+				return unsigned;
+			})
+		};
+	});
+
+	const timestamp = typeof raw.timestamp === "number" ? raw.timestamp : new Date(raw.timestamp ?? NaN).getTime();
+	const lastModified = new Date(raw.lastModified ?? NaN);
+	return {
+		title: raw.title,
+		...(id ? { id } : {}),
+		timestamp: Number.isFinite(timestamp) ? timestamp : Date.now(),
+		...(Number.isNaN(lastModified.getTime()) ? {} : { lastModified }),
+		...(raw.groupChat ? { groupChat: raw.groupChat } : {}),
+		content,
+		lostMedia
+	};
+}
+
+/** An attachment's size is written next to its bytes, so a file someone edited by hand is caught before importing. */
+function validateAttachmentSizes(chats: any[]): void {
+	for (const message of chats.flatMap((chat) => chat.content)) {
+		const attachments = [
+			...(message?.parts ?? []).flatMap((part: any) => part?.attachments ?? []),
+			...(message?.content ?? []).filter((part: any) => part?.type === "file")
+		];
+		for (const { name, size, base64, data } of attachments) {
+			const bytes = base64 ?? data;
+			if (base64Size(typeof bytes === "string" ? bytes : "") !== size) {
+				throw new Error(`Takeout attachment size mismatch for “${name}”.`);
+			}
+		}
+	}
+}
+
+const readImportedPayload = ({ chats, ...payload }: TakeoutPayload): ImportPayload => ({
+	...payload,
+	...(chats ? { chats: chats.map(readImportedChat) } : {})
+});
+
 export async function parseImportText(text: string, _fileName = "takeout.json"): Promise<ParsedTakeout> {
 	let parsed: unknown;
 	try {
@@ -392,7 +406,7 @@ export async function parseImportText(text: string, _fileName = "takeout.json"):
 	}
 
 	if (isObject(parsed) && parsed.format === TAKEOUT_FORMAT) {
-		if (parsed.schemaVersion !== TAKEOUT_SCHEMA_VERSION) {
+		if (parsed.schemaVersion !== 1 && parsed.schemaVersion !== TAKEOUT_SCHEMA_VERSION) {
 			throw new Error(`Unsupported takeout schema version: ${String(parsed.schemaVersion)}.`);
 		}
 		if (!isObject(parsed.manifest) || !isObject(parsed.integrity)) {
@@ -425,18 +439,19 @@ export async function parseImportText(text: string, _fileName = "takeout.json"):
 			throw new Error("Takeout integrity check failed. The file may be incomplete or corrupted.");
 		}
 		validateManifestCounts(document);
+		validateAttachmentSizes(document.payload.chats ?? []);
 		return {
 			kind: "unified",
 			categories: [...document.manifest.categories],
-			payload: withoutUnknownSettings(document.payload),
+			payload: readImportedPayload(withoutUnknownSettings(document.payload)),
 			manifest: document.manifest
 		};
 	}
 
 	const entries = Array.isArray(parsed) ? parsed : [parsed];
 	if (entries.length === 0) throw new Error("Import file contains no records.");
-	if (entries.every(isLegacyChat)) {
-		return { kind: "legacy", categories: ["chats"], payload: { chats: entries as TakeoutChat[] } };
+	if (entries.every(isChatLike)) {
+		return { kind: "legacy", categories: ["chats"], payload: readImportedPayload({ chats: entries }) };
 	}
 	if (entries.every(isLegacyPersona)) {
 		return { kind: "legacy", categories: ["personas"], payload: { personas: entries as DbPersonality[] } };
@@ -444,46 +459,10 @@ export async function parseImportText(text: string, _fileName = "takeout.json"):
 	throw new Error("Import file is not a supported Zozo Chat, chat, or persona format.");
 }
 
-export function deserializeTakeoutChat(chat: TakeoutChat): DbChat {
-	const content = chat.content.map((message) => {
-		const parts = message.parts.map((part) => {
-			const { attachments, ...rest } = part;
-			return {
-				...rest,
-				...(attachments
-					? {
-							attachments: attachments.map((attachment) => {
-								const file = base64ToFile(
-									attachment.base64,
-									attachment.name,
-									attachment.mimeType,
-									attachment.lastModified
-								);
-								if (file.size !== attachment.size) {
-									throw new Error(`Takeout attachment size mismatch for “${attachment.name}”.`);
-								}
-								return file;
-							})
-						}
-					: {})
-			};
-		});
-		return { ...message, parts } as Message;
-	});
-
-	return {
-		...chat,
-		content,
-		lastModified: chat.lastModified ? new Date(chat.lastModified) : undefined
-	};
-}
-
 function comparable(value: unknown): string {
 	function normalize(input: unknown): unknown {
 		if (input instanceof Date) return input.toISOString();
-		if (input instanceof File) {
-			return { name: input.name, type: input.type, size: input.size, lastModified: input.lastModified };
-		}
+		if (input instanceof Blob) return { size: input.size };
 		if (Array.isArray(input)) return input.map(normalize);
 		if (!isObject(input)) return input;
 		return Object.fromEntries(
@@ -494,61 +473,6 @@ function comparable(value: unknown): string {
 		);
 	}
 	return JSON.stringify(normalize(value));
-}
-
-function cloneChatForImport(chat: DbChat | TakeoutChat): DbChat {
-	const candidate = chat as TakeoutChat;
-	const hasPortableAttachment = candidate.content?.some((message) =>
-		message.parts?.some(
-			(part) =>
-				Array.isArray(part.attachments) &&
-				part.attachments.some((attachment) => isObject(attachment) && attachment.__takeoutAttachment === true)
-		)
-	);
-	const cloned = hasPortableAttachment ? deserializeTakeoutChat(candidate) : structuredClone(chat as DbChat);
-	const rawTimestamp = (chat as any).timestamp;
-	const parsedTimestamp =
-		typeof rawTimestamp === "number" ? rawTimestamp : new Date(rawTimestamp ?? Number.NaN).getTime();
-	cloned.timestamp = Number.isFinite(parsedTimestamp) ? parsedTimestamp : Date.now();
-	const rawLastModified = (chat as any).lastModified;
-	if (rawLastModified !== undefined) {
-		const parsedLastModified = rawLastModified instanceof Date ? rawLastModified : new Date(rawLastModified);
-		cloned.lastModified = Number.isNaN(parsedLastModified.getTime()) ? undefined : parsedLastModified;
-	}
-	return cloned;
-}
-
-/**
- * Old per-chat exports never held media bytes: a FileList became `{"0":{}}`, a File `{}` or a bare `_blobRef`,
- * and a cloud image an empty base64 beside its `_blobRef`. Every blob reference goes too, even with bytes
- * present, because Sync keeps existing refs: an imported copy would share blobs with its original, and
- * deleting either chat would destroy them for both.
- */
-function dropUnrestorableMedia(chat: DbChat): number {
-	let dropped = 0;
-	for (const message of chat.content || []) {
-		if (message.generatedImages) {
-			const images = message.generatedImages.filter((image) => image.base64);
-			dropped += message.generatedImages.length - images.length;
-			for (const image of images) {
-				delete image._blobRef;
-				delete image._thoughtSignatureRef;
-			}
-			if (images.length > 0) message.generatedImages = images;
-			else delete message.generatedImages;
-		}
-		for (const part of message.parts || []) {
-			delete part._thoughtSignatureRef;
-			if (!part.attachments) continue;
-			// Object.values reads arrays, real FileLists, and their serialized `{"0":{}}` form alike.
-			const attachments: unknown[] = Object.values(part.attachments);
-			const validFiles = attachments.filter((attachment): attachment is File => attachment instanceof File);
-			dropped += attachments.length - validFiles.length;
-			if (validFiles.length > 0) part.attachments = validFiles;
-			else delete part.attachments;
-		}
-	}
-	return dropped;
 }
 
 function normalizePersonaForImport(
@@ -594,14 +518,18 @@ function remapPersonaReference(id: string, map: Record<string, string>): string 
 	return map[id] ?? id;
 }
 
-function remapChatPersonas(chat: DbChat, personaIdMap: Record<string, string>): DbChat {
-	for (const message of chat.content) {
-		if (message.personalityid) {
-			message.personalityid = remapPersonaReference(message.personalityid, personaIdMap);
-		}
-	}
+function remapChatPersonas(source: DbChat, personaIdMap: Record<string, string>): DbChat {
+	const chat: DbChat = {
+		...source,
+		content: source.content.map((message) =>
+			message.personalityid
+				? { ...message, personalityid: remapPersonaReference(message.personalityid, personaIdMap) }
+				: message
+		)
+	};
 	if (!chat.groupChat) return chat;
 
+	chat.groupChat = structuredClone(chat.groupChat);
 	chat.groupChat.participantIds = chat.groupChat.participantIds.map((id) => remapPersonaReference(id, personaIdMap));
 	if (chat.groupChat.rpg?.turnOrder) {
 		chat.groupChat.rpg.turnOrder = chat.groupChat.rpg.turnOrder.map((id) =>
@@ -801,12 +729,10 @@ export function planTakeoutImport(args: PlanTakeoutImportArgs): TakeoutImportPla
 	}
 
 	const warnings: string[] = [];
-	const candidateChats = (args.payload.chats || []).map((source) => {
-		const chat = cloneChatForImport(source);
-		const dropped = dropUnrestorableMedia(chat);
-		if (dropped > 0) {
+	const candidateChats = (args.payload.chats || []).map(({ lostMedia = 0, ...chat }) => {
+		if (lostMedia > 0) {
 			warnings.push(
-				`Chat “${chat.title || chat.id}” is missing ${describeMediaCount(dropped)} because its export file never contained them.`
+				`Chat “${chat.title || chat.id}” is missing ${describeMediaCount(lostMedia)} because its export file never contained them.`
 			);
 		}
 		return chat;
@@ -833,9 +759,12 @@ export function planTakeoutImport(args: PlanTakeoutImportArgs): TakeoutImportPla
 		plannedChatInputs.push({ chat: normalized, sourceId, targetId });
 	}
 
-	const chats = plannedChatInputs.map(({ chat, targetId }) =>
-		remapChatPersonas({ ...structuredClone(chat), id: targetId }, personaIdMap)
-	);
+	const chats = plannedChatInputs.map(({ chat, sourceId, targetId }) => {
+		// A chat imported as a copy is a different chat, so its messages are different messages too.
+		const isCopy = targetId !== sourceId;
+		const content = isCopy ? chat.content.map((message) => ({ ...message, id: createMessageId() })) : chat.content;
+		return remapChatPersonas({ ...chat, content, id: targetId }, personaIdMap);
+	});
 	const knownPersonaIds = new Set([
 		...args.existingPersonas.map((persona) => persona.id),
 		...personas.map((persona) => persona.id),

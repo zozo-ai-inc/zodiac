@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Db } from "../../../src/services/Db.service";
+import type { DbChat } from "../../../src/types/Chat";
+import type { Db } from "../../../src/types/Db";
 import { makeChat } from "../../fixtures/chats";
+import { messageText } from "../../../src/utils/messageContent";
 import { makeUserMessage } from "../../fixtures/messages";
-import { resetIndexedDb } from "../../helpers/db";
+import { readStoredChat, resetIndexedDb } from "../../helpers/db";
 import { bootstrapAppDom } from "../../helpers/dom";
 
 vi.mock("highlight.js", () => ({
@@ -68,15 +70,25 @@ vi.mock("../../../src/services/Toast.service", () => ({
 	danger: vi.fn()
 }));
 
+const syncState = vi.hoisted(() => ({ enabled: false }));
+
 vi.mock("../../../src/services/Sync.service", () => ({
-	isOnlineSyncEnabled: vi.fn(() => false),
-	isSyncActive: vi.fn(() => false),
-	fetchSyncedChatsMetadata: vi.fn(async () => []),
-	fetchSyncedChatMetadata: vi.fn(async () => null),
-	hydrateLatestChatMessagesWindow: vi.fn(async () => null),
-	hydrateOlderChatMessagesWindow: vi.fn(async () => null),
-	upsertSyncedChat: vi.fn(async () => true),
-	deleteSyncedChat: vi.fn(async () => true)
+	isOnlineSyncEnabled: vi.fn(() => syncState.enabled),
+	isSyncActive: vi.fn(() => syncState.enabled)
+}));
+
+// The sync boundary: the cloud's chats, in memory.
+const cloud = vi.hoisted(() => new Map<string, DbChat>());
+
+vi.mock("../../../src/services/CloudChats.service", () => ({
+	listChats: vi.fn(async () => [...cloud.values()].map((chat) => ({ ...chat, content: [] }))),
+	getChat: vi.fn(async (id: string) => (cloud.has(id) ? { ...cloud.get(id), content: [] } : null)),
+	loadMessages: vi.fn(async (id: string) => ({ messages: cloud.get(id)?.content ?? [], older: null })),
+	createChat: vi.fn(async (chat: DbChat) => {
+		cloud.set(chat.id, chat);
+		return chat.content;
+	}),
+	deleteChat: vi.fn(async (id: string) => void cloud.delete(id))
 }));
 
 vi.mock("../../../src/services/Pinning.service", () => ({
@@ -101,9 +113,9 @@ vi.mock("../../../src/utils/codeBlocks", () => ({
 }));
 
 vi.mock("../../../src/utils/blobResolver", () => ({
-	resolveAttachmentFile: vi.fn(),
-	resolveGeneratedImageSrc: vi.fn(),
-	resolveThoughtSignature: vi.fn(async (part: { thoughtSignature?: string }) => part.thoughtSignature)
+	loadFile: vi.fn(),
+	loadImageData: vi.fn(),
+	loadSignature: vi.fn()
 }));
 
 vi.mock("../../../src/events", () => ({
@@ -168,6 +180,8 @@ describe("chat deletion behavior", () => {
 		vi.resetModules();
 		await resetIndexedDb();
 		bootstrapChatDom();
+		syncState.enabled = false;
+		cloud.clear();
 	});
 
 	afterEach(async () => {
@@ -207,10 +221,10 @@ describe("chat deletion behavior", () => {
 		expect(document.querySelector("#chat-title")?.textContent).toBe("Selected Chat");
 		expect(getVisibleMessageTexts()).toEqual(["Selected message"]);
 
-		await chatsService.deleteChat("chat-selected-delete", testDb);
+		await chatsService.deleteChat("chat-selected-delete");
 
-		expect(await testDb.chats.get("chat-selected-delete")).toBeUndefined();
-		expect(await testDb.chats.get("chat-neighbor-keep")).toMatchObject({
+		expect(await readStoredChat(testDb, "chat-selected-delete")).toBeUndefined();
+		expect(await readStoredChat(testDb, "chat-neighbor-keep")).toMatchObject({
 			id: "chat-neighbor-keep",
 			title: "Neighbor Chat"
 		});
@@ -260,10 +274,10 @@ describe("chat deletion behavior", () => {
 		expect(document.querySelector("#chat-title")?.textContent).toBe("Current Chat");
 		expect(getVisibleMessageTexts()).toEqual(["Current message"]);
 
-		await chatsService.deleteChat("chat-unselected-delete", testDb);
+		await chatsService.deleteChat("chat-unselected-delete");
 
-		expect(await testDb.chats.get("chat-unselected-delete")).toBeUndefined();
-		expect(await testDb.chats.get("chat-current-keep")).toMatchObject({
+		expect(await readStoredChat(testDb, "chat-unselected-delete")).toBeUndefined();
+		expect(await readStoredChat(testDb, "chat-current-keep")).toMatchObject({
 			id: "chat-current-keep",
 			title: "Current Chat"
 		});
@@ -283,7 +297,7 @@ describe("chat deletion behavior", () => {
 	});
 
 	it("deletes an unselected synced chat without changing the current synced chat", async () => {
-		const syncService = await import("../../../src/services/Sync.service");
+		syncState.enabled = true;
 		const { db: testDb, chatsService } = await loadServices();
 		db = testDb;
 
@@ -298,45 +312,6 @@ describe("chat deletion behavior", () => {
 			content: []
 		});
 		const syncedCurrentMessages = [makeUserMessage("Current synced message")];
-		const syncedChatsById = new Map([
-			[syncedCurrentChatMetadata.id, syncedCurrentChatMetadata],
-			[syncedDeletedChatMetadata.id, syncedDeletedChatMetadata]
-		]);
-
-		vi.mocked(syncService.isOnlineSyncEnabled).mockReturnValue(true);
-		vi.mocked(syncService.isSyncActive).mockReturnValue(true);
-		vi.mocked(syncService.upsertSyncedChat).mockImplementation(async (chat) => {
-			syncedChatsById.set(chat.id, {
-				...chat,
-				content: []
-			});
-
-			return true;
-		});
-		vi.mocked(syncService.fetchSyncedChatsMetadata).mockImplementation(async () => {
-			return Array.from(syncedChatsById.values()).map((chat) => structuredClone(chat));
-		});
-		vi.mocked(syncService.fetchSyncedChatMetadata).mockImplementation(async (chatId: string) => {
-			const chat = syncedChatsById.get(chatId);
-			return chat ? structuredClone(chat) : null;
-		});
-		vi.mocked(syncService.hydrateLatestChatMessagesWindow).mockImplementation(async (chatId: string) => {
-			if (chatId !== syncedCurrentChatMetadata.id) {
-				return null;
-			}
-
-			return {
-				messages: structuredClone(syncedCurrentMessages),
-				startIndex: 0,
-				endExclusive: syncedCurrentMessages.length,
-				totalCount: syncedCurrentMessages.length,
-				hasMoreOlder: false
-			};
-		});
-		vi.mocked(syncService.deleteSyncedChat).mockImplementation(async (chatId: string) => {
-			return syncedChatsById.delete(chatId);
-		});
-
 		await chatsService.addChatRecord(
 			makeChat({
 				id: syncedCurrentChatMetadata.id,
@@ -362,24 +337,22 @@ describe("chat deletion behavior", () => {
 
 		expect(chatsService.getCurrentChatId()).toBe(syncedCurrentChatMetadata.id);
 		expect((await chatsService.getCurrentChat())?.title).toBe("Current Synced Chat");
-		expect((await chatsService.getCurrentChat())?.content.map((message) => message.parts[0]?.text ?? "")).toEqual([
-			"Current synced message"
-		]);
+		expect((await chatsService.getCurrentChat())?.content.map(messageText)).toEqual(["Current synced message"]);
 		expect(document.querySelector("#chat-title")?.textContent).toBe("Current Synced Chat");
 		expect(getVisibleMessageTexts()).toEqual(["Current synced message"]);
 
-		await chatsService.deleteChat(syncedDeletedChatMetadata.id, testDb);
+		await chatsService.deleteChat(syncedDeletedChatMetadata.id);
 
 		const currentChat = await chatsService.getCurrentChat();
 
-		expect(syncService.deleteSyncedChat).toHaveBeenCalledWith(syncedDeletedChatMetadata.id);
+		expect(cloud.has(syncedDeletedChatMetadata.id)).toBe(false);
 		expect(await testDb.chats.toArray()).toEqual([]);
 		expect(chatsService.getCurrentChatId()).toBe(syncedCurrentChatMetadata.id);
 		expect(currentChat).toMatchObject({
 			id: syncedCurrentChatMetadata.id,
 			title: "Current Synced Chat"
 		});
-		expect(currentChat?.content.map((message) => message.parts[0]?.text ?? "")).toEqual(["Current synced message"]);
+		expect(currentChat?.content.map(messageText)).toEqual(["Current synced message"]);
 		expect(document.querySelector<HTMLInputElement>("input[name='currentChat']:checked")?.id).toBe(
 			`chat${syncedCurrentChatMetadata.id}`
 		);
@@ -394,7 +367,7 @@ describe("chat deletion behavior", () => {
 	});
 
 	it("deletes the selected synced chat and returns to the new-chat state", async () => {
-		const syncService = await import("../../../src/services/Sync.service");
+		syncState.enabled = true;
 		const { db: testDb, chatsService } = await loadServices();
 		db = testDb;
 
@@ -409,45 +382,6 @@ describe("chat deletion behavior", () => {
 			content: []
 		});
 		const syncedSelectedMessages = [makeUserMessage("Selected synced message")];
-		const syncedChatsById = new Map([
-			[syncedSelectedChatMetadata.id, syncedSelectedChatMetadata],
-			[syncedNeighborChatMetadata.id, syncedNeighborChatMetadata]
-		]);
-
-		vi.mocked(syncService.isOnlineSyncEnabled).mockReturnValue(true);
-		vi.mocked(syncService.isSyncActive).mockReturnValue(true);
-		vi.mocked(syncService.upsertSyncedChat).mockImplementation(async (chat) => {
-			syncedChatsById.set(chat.id, {
-				...chat,
-				content: []
-			});
-
-			return true;
-		});
-		vi.mocked(syncService.fetchSyncedChatsMetadata).mockImplementation(async () => {
-			return Array.from(syncedChatsById.values()).map((chat) => structuredClone(chat));
-		});
-		vi.mocked(syncService.fetchSyncedChatMetadata).mockImplementation(async (chatId: string) => {
-			const chat = syncedChatsById.get(chatId);
-			return chat ? structuredClone(chat) : null;
-		});
-		vi.mocked(syncService.hydrateLatestChatMessagesWindow).mockImplementation(async (chatId: string) => {
-			if (chatId !== syncedSelectedChatMetadata.id) {
-				return null;
-			}
-
-			return {
-				messages: structuredClone(syncedSelectedMessages),
-				startIndex: 0,
-				endExclusive: syncedSelectedMessages.length,
-				totalCount: syncedSelectedMessages.length,
-				hasMoreOlder: false
-			};
-		});
-		vi.mocked(syncService.deleteSyncedChat).mockImplementation(async (chatId: string) => {
-			return syncedChatsById.delete(chatId);
-		});
-
 		await chatsService.addChatRecord(
 			makeChat({
 				id: syncedSelectedChatMetadata.id,
@@ -476,9 +410,9 @@ describe("chat deletion behavior", () => {
 		expect(document.querySelector("#chat-title")?.textContent).toBe("Selected Synced Chat");
 		expect(getVisibleMessageTexts()).toEqual(["Selected synced message"]);
 
-		await chatsService.deleteChat(syncedSelectedChatMetadata.id, testDb);
+		await chatsService.deleteChat(syncedSelectedChatMetadata.id);
 
-		expect(syncService.deleteSyncedChat).toHaveBeenCalledWith(syncedSelectedChatMetadata.id);
+		expect(cloud.has(syncedSelectedChatMetadata.id)).toBe(false);
 		expect(await testDb.chats.toArray()).toEqual([]);
 		expect(chatsService.getCurrentChatId()).toBeNull();
 		expect(await chatsService.getCurrentChat()).toBeNull();
@@ -515,7 +449,7 @@ describe("chat deletion behavior", () => {
 		onlyRadio.click();
 		await chatsService.loadChat("chat-only-delete");
 
-		await chatsService.deleteChat("chat-only-delete", testDb);
+		await chatsService.deleteChat("chat-only-delete");
 
 		expect(await testDb.chats.toArray()).toEqual([]);
 		expect(chatsService.getCurrentChatId()).toBeNull();
@@ -556,20 +490,18 @@ describe("chat deletion behavior", () => {
 		currentRadio.click();
 		await chatsService.loadChat("chat-current-long-keep");
 
-		const expectedCurrentTexts = makeLongChatMessages(120).map((message) => message.parts[0]?.text ?? "");
+		const expectedCurrentTexts = makeLongChatMessages(120).map(messageText);
 
-		await chatsService.deleteChat("chat-delete-short", testDb);
+		await chatsService.deleteChat("chat-delete-short");
 
 		const currentChat = await chatsService.getCurrentChat();
-		const persistedCurrentChat = await testDb.chats.get("chat-current-long-keep");
+		const persistedCurrentChat = await readStoredChat(testDb, "chat-current-long-keep");
 
-		expect(await testDb.chats.get("chat-delete-short")).toBeUndefined();
+		expect(await readStoredChat(testDb, "chat-delete-short")).toBeUndefined();
 		expect((await testDb.chats.toArray()).map((chat) => chat.id)).toEqual(["chat-current-long-keep"]);
 		expect(chatsService.getCurrentChatId()).toBe("chat-current-long-keep");
-		expect(currentChat?.content.map((message) => message.parts[0]?.text ?? "")).toEqual(expectedCurrentTexts);
-		expect(persistedCurrentChat?.content.map((message) => message.parts[0]?.text ?? "")).toEqual(
-			expectedCurrentTexts
-		);
+		expect(currentChat?.content.map(messageText)).toEqual(expectedCurrentTexts);
+		expect(persistedCurrentChat?.content.map(messageText)).toEqual(expectedCurrentTexts);
 
 		expect(document.querySelector<HTMLInputElement>("input[name='currentChat']:checked")?.id).toBe(
 			"chatchat-current-long-keep"

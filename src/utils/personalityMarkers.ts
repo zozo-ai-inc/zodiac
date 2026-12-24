@@ -1,88 +1,128 @@
 /**
- * Pure utility functions for personality marker manipulation.
- * These are stateless helper functions with no side effects.
+ * Hidden messages that note something about a chat: which persona speaks from here on, or that a turn was skipped.
  */
 
+import type { ChatMessage } from "../types/ChatMessage";
 import type { RequestMessage } from "../types/Generate";
-import type { Message } from "../types/Message";
-import type { Chat } from "../types/Chat";
 import type { DbPersonality } from "../types/Personality";
 import { TONE_QUESTIONS } from "../constants/ToneQuestions";
+import { messageText, withPosition, type NewMessage } from "./messageContent";
+import { positionAfter, positionBetween } from "./messageIds";
 
-/**
- * Prefix used to identify personality marker messages.
- */
 export const PERSONALITY_MARKER_PREFIX = "__personality_marker__|";
+const USER_SKIP_TURN_TEXT = "__user_skip_turn__";
+const AI_SKIP_TURN_TEXT = "__ai_skip_turn__";
 
 /**
  * Special personality ID for the narrator in RPG group chats.
  */
 export const NARRATOR_PERSONALITY_ID = "__narrator__";
 
-/**
- * Creates a personality marker message.
- */
-export function createPersonalityMarkerMessage(personalityId: string): Message {
+export function createPersonalityMarkerMessage(personalityId: string): NewMessage {
+	const text = `${PERSONALITY_MARKER_PREFIX}${personalityId}|${new Date().toISOString()}`;
+	return { role: "assistant", content: [{ type: "text", text }], personalityid: personalityId, hidden: true };
+}
+
+/** The persona a marker introduces, or undefined for any other message. */
+export function getMarkedPersonalityId(message: ChatMessage): string | undefined {
+	const text = message.hidden ? messageText(message) : "";
+	if (!text.startsWith(PERSONALITY_MARKER_PREFIX)) return undefined;
+	return text.slice(PERSONALITY_MARKER_PREFIX.length).split("|")[0] || undefined;
+}
+
+/** A skipped turn of the user, or of the given participant. */
+export function createSkipTurnMarker(roundIndex: number, personalityId?: string): NewMessage {
 	return {
-		role: "model",
-		parts: [{ text: `${PERSONALITY_MARKER_PREFIX}${personalityId}|${new Date().toISOString()}` }],
-		personalityid: personalityId,
-		hidden: true
+		role: personalityId ? "assistant" : "user",
+		content: [{ type: "text", text: personalityId ? AI_SKIP_TURN_TEXT : USER_SKIP_TURN_TEXT }],
+		...(personalityId ? { personalityid: personalityId } : {}),
+		hidden: true,
+		roundIndex
 	};
 }
 
-/**
- * Checks if a message is a personality marker.
- */
-export function isPersonalityMarker(message: Message): boolean {
-	if (!message.hidden) {
-		return false;
-	}
-	const text = message.parts?.[0]?.text;
-	return typeof text === "string" && text.startsWith(PERSONALITY_MARKER_PREFIX);
+export function isUserSkipTurnMarker(message: ChatMessage): boolean {
+	return !!message.hidden && message.role === "user" && messageText(message) === USER_SKIP_TURN_TEXT;
+}
+
+export function isAiSkipTurnMarker(message: ChatMessage): boolean {
+	return !!message.hidden && message.role === "assistant" && messageText(message) === AI_SKIP_TURN_TEXT;
+}
+
+export const isSkipTurnMarker = (message: ChatMessage) => isUserSkipTurnMarker(message) || isAiSkipTurnMarker(message);
+
+/** How personas were introduced before markers: their instructions, stored as hidden messages. */
+export function isLegacyPersonalityIntro(message: ChatMessage): boolean {
+	return !!message.hidden && message.role === "user" && messageText(message).includes("<system>Personality Name:");
+}
+
+/** The markers at the end of a chat, which introduce a persona that has not said anything. */
+export function getTrailingMarkers(messages: ChatMessage[]): ChatMessage[] {
+	const lastOther = messages.findLastIndex((message) => !getMarkedPersonalityId(message));
+	return messages.slice(lastOther + 1);
 }
 
 /**
- * Extracts personality marker info from a message.
+ * Makes every persona in a chat introduced by a marker, the selected one included. Returns the messages as they should
+ * be, with what has to be saved to get there.
  */
-export function getPersonalityMarkerInfo(message: Message): { personalityId: string; updatedAt?: string } | undefined {
-	if (!isPersonalityMarker(message)) {
-		return undefined;
-	}
-	const text = message.parts?.[0]?.text ?? "";
-	const payload = text.slice(PERSONALITY_MARKER_PREFIX.length);
-	const [personalityId, updatedAt] = payload.split("|");
-	if (!personalityId) {
-		return undefined;
-	}
-	return { personalityId, updatedAt };
-}
+export function planPersonalityMarkers(
+	messages: ChatMessage[],
+	selectedPersonalityId: string
+): { messages: ChatMessage[]; add: ChatMessage[]; remove: string[] } {
+	const result: ChatMessage[] = [];
+	const add: ChatMessage[] = [];
+	const remove: string[] = [];
+	const insertMarker = (index: number, personalityId: string, after?: ChatMessage) => {
+		const position = positionBetween(result[index - 1]?.position, (result[index] ?? after)?.position);
+		const marker = withPosition(createPersonalityMarkerMessage(personalityId), position);
+		result.splice(index, 0, marker);
+		add.push(marker);
+	};
 
-/**
- * Checks if a message is a legacy personality intro (old format).
- */
-export function isLegacyPersonalityIntro(message: Message): boolean {
-	if (!message.hidden || message.role !== "user") {
-		return false;
-	}
-	const text = message.parts?.[0]?.text ?? "";
-	return text.includes("<system>Personality Name:");
-}
+	let activePersonalityId: string | undefined;
+	for (let index = 0; index < messages.length; index++) {
+		const message = messages[index];
 
-/**
- * Removes trailing personality markers from a chat.
- * Mutates the chat.content array in place.
- */
-export function pruneTrailingPersonalityMarkers(chat: Chat): void {
-	const content = chat.content;
-	while (content.length > 0) {
-		const last = content[content.length - 1];
-		if (isPersonalityMarker(last)) {
-			content.pop();
+		if (isLegacyPersonalityIntro(message)) {
+			let end = index + 1;
+			while (end < messages.length && messages[end].hidden && !getMarkedPersonalityId(messages[end])) end++;
+			const intro = messages.slice(index, end);
+			const personalityId = [...intro, ...messages.slice(end, end + 1)].find(
+				(one) => one.personalityid
+			)?.personalityid;
+			if (personalityId) {
+				remove.push(...intro.map((one) => one.id));
+				insertMarker(result.length, personalityId, messages[end]);
+				activePersonalityId = personalityId;
+			} else {
+				result.push(...intro);
+			}
+			index = end - 1;
 			continue;
 		}
-		break;
+
+		const marked = getMarkedPersonalityId(message);
+		if (marked) activePersonalityId = marked;
+		else if (!message.hidden && message.personalityid && message.personalityid !== activePersonalityId) {
+			// The persona was introduced before the user's message that it answers.
+			const previous = result.findLastIndex((one) => !one.hidden || !!getMarkedPersonalityId(one));
+			const answersUser = previous >= 0 && !result[previous].hidden && result[previous].role === "user";
+			insertMarker(answersUser ? previous : result.length, message.personalityid, message);
+			activePersonalityId = message.personalityid;
+		}
+		result.push(message);
 	}
+
+	if (!result.some((message) => getMarkedPersonalityId(message) === selectedPersonalityId)) {
+		const marker = withPosition(
+			createPersonalityMarkerMessage(selectedPersonalityId),
+			positionAfter(result.at(-1)?.position)
+		);
+		result.push(marker);
+		add.push(marker);
+	}
+	return { messages: result, add, remove };
 }
 
 /**

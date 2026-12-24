@@ -267,6 +267,13 @@ export async function setupDB() {
 			}
 		});
 
+	// v18: One row per message. Chats keep their messages until LocalChats.service.ts converts them, one chat at a time,
+	// so a chat that cannot be converted never keeps the database from opening. The chats table keeps all its indexes:
+	// an open tab of an older version would otherwise add them back and lock this version out.
+	db.version(18).stores({
+		messages: `[chatId+id], [chatId+position]`
+	});
+
 	return db;
 }
 

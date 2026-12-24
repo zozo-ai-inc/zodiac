@@ -1,12 +1,16 @@
 /**
  * In-memory stand-in for the parts of Supabase that Cloud Sync talks to: the sync tables with their storage quota,
- * the encrypted media bucket and the purge function. Encryption and IndexedDB stay real in the tests that use it.
+ * the encrypted media bucket, the purge function and the functions that save and delete chats. Encryption and IndexedDB
+ * stay real in the tests that use it. What the database functions do is tested against Postgres in the backend's
+ * repository; here they keep to the same contract.
  */
+import { legacyMessageId } from "../../src/utils/messageIds";
 
 type Row = Record<string, unknown>;
-type Operation = "select" | "insert" | "upsert" | "update";
+type Operation = "select" | "insert" | "upsert" | "update" | "rpc";
 
 export interface FakeRequest {
+	/** The function's name for an rpc. */
 	table: string;
 	operation: Operation;
 	rows: Row[];
@@ -19,11 +23,13 @@ const PRIMARY_KEYS: Record<string, string[]> = {
 	user_synced_settings: ["user_id"],
 	user_synced_chats: ["user_id", "id"],
 	user_synced_personas: ["user_id", "id"],
-	user_synced_messages: ["user_id", "chat_id", "message_index"]
+	user_synced_messages: ["user_id", "chat_id", "message_index"],
+	user_synced_chat_messages: ["user_id", "chat_id", "id"]
 };
 const DATA_TABLES = [
 	"user_synced_chats",
 	"user_synced_messages",
+	"user_synced_chat_messages",
 	"user_synced_personas",
 	"user_synced_settings"
 ] as const;
@@ -50,11 +56,13 @@ export function createFakeSyncBackend() {
 		if (!state.tables.has(table)) state.tables.set(table, []);
 		return state.tables.get(table)!;
 	};
+	const findChat = (id: unknown) => rowsOf("user_synced_chats").find((row) => row.id === id);
 	const usedBytes = (): number => {
 		let total = 0;
 		for (const table of DATA_TABLES) {
 			for (const row of rowsOf(table)) {
-				if (!row.deleted) total += hexByteLength(row.encrypted_data) + hexByteLength(row.iv);
+				const isKeptCopy = table === "user_synced_messages" && findChat(row.chat_id)?.message_format === 3;
+				if (!row.deleted && !isKeptCopy) total += hexByteLength(row.encrypted_data) + hexByteLength(row.iv);
 			}
 		}
 		for (const blob of state.blobs.values()) total += blob.size;
@@ -68,7 +76,10 @@ export function createFakeSyncBackend() {
 			const existing = rowsOf(table).find((candidate) => keys.every((key) => candidate[key] === row[key]));
 			if (existing && operation === "insert") return { message: "duplicate key value" };
 			if (existing) Object.assign(existing, row);
-			else rowsOf(table).push({ created_at: new Date().toISOString(), ...row });
+			else {
+				const defaults = table === "user_synced_chats" ? { message_format: 2 } : {};
+				rowsOf(table).push({ created_at: new Date().toISOString(), ...defaults, ...row });
+			}
 		}
 		if (DATA_TABLES.some((name) => name === table) && usedBytes() > state.quotaBytes) {
 			state.tables.set(table, before);
@@ -84,7 +95,7 @@ export function createFakeSyncBackend() {
 	function from(table: string) {
 		const request: FakeRequest = { table, operation: "select", rows: [], filters: {} };
 		const predicates: Array<(row: Row) => boolean> = [];
-		let order: { column: string; ascending: boolean } | null = null;
+		const orders: Array<{ column: string; ascending: boolean }> = [];
 		let limit = Infinity;
 
 		const run = (): { data: Row[] | null; error: { message: string } | null } => {
@@ -112,12 +123,13 @@ export function createFakeSyncBackend() {
 					error: null
 				};
 			}
-			const sorted = order
-				? [...matched].sort((a, b) => {
-						const [left, right] = [a[order!.column] as string, b[order!.column] as string];
-						return (left < right ? -1 : left > right ? 1 : 0) * (order!.ascending ? 1 : -1);
-					})
-				: matched;
+			const sorted = [...matched].sort((a, b) => {
+				for (const { column, ascending } of orders) {
+					const [left, right] = [a[column] as string, b[column] as string];
+					if (left !== right) return left < right === ascending ? -1 : 1;
+				}
+				return 0;
+			});
 			return { data: structuredClone(sorted.slice(0, limit)), error: null };
 		};
 		const compare = (column: string, value: unknown, test: (left: number, right: number) => boolean) => {
@@ -144,9 +156,24 @@ export function createFakeSyncBackend() {
 			gte: (column: string, value: unknown) => compare(column, value, (left, right) => left >= right),
 			lt: (column: string, value: unknown) => compare(column, value, (left, right) => left < right),
 			order: (column: string, options: { ascending: boolean }) => {
-				order = { column, ascending: options.ascending };
+				orders.push({ column, ascending: options.ascending });
 				return builder;
 			},
+			in: (column: string, values: unknown[]) => {
+				predicates.push((row) => values.includes(row[column]));
+				return builder;
+			},
+			// Only what paging through messages asks for.
+			or: (filter: string) => {
+				const [, position, id] = /^position\.lt\.(\S+?),and\(position\.eq\.\1,id\.lt\.(\S+)\)$/.exec(filter)!;
+				predicates.push(
+					(row) =>
+						(row.position as number) < Number(position) ||
+						(row.position === Number(position) && (row.id as string) < id)
+				);
+				return builder;
+			},
+			abortSignal: () => builder,
 			limit: (count: number) => {
 				limit = count;
 				return builder;
@@ -159,12 +186,117 @@ export function createFakeSyncBackend() {
 		return builder;
 	}
 
+	function saveChat(args: {
+		p_chat_id: string;
+		p_encrypted_data?: string;
+		p_iv?: string;
+		p_create: boolean;
+		p_upserts: Array<Row & { id: string; base_iv: string | null }>;
+		p_deletes: Array<{ id: string; base_iv: string | null }>;
+	}): { data: unknown; error: { message: string } | null } {
+		const { p_chat_id: chatId, p_upserts: upserts, p_deletes: deletes } = args;
+		const request: FakeRequest = {
+			table: "save_synced_chat",
+			operation: "rpc",
+			rows: structuredClone(upserts),
+			filters: { chat_id: chatId }
+		};
+		state.requests.push(request);
+		const failure = state.failRequest(request);
+		if (failure) return { data: null, error: failure };
+
+		const before = structuredClone(state.tables);
+		const usedBefore = usedBytes();
+		const undo = () => void (state.tables = before);
+		const details = args.p_encrypted_data ? { encrypted_data: args.p_encrypted_data, iv: args.p_iv } : {};
+		const chat = findChat(chatId);
+		if (!chat || chat.deleted) {
+			if (!args.p_create) return { data: { status: "missing" }, error: null };
+			write("user_synced_chats", "upsert", [
+				{ user_id: FAKE_USER_ID, id: chatId, deleted: false, message_format: 3, ...details }
+			]);
+		} else {
+			if (chat.message_format === 2) {
+				for (const row of rowsOf("user_synced_messages")) {
+					if (row.chat_id !== chatId || row.deleted) continue;
+					const { message_index: index, encrypted_data, iv } = row;
+					const id = legacyMessageId(chatId, index as number);
+					rowsOf("user_synced_chat_messages").push({
+						user_id: FAKE_USER_ID,
+						chat_id: chatId,
+						id,
+						position: index,
+						encrypted_data,
+						iv
+					});
+				}
+			}
+			Object.assign(chat, details, { message_format: 3 });
+		}
+
+		const messages = rowsOf("user_synced_chat_messages");
+		const find = (id: string) => messages.find((row) => row.chat_id === chatId && row.id === id);
+		const conflicts = [
+			...upserts.filter((row) => ![row.base_iv, row.iv].includes(find(row.id)?.iv ?? null)),
+			...deletes.filter((row) => find(row.id) && find(row.id)!.iv !== row.base_iv)
+		];
+		if (conflicts.length > 0) {
+			undo();
+			return { data: { status: "conflict", ids: conflicts.map((row) => row.id) }, error: null };
+		}
+		for (const { id } of deletes) {
+			const index = messages.findIndex((row) => row.chat_id === chatId && row.id === id);
+			if (index >= 0) messages.splice(index, 1);
+		}
+		const changed = new Set([...upserts.filter((row) => row.base_iv), ...deletes].map((row) => row.id));
+		const old = rowsOf("user_synced_messages").filter(
+			(row) => row.chat_id !== chatId || !changed.has(legacyMessageId(chatId, row.message_index as number))
+		);
+		state.tables.set("user_synced_messages", old);
+		for (const { base_iv: _base, ...row } of upserts) {
+			const stored = { user_id: FAKE_USER_ID, chat_id: chatId, ...row };
+			const existing = find(row.id);
+			if (existing) Object.assign(existing, stored);
+			else messages.push(stored);
+		}
+		if (usedBytes() > state.quotaBytes && usedBytes() > usedBefore) {
+			undo();
+			return { data: null, error: { message: `Storage quota exceeded (> ${state.quotaBytes} bytes)` } };
+		}
+		return { data: { status: "saved" }, error: null };
+	}
+
+	function deleteChat(chatId: string): { data: null; error: { message: string } | null } {
+		const request: FakeRequest = {
+			table: "delete_synced_chat",
+			operation: "rpc",
+			rows: [],
+			filters: { chat_id: chatId }
+		};
+		state.requests.push(request);
+		const failure = state.failRequest(request);
+		if (failure) return { data: null, error: failure };
+		const chat = findChat(chatId);
+		if (chat) Object.assign(chat, { deleted: true, message_format: 3 });
+		for (const table of ["user_synced_messages", "user_synced_chat_messages"]) {
+			state.tables.set(
+				table,
+				rowsOf(table).filter((row) => row.chat_id !== chatId)
+			);
+		}
+		return { data: null, error: null };
+	}
+
 	const supabase = {
 		from,
-		rpc: async (_name: string, args: { additional_bytes: number }) => ({
-			data: [{ allowed: usedBytes() + args.additional_bytes <= state.quotaBytes }],
-			error: null
-		}),
+		rpc: async (
+			name: string,
+			args: any
+		): Promise<{ data: unknown; error: { message: string; code?: string } | null }> => {
+			if (name === "save_synced_chat") return saveChat(args);
+			if (name === "delete_synced_chat") return deleteChat(args.p_chat_id);
+			return { data: [{ allowed: usedBytes() + args.additional_bytes <= state.quotaBytes }], error: null };
+		},
 		functions: {
 			invoke: async () => {
 				state.purgeCount += 1;

@@ -2,7 +2,8 @@ import { SETTINGS_STORAGE_KEYS } from "./SettingsStorageKeys";
 import type { TakeoutCategory } from "../types/Takeout";
 
 export const TAKEOUT_FORMAT = "zozo-chat-takeout";
-export const TAKEOUT_SCHEMA_VERSION = 1;
+/** 1 held messages in Gemini's shape, up to v1.8.19. It still imports. */
+export const TAKEOUT_SCHEMA_VERSION = 2;
 
 export const TAKEOUT_CATEGORIES: readonly TakeoutCategory[] = [
 	"chats",

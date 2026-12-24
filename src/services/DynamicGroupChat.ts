@@ -9,7 +9,7 @@
 
 import hljs from "highlight.js";
 
-import type { Message } from "../types/Message";
+import type { ChatMessage } from "../types/ChatMessage";
 import type { DbChat } from "../types/Chat";
 import type { DbPersonality } from "../types/Personality";
 import { resolveGuardForPersona } from "../utils/dynamicGroupChatGuards";
@@ -20,17 +20,16 @@ import * as chatsService from "./Chats.service";
 import * as helpers from "../utils/helpers";
 import { generate, providerForModel, replySettings } from "./Generate.service";
 import { getUserProfile } from "./Supabase.service";
-import { warn } from "./Toast.service";
 
 import {
-	addRequestSlug,
 	buildMessageDebugInfo,
 	buildUserMessageDebugInfo,
 	createReplyMessage,
+	createUserMessage,
 	getSystemPromptText,
 	insertMessage,
-	showGeminiBlockedToast,
-	withRequestSlugsOf
+	noteRequests,
+	showGeminiBlockedToast
 } from "./Message.service";
 
 import { buildDynamicGroupChatRosterSystemPrompt, buildSpeakerToneExamplesSystemPrompt } from "../utils/chatHistory";
@@ -46,9 +45,6 @@ export interface DynamicInputArgs {
 }
 
 type ChatId = string;
-
-/** The user message a wave of replies answers, which collects their request ids. */
-type RootUserMessage = { index: number; message: Message };
 
 const inFlightByChatId = new Map<ChatId, Set<string>>();
 const countSinceUserByChatId = new Map<ChatId, Map<string, number>>();
@@ -95,41 +91,13 @@ function shouldRespondGivenIndependence(independence: number): boolean {
 	return decision;
 }
 
-async function appendMessageToChat(args: {
-	chatId: ChatId;
-	message: Message;
-	rootUserMessage?: RootUserMessage;
-}): Promise<{ index: number; chat: DbChat } | null> {
-	const { chatId, message, rootUserMessage: root } = args;
-	return (
-		(await chatsService.mutateChat(chatId, (chat) => {
-			const index = chat.content.length;
-			chat.content.push(message);
-			const stored = root && chat.content[root.index];
-			if (stored) chat.content[root.index] = withRequestSlugsOf(root.message, root.index).change(stored);
-			chat.lastModified = new Date();
-			return { index, chat: structuredClone(chat) };
-		})) ?? null
-	);
-}
-
-async function refreshAfterActivity(chatId: ChatId): Promise<void> {
-	const current = chatsService.getCurrentChatId();
-	if (current === chatId) {
-		// Keep UI in sync with any derived sidebar values
-		await chatsService.refreshChatListAfterActivity();
-	} else {
-		await chatsService.refreshChatListAfterActivity();
-	}
-}
-
-async function insertIfCurrent(chatId: ChatId, message: Message, index: number): Promise<HTMLElement | null> {
+async function insertIfCurrent(chatId: ChatId, message: ChatMessage): Promise<HTMLElement | null> {
 	const current = chatsService.getCurrentChatId();
 	if (current !== chatId) {
 		return null;
 	}
 
-	const elm = await insertMessage(message, index);
+	const elm = await insertMessage(message);
 	hljs.highlightAll();
 	helpers.messageContainerScrollToBottom(true);
 	return elm;
@@ -202,7 +170,8 @@ async function loadDynamicContext(args: { chatId: ChatId }): Promise<{
 async function triggerResponses(args: {
 	chatId: ChatId;
 	senderId: "user" | string;
-	rootUserMessage: RootUserMessage;
+	/** The user message this wave of replies answers, which collects their request ids. */
+	rootUserMessageId: string;
 	triggeringText: string;
 	isPremiumEndpointPreferred: boolean;
 	isInternetSearchEnabled: boolean;
@@ -265,7 +234,7 @@ async function triggerResponses(args: {
 			speakerNameById,
 			userName,
 			rosterSystemPrompt,
-			rootUserMessage: args.rootUserMessage,
+			rootUserMessageId: args.rootUserMessageId,
 			isPremiumEndpointPreferred: args.isPremiumEndpointPreferred,
 			isInternetSearchEnabled: args.isInternetSearchEnabled,
 			allowCascade: allowCascadeForWave
@@ -282,7 +251,8 @@ async function respondAsPersona(args: {
 	speakerNameById: Map<string, string>;
 	userName: string;
 	rosterSystemPrompt: string;
-	rootUserMessage: RootUserMessage;
+	/** The user message this wave of replies answers, which collects their request ids. */
+	rootUserMessageId: string;
 	isPremiumEndpointPreferred: boolean;
 	isInternetSearchEnabled: boolean;
 	allowCascade: boolean;
@@ -303,7 +273,7 @@ async function respondAsPersona(args: {
 	try {
 		const settings = settingsService.getSettings();
 
-		const freshChat = await chatsService.getChatById(args.chatId);
+		const freshChat = await chatsService.getChatWithMessages(args.chatId);
 		if (!freshChat) return;
 
 		const history = await buildGroupChatHistory(freshChat, {
@@ -361,15 +331,10 @@ async function respondAsPersona(args: {
 			})
 		});
 
-		addRequestSlug(args.rootUserMessage.message, requestSlug);
-		const appended = await appendMessageToChat({
-			chatId: args.chatId,
-			message: modelMessage,
-			rootUserMessage: args.rootUserMessage
+		const [saved] = await chatsService.appendMessages(args.chatId, [modelMessage], {
+			edit: noteRequests(args.rootUserMessageId, requestSlug ? [requestSlug] : [])
 		});
-		if (!appended) return;
-		await insertIfCurrent(args.chatId, modelMessage, appended.index);
-		await refreshAfterActivity(args.chatId);
+		await insertIfCurrent(args.chatId, saved);
 
 		incrementPersonaCount(args.chatId, personaId);
 
@@ -383,7 +348,7 @@ async function respondAsPersona(args: {
 		void triggerResponses({
 			chatId: args.chatId,
 			senderId: personaId,
-			rootUserMessage: args.rootUserMessage,
+			rootUserMessageId: args.rootUserMessageId,
 			triggeringText: cascadeText,
 			isPremiumEndpointPreferred: args.isPremiumEndpointPreferred,
 			isInternetSearchEnabled: args.isInternetSearchEnabled,
@@ -398,10 +363,7 @@ export async function sendGroupChatDynamic(args: DynamicInputArgs): Promise<HTML
 		return;
 	}
 
-	const chatId = (currentChat as any).id as string;
-	if (!chatId) {
-		return;
-	}
+	const chatId = currentChat.id;
 
 	const trimmed = (args.msg ?? "").toString();
 	const hasFiles = (args.attachmentFiles?.length ?? 0) > 0;
@@ -412,29 +374,21 @@ export async function sendGroupChatDynamic(args: DynamicInputArgs): Promise<HTML
 	// Reset per-persona counters on user interaction.
 	resetCountsForChat(chatId);
 
-	const userMessage: Message = {
-		role: "user",
-		parts: [{ text: trimmed, attachments: args.attachmentFiles }],
-		debugInfo: buildUserMessageDebugInfo({
-			settings: settingsService.getSettings(),
-			isPremiumEndpointPreferred: args.isPremiumEndpointPreferred,
-			isImagePremiumEndpointPreferred: false
-		})
-	};
-	const appended = await appendMessageToChat({ chatId, message: userMessage });
-	if (!appended) {
-		warn({ title: "Error", text: "Unable to append user message." });
-		return;
-	}
-
-	const userElm = await insertIfCurrent(chatId, userMessage, appended.index);
-	await refreshAfterActivity(chatId);
+	const debugInfo = buildUserMessageDebugInfo({
+		settings: settingsService.getSettings(),
+		isPremiumEndpointPreferred: args.isPremiumEndpointPreferred,
+		isImagePremiumEndpointPreferred: false
+	});
+	const [userMessage] = await chatsService.appendMessages(chatId, [
+		createUserMessage(trimmed, args.attachmentFiles, debugInfo)
+	]);
+	const userElm = await insertIfCurrent(chatId, userMessage);
 
 	// Trigger initial response wave.
 	void triggerResponses({
 		chatId,
 		senderId: "user",
-		rootUserMessage: { index: appended.index, message: userMessage },
+		rootUserMessageId: userMessage.id,
 		triggeringText: trimmed,
 		isPremiumEndpointPreferred: args.isPremiumEndpointPreferred,
 		isInternetSearchEnabled: args.isInternetSearchEnabled

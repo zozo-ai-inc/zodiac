@@ -2,13 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Db } from "../../../src/services/Db.service";
 import type { Chat, GroupChatConfig } from "../../../src/types/Chat";
+import type { FilePart, ImagePart } from "../../../src/types/ChatMessage";
 import type { GenerateReply, GenerateRequest } from "../../../src/types/Generate";
 import type { Personality } from "../../../src/types/Personality";
+import { messageText } from "../../../src/utils/messageContent";
 import { MESSAGE_CHARACTER_LIMITS } from "../../../src/utils/payloadLimits";
 import { makeChat } from "../../fixtures/chats";
 import { makeModelMessage, makeUserMessage } from "../../fixtures/messages";
 import { waitForCondition } from "../../helpers/async";
-import { resetIndexedDb } from "../../helpers/db";
+import { readStoredChat, resetIndexedDb } from "../../helpers/db";
 import { bootstrapAppDom } from "../../helpers/dom";
 import { MockDataTransfer, makeEmptyFileList, makeFileList } from "../../helpers/files";
 import type * as GenerateService from "../../../src/services/Generate.service";
@@ -108,9 +110,7 @@ vi.mock("../../../src/services/Supabase.service", () => ({
 
 vi.mock("../../../src/services/Sync.service", () => ({
 	isOnlineSyncEnabled: vi.fn(() => false),
-	isSyncActive: vi.fn(() => false),
-	isChatSnapshotFullyHydrated: vi.fn(() => true),
-	fetchAllSyncedChatMessages: vi.fn(async () => [])
+	isSyncActive: vi.fn(() => false)
 }));
 
 vi.mock("../../../src/services/Toast.service", () => ({
@@ -192,9 +192,9 @@ vi.mock("../../../src/utils/helpers", () => ({
 }));
 
 vi.mock("../../../src/utils/blobResolver", () => ({
-	resolveThoughtSignature: vi.fn(async (part: { thoughtSignature?: string }) => part.thoughtSignature),
-	resolveAttachmentFile: vi.fn(),
-	resolveGeneratedImageSrc: vi.fn()
+	loadFile: vi.fn(async (part: FilePart) => part.data),
+	loadImageData: vi.fn(async (image: ImagePart) => image.data),
+	loadSignature: vi.fn(async (signature?: string) => signature)
 }));
 
 vi.mock("../../../src/utils/mentions", () => ({
@@ -293,6 +293,12 @@ async function createAndLoadChat(args: {
 	return id;
 }
 
+/** The id of a shown message, as its buttons know it. */
+async function getMessageId(text: string): Promise<string> {
+	const element = getVisibleMessageElements().find((message) => message.textContent?.includes(text));
+	return element!.dataset.messageId!;
+}
+
 function getVisibleMessageElements(): HTMLElement[] {
 	return Array.from(document.querySelectorAll<HTMLElement>(".message")).filter((element) => {
 		return element.dataset.hidden !== "true" && element.style.display !== "none";
@@ -381,25 +387,27 @@ describe("Message send lifecycle", () => {
 			attachmentFiles: makeEmptyFileList()
 		});
 
-		const persistedChat = await testDb.chats.get(chatId);
+		const persistedChat = await readStoredChat(testDb, chatId);
 		const visiblePersistedMessages = (persistedChat?.content ?? []).filter((message) => !message.hidden);
 		expect(visiblePersistedMessages).toHaveLength(2);
 		expect(visiblePersistedMessages[0]).toMatchObject({
 			role: "user",
-			parts: [expect.objectContaining({ text: "Hello normal chat" })]
+			content: [{ type: "text", text: "Hello normal chat" }]
 		});
 		expect(visiblePersistedMessages[1]).toMatchObject({
-			role: "model",
+			role: "assistant",
 			personalityid: "persona-normal",
-			parts: [expect.objectContaining({ text: "Mocked assistant reply" })],
-			thinking: "Mocked thinking",
+			content: [
+				{ type: "reasoning", text: "Mocked thinking" },
+				{ type: "text", text: "Mocked assistant reply" }
+			],
 			originModel: "openai/gpt-5.4"
 		});
 
 		const currentChat = await chatsService.getCurrentChat();
 		const visibleCurrentMessages = (currentChat?.content ?? []).filter((message) => !message.hidden);
 		expect(currentChat?.id).toBe(chatId);
-		expect(visibleCurrentMessages.map((message) => message.role)).toEqual(["user", "model"]);
+		expect(visibleCurrentMessages.map((message) => message.role)).toEqual(["user", "assistant"]);
 		expect(messageService.getIsGenerating(chatId)).toBe(false);
 
 		const visibleDomMessages = getVisibleMessageElements();
@@ -424,7 +432,9 @@ describe("Message send lifecycle", () => {
 		});
 
 		const requestedModels = (await generateRequests()).map((request) => request.model);
-		return { chats: await testDb.chats.toArray(), requestedModels };
+		const ids = await testDb.chats.toCollection().primaryKeys();
+		const chats = await Promise.all(ids.map((id) => readStoredChat(testDb, id)));
+		return { chats: chats.filter((chat) => !!chat), requestedModels };
 	}
 
 	it("titles a new chat on a free model with that model, not the paid title model", async () => {
@@ -452,7 +462,7 @@ describe("Message send lifecycle", () => {
 		expect(chats[0].title).toBe("New Chat");
 		expect(chats[0].content.filter((message) => !message.hidden).map((message) => message.role)).toEqual([
 			"user",
-			"model"
+			"assistant"
 		]);
 		expect(getVisibleMessageTexts()).toEqual(["Hello on a free model", "Free reply"]);
 	});
@@ -511,7 +521,7 @@ describe("Message send lifecycle", () => {
 			})
 		);
 
-		const persistedChat = await testDb.chats.get(chatId);
+		const persistedChat = await readStoredChat(testDb, chatId);
 		expect(persistedChat?.content ?? []).toHaveLength(0);
 		expect(getVisibleMessageElements()).toHaveLength(0);
 		expect(messageService.getIsGenerating(chatId)).toBe(false);
@@ -574,7 +584,7 @@ describe("Message send lifecycle", () => {
 		expect(fetchMock).not.toHaveBeenCalled();
 		expect(toastService.warn).toHaveBeenCalledWith(expect.objectContaining({ title: "Out of image credits" }));
 
-		const persistedChat = await testDb.chats.get(chatId);
+		const persistedChat = await readStoredChat(testDb, chatId);
 		expect(persistedChat?.content ?? []).toHaveLength(0);
 	});
 
@@ -654,13 +664,12 @@ describe("Message send lifecycle", () => {
 		});
 		expect(toastService.warn).not.toHaveBeenCalled();
 
-		const persistedChat = await testDb.chats.get(chatId);
+		const persistedChat = await readStoredChat(testDb, chatId);
 		const visiblePersistedMessages = (persistedChat?.content ?? []).filter((message) => !message.hidden);
 		expect(visiblePersistedMessages).toHaveLength(2);
-		expect(visiblePersistedMessages[1]?.generatedImages?.[0]).toMatchObject({
-			mimeType: "image/png",
-			base64: "mock-b64"
-		});
+		expect(visiblePersistedMessages[1].content).toContainEqual(
+			expect.objectContaining({ type: "image", mimeType: "image/png", data: "mock-b64" })
+		);
 	});
 
 	it("routes a dedicated image model through OpenRouter without EDGE credits", async () => {
@@ -699,8 +708,10 @@ describe("Message send lifecycle", () => {
 		expect(await generateRequests()).toEqual([
 			expect.objectContaining({ provider: "openrouter", model: "google/gemini-2.5-flash-image", imageOnly: true })
 		]);
-		const persistedChat = await testDb.chats.get(chatId);
-		expect(persistedChat?.content.at(-1)?.generatedImages?.[0]).toMatchObject({ base64: "openrouter-b64" });
+		const persistedChat = await readStoredChat(testDb, chatId);
+		expect(persistedChat?.content.at(-1)?.content).toContainEqual(
+			expect.objectContaining({ type: "image", data: "openrouter-b64" })
+		);
 	});
 
 	it("routes a dedicated image model through Google without EDGE credits", async () => {
@@ -740,8 +751,10 @@ describe("Message send lifecycle", () => {
 		expect(await generateRequests()).toEqual([
 			expect.objectContaining({ provider: "gemini", model: "gemini-3-pro-image-preview", imageOnly: true })
 		]);
-		const persistedChat = await testDb.chats.get(chatId);
-		expect(persistedChat?.content.at(-1)?.generatedImages?.[0]).toMatchObject({ base64: "google-b64" });
+		const persistedChat = await readStoredChat(testDb, chatId);
+		expect(persistedChat?.content.at(-1)?.content).toContainEqual(
+			expect.objectContaining({ type: "image", data: "google-b64" })
+		);
 	});
 
 	it("sends a message and stores ordered mocked replies in an RPG group chat", async () => {
@@ -793,20 +806,20 @@ describe("Message send lifecycle", () => {
 			attachmentFiles: makeEmptyFileList()
 		});
 
-		const persistedChat = await testDb.chats.get(chatId);
+		const persistedChat = await readStoredChat(testDb, chatId);
 		const visiblePersistedMessages = (persistedChat?.content ?? []).filter((message) => !message.hidden);
 		expect(visiblePersistedMessages).toHaveLength(3);
 		expect(
 			visiblePersistedMessages.map((message) => ({
 				role: message.role,
 				personalityid: message.personalityid,
-				text: message.parts[0]?.text,
+				text: messageText(message),
 				roundIndex: message.roundIndex
 			}))
 		).toEqual([
 			{ role: "user", personalityid: undefined, text: "Advance the round", roundIndex: 1 },
-			{ role: "model", personalityid: "persona-rpg-a", text: "Alpha takes the lead.", roundIndex: 1 },
-			{ role: "model", personalityid: "persona-rpg-b", text: "Beta follows up.", roundIndex: 1 }
+			{ role: "assistant", personalityid: "persona-rpg-a", text: "Alpha takes the lead.", roundIndex: 1 },
+			{ role: "assistant", personalityid: "persona-rpg-b", text: "Beta follows up.", roundIndex: 1 }
 		]);
 
 		const currentChat = await chatsService.getCurrentChat();
@@ -892,21 +905,21 @@ describe("Message send lifecycle", () => {
 		);
 
 		await waitForCondition(async () => {
-			const chat = await testDb.chats.get(chatId);
+			const chat = await readStoredChat(testDb, chatId);
 			return (chat?.content ?? []).filter((message) => !message.hidden).length >= 2;
 		}, "Timed out waiting for dynamic response to persist");
 
-		const persistedChat = await testDb.chats.get(chatId);
+		const persistedChat = await readStoredChat(testDb, chatId);
 		const visiblePersistedMessages = (persistedChat?.content ?? []).filter((message) => !message.hidden);
 		expect(visiblePersistedMessages).toHaveLength(2);
 		expect(visiblePersistedMessages[0]).toMatchObject({
 			role: "user",
-			parts: [expect.objectContaining({ text: "Step in here" })]
+			content: [{ type: "text", text: "Step in here" }]
 		});
 		expect(visiblePersistedMessages[1]).toMatchObject({
-			role: "model",
+			role: "assistant",
 			personalityid: "persona-dyn-a",
-			parts: [expect.objectContaining({ text: "Dynamic Alpha replies to the ping." })]
+			content: [{ type: "text", text: "Dynamic Alpha replies to the ping." }]
 		});
 
 		const currentChat = await chatsService.getCurrentChat();
@@ -960,19 +973,21 @@ describe("Message send lifecycle", () => {
 			attachmentFiles: makeEmptyFileList()
 		});
 
-		const persistedChat = await testDb.chats.get(chatId);
+		const persistedChat = await readStoredChat(testDb, chatId);
 		const visiblePersistedMessages = (persistedChat?.content ?? []).filter((message) => !message.hidden);
 		expect(visiblePersistedMessages).toHaveLength(2);
 		expect(visiblePersistedMessages[0]).toMatchObject({
 			role: "user",
-			parts: [expect.objectContaining({ text: "Interrupt me" })]
+			content: [{ type: "text", text: "Interrupt me" }]
 		});
 		expect(visiblePersistedMessages[1]).toMatchObject({
-			role: "model",
+			role: "assistant",
 			personalityid: "persona-abort",
 			interrupted: true,
-			thinking: "Partial thinking trace",
-			parts: [expect.objectContaining({ text: "Partial assistant reply" })],
+			content: [
+				{ type: "reasoning", text: "Partial thinking trace" },
+				{ type: "text", text: "Partial assistant reply" }
+			],
 			originModel: "openai/gpt-5.4"
 		});
 
@@ -982,8 +997,10 @@ describe("Message send lifecycle", () => {
 		expect(visibleCurrentMessages).toHaveLength(2);
 		expect(visibleCurrentMessages[1]).toMatchObject({
 			interrupted: true,
-			thinking: "Partial thinking trace",
-			parts: [expect.objectContaining({ text: "Partial assistant reply" })]
+			content: [
+				{ type: "reasoning", text: "Partial thinking trace" },
+				{ type: "text", text: "Partial assistant reply" }
+			]
 		});
 		expect(messageService.getIsGenerating(chatId)).toBe(false);
 
@@ -1023,12 +1040,10 @@ describe("Message send lifecycle", () => {
 				content: [
 					makeUserMessage("First prompt"),
 					makeModelMessage("First reply", { personalityid: "persona-regen", originModel: "openai/gpt-5.4" }),
-					{
-						role: "model",
+					makeModelMessage("__personality_marker__|persona-regen|2026-01-01T00:00:00.000Z", {
 						hidden: true,
-						personalityid: "persona-regen",
-						parts: [{ text: "__personality_marker__|persona-regen|2026-01-01T00:00:00.000Z" }]
-					},
+						personalityid: "persona-regen"
+					}),
 					makeUserMessage("Second prompt"),
 					makeModelMessage("Second reply", { personalityid: "persona-regen", originModel: "openai/gpt-5.4" }),
 					makeUserMessage("Third prompt"),
@@ -1046,22 +1061,21 @@ describe("Message send lifecycle", () => {
 			"Third reply"
 		]);
 
-		await messageService.regenerate(4);
+		await messageService.regenerate(await getMessageId("Second reply"));
 
 		expect((await generateRequests()).length).toBe(1);
-		await chatsService.waitForPendingWrites(chatId);
 
-		const persistedChat = await testDb.chats.get(chatId);
+		const persistedChat = await readStoredChat(testDb, chatId);
 		const persistedContent = persistedChat?.content ?? [];
 		const visiblePersistedMessages = persistedContent.filter((message) => !message.hidden);
-		expect(visiblePersistedMessages.map((message) => message.parts[0]?.text)).toEqual([
+		expect(visiblePersistedMessages.map((message) => messageText(message))).toEqual([
 			"First prompt",
 			"First reply",
 			"Second prompt",
 			"Regenerated second reply"
 		]);
-		expect(persistedContent.some((message) => message.parts[0]?.text === "Third prompt")).toBe(false);
-		expect(persistedContent.some((message) => message.parts[0]?.text === "Third reply")).toBe(false);
+		expect(persistedContent.some((message) => messageText(message) === "Third prompt")).toBe(false);
+		expect(persistedContent.some((message) => messageText(message) === "Third reply")).toBe(false);
 		// The marker left at the end by the cut is dropped, and the persona is introduced where it first spoke.
 		expect(persistedContent.map((message) => (message.hidden ? message.personalityid : null))).toEqual([
 			"persona-regen",
@@ -1071,17 +1085,20 @@ describe("Message send lifecycle", () => {
 			null
 		]);
 		expect(persistedContent.at(-1)).toMatchObject({
-			role: "model",
+			role: "assistant",
 			personalityid: "persona-regen",
-			parts: [expect.objectContaining({ text: "Regenerated second reply" })]
+			content: [
+				{ type: "reasoning", text: "Regenerated thinking" },
+				{ type: "text", text: "Regenerated second reply" }
+			]
 		});
 
 		const currentChat = await chatsService.getCurrentChat();
 		expect(
-			(currentChat?.content ?? []).filter((message) => !message.hidden).map((message) => message.parts[0]?.text)
+			(currentChat?.content ?? []).filter((message) => !message.hidden).map((message) => messageText(message))
 		).toEqual(["First prompt", "First reply", "Second prompt", "Regenerated second reply"]);
-		expect((currentChat?.content ?? []).some((message) => message.parts[0]?.text === "Third prompt")).toBe(false);
-		expect((currentChat?.content ?? []).some((message) => message.parts[0]?.text === "Third reply")).toBe(false);
+		expect((currentChat?.content ?? []).some((message) => messageText(message) === "Third prompt")).toBe(false);
+		expect((currentChat?.content ?? []).some((message) => messageText(message) === "Third reply")).toBe(false);
 		expect(messageService.getIsGenerating(chatId)).toBe(false);
 
 		await waitForCondition(
@@ -1137,24 +1154,23 @@ describe("Message send lifecycle", () => {
 			})
 		});
 
-		await messageService.regenerate(1);
-		await chatsService.waitForPendingWrites(chatId);
+		await messageService.regenerate(await getMessageId("Original reply"));
 
-		const persistedChat = await testDb.chats.get(chatId);
+		const persistedChat = await readStoredChat(testDb, chatId);
 		const visiblePersistedMessages = (persistedChat?.content ?? []).filter((message) => !message.hidden);
-		expect(visiblePersistedMessages.map((message) => message.parts[0]?.text)).toEqual([
+		expect(visiblePersistedMessages.map((message) => messageText(message))).toEqual([
 			"Original prompt",
 			"Regenerated with selected persona"
 		]);
 		expect(visiblePersistedMessages.at(-1)).toMatchObject({
-			role: "model",
+			role: "assistant",
 			personalityid: "persona-selected",
-			parts: [expect.objectContaining({ text: "Regenerated with selected persona" })]
+			content: [{ type: "text", text: "Regenerated with selected persona" }]
 		});
 
 		const currentChat = await chatsService.getCurrentChat();
 		expect((currentChat?.content ?? []).filter((message) => !message.hidden).at(-1)).toMatchObject({
-			role: "model",
+			role: "assistant",
 			personalityid: "persona-selected"
 		});
 		expect(messageService.getIsGenerating(chatId)).toBe(false);
@@ -1264,18 +1280,17 @@ describe("Message send lifecycle", () => {
 		refreshButton?.click();
 
 		await waitForCondition(
-			async () => (await generateRequests()).length === 3,
-			"Timed out waiting for RPG regenerate provider calls"
+			async () => (await generateRequests()).length === 3 && !messageService.getIsGenerating(chatId),
+			"Timed out waiting for the regenerated RPG round"
 		);
-		await chatsService.waitForPendingWrites(chatId);
 
-		const persistedChat = await testDb.chats.get(chatId);
+		const persistedChat = await readStoredChat(testDb, chatId);
 		expect(persistedChat?.content).toHaveLength(5);
 
 		const persistedVisibleMessages = (persistedChat?.content ?? []).filter((message) => !message.hidden);
 		expect(
 			persistedVisibleMessages.map((message) => ({
-				text: message.parts[0]?.text,
+				text: messageText(message),
 				roundIndex: message.roundIndex,
 				personalityid: message.personalityid
 			}))
@@ -1290,7 +1305,7 @@ describe("Message send lifecycle", () => {
 				(message) =>
 					message.hidden &&
 					message.personalityid === "persona-rpg-a" &&
-					message.parts[0]?.text === "__ai_skip_turn__" &&
+					messageText(message) === "__ai_skip_turn__" &&
 					message.roundIndex === 1
 			)
 		).toBe(true);
@@ -1299,7 +1314,7 @@ describe("Message send lifecycle", () => {
 				(message) =>
 					message.hidden &&
 					message.personalityid === "persona-rpg-c" &&
-					message.parts[0]?.text === "__ai_skip_turn__" &&
+					messageText(message) === "__ai_skip_turn__" &&
 					message.roundIndex === 1
 			)
 		).toBe(false);
@@ -1310,7 +1325,7 @@ describe("Message send lifecycle", () => {
 			(currentChat?.content ?? [])
 				.filter((message) => !message.hidden)
 				.map((message) => ({
-					text: message.parts[0]?.text,
+					text: messageText(message),
 					roundIndex: message.roundIndex,
 					personalityid: message.personalityid
 				}))
@@ -1325,7 +1340,7 @@ describe("Message send lifecycle", () => {
 				(message) =>
 					message.hidden &&
 					message.personalityid === "persona-rpg-a" &&
-					message.parts[0]?.text === "__ai_skip_turn__" &&
+					messageText(message) === "__ai_skip_turn__" &&
 					message.roundIndex === 1
 			)
 		).toBe(true);
@@ -1334,7 +1349,7 @@ describe("Message send lifecycle", () => {
 				(message) =>
 					message.hidden &&
 					message.personalityid === "persona-rpg-c" &&
-					message.parts[0]?.text === "__ai_skip_turn__" &&
+					messageText(message) === "__ai_skip_turn__" &&
 					message.roundIndex === 1
 			)
 		).toBe(false);
@@ -1386,7 +1401,7 @@ describe("Message send lifecycle", () => {
 			...outcome,
 			// Storage starts refusing writes mid-reply, as a full disk or a failed sync push would.
 			whileInFlight: () => {
-				vi.spyOn(testDb.chats, "put").mockRejectedValue(new Error("QuotaExceededError"));
+				vi.spyOn(testDb.messages, "bulkPut").mockRejectedValue(new Error("QuotaExceededError"));
 			}
 		});
 		const generationEvents: Array<{ chatId: string; isGenerating: boolean }> = [];
@@ -1428,7 +1443,7 @@ describe("Message send lifecycle", () => {
 		testState.replies.push({
 			text: '{"kind":"reply","text":"Alpha speaks."}',
 			whileInFlight: () => {
-				vi.spyOn(testDb.chats, "put").mockRejectedValue(new Error("QuotaExceededError"));
+				vi.spyOn(testDb.messages, "bulkPut").mockRejectedValue(new Error("QuotaExceededError"));
 			}
 		});
 
@@ -1516,7 +1531,8 @@ describe("Message send lifecycle", () => {
 			return makeReply({ text: "Mocked reply" });
 		});
 		const chatId = await createAndLoadChat({ chatsService, chat: makeChat({ id: "chat-slug", content: [] }) });
-		const put = vi.spyOn(testDb.chats, "put");
+		// Each save updates the chat's own row once.
+		const saves = vi.spyOn(testDb.chats, "update");
 
 		await messageService.send("Hello", {
 			targetChatId: chatId,
@@ -1524,10 +1540,9 @@ describe("Message send lifecycle", () => {
 			attachmentFiles: makeEmptyFileList()
 		});
 
-		const stored = (await testDb.chats.get(chatId))?.content.filter((message) => !message.hidden);
+		const stored = (await readStoredChat(testDb, chatId))?.content.filter((message) => !message.hidden);
 		expect(stored?.[0].debugInfo?.requestSlugs).toEqual(["ab12"]);
-		// The persona marker, the pending messages, and the reply with the id.
-		expect(put).toHaveBeenCalledTimes(3);
+		expect(saves, "one save for the pending messages and one for the reply").toHaveBeenCalledTimes(2);
 	});
 
 	it("sends the chat id for every turn of an RPG round, the narrator's included", async () => {
@@ -1569,7 +1584,7 @@ describe("Message send lifecycle", () => {
 		expect(requests[2].history?.at(-1)?.content, "each speaker sees who said what").toEqual([
 			{ type: "text", text: "Alpha: Alpha speaks." }
 		]);
-		const stored = (await testDb.chats.get(chatId))?.content.map((message) => message.parts[0].text);
+		const stored = (await readStoredChat(testDb, chatId))?.content.map(messageText);
 		expect(stored).toEqual(["The curtain rises.", "Begin", "Alpha speaks.", "Beta speaks.", "The curtain falls."]);
 	});
 });

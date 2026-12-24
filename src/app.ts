@@ -3,6 +3,7 @@ import * as personalityService from "./services/Personality.service";
 import * as settingsService from "./services/Settings.service";
 import * as overlayService from "./services/Overlay.service";
 import * as chatsService from "./services/Chats.service";
+import { convertStoredChats } from "./services/LocalChats.service";
 import * as onboardingService from "./services/Onboarding.service";
 import * as syncService from "./services/Sync.service";
 import * as modelCatalogService from "./services/ModelCatalog.service";
@@ -31,6 +32,9 @@ export async function initializeApp(options: { deferOnboarding?: boolean } = {})
 
 		// Fetches the current models and limits in the background
 		modelCatalogService.initialize();
+
+		// Chats convert when they are opened too, so nothing waits for this.
+		convertStoredChats().catch((error) => console.error("Could not convert stored chats", error));
 
 		//event listeners
 		const hideOverlayButton = document.querySelector("#btn-hide-overlay");

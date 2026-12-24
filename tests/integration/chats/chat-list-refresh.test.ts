@@ -70,19 +70,15 @@ vi.mock("../../../src/services/Toast.service", () => ({
 // The sync boundary: tests switch cloud sync on and decide what reading synced chats returns.
 const syncState = vi.hoisted(() => ({
 	enabled: false,
-	fetchSyncedChatsMetadata: vi.fn()
+	listChats: vi.fn()
 }));
 
 vi.mock("../../../src/services/Sync.service", () => ({
 	isOnlineSyncEnabled: vi.fn(() => syncState.enabled),
-	isSyncActive: vi.fn(() => syncState.enabled),
-	fetchSyncedChatsMetadata: syncState.fetchSyncedChatsMetadata,
-	fetchSyncedChatMetadata: vi.fn(async () => null),
-	hydrateLatestChatMessagesWindow: vi.fn(async () => null),
-	hydrateOlderChatMessagesWindow: vi.fn(async () => null),
-	upsertSyncedChat: vi.fn(async () => true),
-	deleteSyncedChat: vi.fn(async () => true)
+	isSyncActive: vi.fn(() => syncState.enabled)
 }));
+
+vi.mock("../../../src/services/CloudChats.service", () => ({ listChats: syncState.listChats }));
 
 vi.mock("../../../src/services/Pinning.service", () => ({
 	getPinnedChatIds: vi.fn(() => []),
@@ -106,9 +102,9 @@ vi.mock("../../../src/utils/codeBlocks", () => ({
 }));
 
 vi.mock("../../../src/utils/blobResolver", () => ({
-	resolveAttachmentFile: vi.fn(),
-	resolveGeneratedImageSrc: vi.fn(),
-	resolveThoughtSignature: vi.fn(async (part: { thoughtSignature?: string }) => part.thoughtSignature)
+	loadFile: vi.fn(),
+	loadImageData: vi.fn(),
+	loadSignature: vi.fn()
 }));
 
 vi.mock("../../../src/events", () => ({
@@ -141,7 +137,7 @@ describe("chat list refresh", () => {
 		await resetIndexedDb();
 		bootstrapChatDom();
 		syncState.enabled = false;
-		syncState.fetchSyncedChatsMetadata.mockReset();
+		syncState.listChats.mockReset();
 	});
 
 	afterEach(async () => {
@@ -157,7 +153,7 @@ describe("chat list refresh", () => {
 		await chatsService.addChatRecord(makeChat({ id: "chat-b", title: "Beta", content: [] }));
 		// Open the chat the way the sidebar does: its radio is checked and the chat is loaded.
 		document.querySelector<HTMLInputElement>("#chatchat-b")!.click();
-		await chatsService.loadChat("chat-b", testDb);
+		await chatsService.loadChat("chat-b");
 		expect(chatsService.getCurrentChatId()).toBe("chat-b");
 
 		await chatsService.initialize();
@@ -169,7 +165,7 @@ describe("chat list refresh", () => {
 
 	it("keeps the synced chat list when reading it from the cloud fails", async () => {
 		syncState.enabled = true;
-		syncState.fetchSyncedChatsMetadata
+		syncState.listChats
 			.mockResolvedValueOnce([
 				makeChat({ id: "chat-a", title: "Alpha", content: [] }),
 				makeChat({ id: "chat-b", title: "Beta", content: [] })

@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Db } from "../../../src/services/Db.service";
+import type { Db } from "../../../src/types/Db";
+import type { DbChat } from "../../../src/types/Chat";
 import { makeChat } from "../../fixtures/chats";
 import { makeUserMessage } from "../../fixtures/messages";
 import { waitForCondition } from "../../helpers/async";
-import { resetIndexedDb } from "../../helpers/db";
+import { messageText } from "../../../src/utils/messageContent";
+import { readStoredChat, resetIndexedDb } from "../../helpers/db";
 import { bootstrapAppDom } from "../../helpers/dom";
 import { MockDataTransfer } from "../../helpers/files";
 
@@ -98,9 +100,9 @@ vi.mock("../../../src/utils/codeBlocks", () => ({
 }));
 
 vi.mock("../../../src/utils/blobResolver", () => ({
-	resolveAttachmentFile: vi.fn(),
-	resolveGeneratedImageSrc: vi.fn(),
-	resolveThoughtSignature: vi.fn(async (part: { thoughtSignature?: string }) => part.thoughtSignature)
+	loadFile: vi.fn(),
+	loadImageData: vi.fn(),
+	loadSignature: vi.fn()
 }));
 
 vi.mock("../../../src/events", () => ({
@@ -109,6 +111,11 @@ vi.mock("../../../src/events", () => ({
 	})
 }));
 
+/** Message n has a fixed id, so elements can be found by it. */
+const idOf = (index: number | string) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+
+const textAt = (chat: DbChat | null | undefined, index: number) => chat && messageText(chat.content[index]);
+
 function bootstrapChatDom(): void {
 	bootstrapAppDom();
 }
@@ -116,7 +123,7 @@ function bootstrapChatDom(): void {
 function makeLongChatMessageContent(total: number): ReturnType<typeof makeUserMessage>[] {
 	return Array.from({ length: total }, (_, index) => {
 		const label = index.toString().padStart(3, "0");
-		return makeUserMessage(`Long chat message ${label}`);
+		return makeUserMessage(`Long chat message ${label}`, { id: idOf(index) });
 	});
 }
 
@@ -185,32 +192,32 @@ describe("paged long-chat message editing", () => {
 			messageCount: 150
 		});
 
-		const renderedMessages = Array.from(document.querySelectorAll<HTMLElement>(".message[data-chat-index]"));
+		const renderedMessages = Array.from(document.querySelectorAll<HTMLElement>(".message[data-message-id]"));
 		expect(renderedMessages).toHaveLength(50);
-		expect(renderedMessages[0]?.dataset.chatIndex).toBe("100");
-		expect(renderedMessages[49]?.dataset.chatIndex).toBe("149");
+		expect(renderedMessages[0]?.dataset.messageId).toBe(idOf(100));
+		expect(renderedMessages[49]?.dataset.messageId).toBe(idOf(149));
 		expect(renderedMessages[0]?.querySelector(".message-text")?.textContent).toContain("Long chat message 100");
 		expect(renderedMessages[49]?.querySelector(".message-text")?.textContent).toContain("Long chat message 149");
 
-		expect(document.querySelector(`.message[data-chat-index='99']`)).toBeNull();
-		expect(document.querySelector(`.message[data-chat-index='150']`)).toBeNull();
+		expect(document.querySelector(`.message[data-message-id="${idOf(99)}"]`)).toBeNull();
+		expect(document.querySelector(`.message[data-message-id="${idOf(150)}"]`)).toBeNull();
 
 		const currentChat = await chatsService.getCurrentChat();
 		expect(currentChat?.content).toHaveLength(150);
-		expect(currentChat?.content[0]?.parts[0]?.text).toBe("Long chat message 000");
-		expect(currentChat?.content[99]?.parts[0]?.text).toBe("Long chat message 099");
-		expect(currentChat?.content[100]?.parts[0]?.text).toBe("Long chat message 100");
-		expect(currentChat?.content[149]?.parts[0]?.text).toBe("Long chat message 149");
+		expect(textAt(currentChat, 0)).toBe("Long chat message 000");
+		expect(textAt(currentChat, 99)).toBe("Long chat message 099");
+		expect(textAt(currentChat, 100)).toBe("Long chat message 100");
+		expect(textAt(currentChat, 149)).toBe("Long chat message 149");
 
-		const persistedChat = await testDb.chats.get("chat-long-initial-window");
+		const persistedChat = await readStoredChat(testDb, "chat-long-initial-window");
 		expect(persistedChat?.content).toHaveLength(150);
-		expect(persistedChat?.content[0]?.parts[0]?.text).toBe("Long chat message 000");
-		expect(persistedChat?.content[99]?.parts[0]?.text).toBe("Long chat message 099");
-		expect(persistedChat?.content[100]?.parts[0]?.text).toBe("Long chat message 100");
-		expect(persistedChat?.content[149]?.parts[0]?.text).toBe("Long chat message 149");
+		expect(textAt(persistedChat, 0)).toBe("Long chat message 000");
+		expect(textAt(persistedChat, 99)).toBe("Long chat message 099");
+		expect(textAt(persistedChat, 100)).toBe("Long chat message 100");
+		expect(textAt(persistedChat, 149)).toBe("Long chat message 149");
 	});
 
-	it("edits absolute message index in a 150 message paged chat", async () => {
+	it("edits the shown message of a chat that is only partly on the page", async () => {
 		const { db: testDb, chatsService } = await loadServices();
 		db = testDb;
 
@@ -220,18 +227,18 @@ describe("paged long-chat message editing", () => {
 			messageCount: 150
 		});
 
-		const visibleMessages = Array.from(document.querySelectorAll<HTMLElement>(".message[data-chat-index]"));
+		const visibleMessages = Array.from(document.querySelectorAll<HTMLElement>(".message[data-message-id]"));
 		expect(visibleMessages).toHaveLength(50);
-		expect(visibleMessages[0]?.dataset.chatIndex).toBe("100");
+		expect(visibleMessages[0]?.dataset.messageId).toBe(idOf(100));
 		expect(visibleMessages[0]?.querySelector(".message-text")?.textContent).toContain("Long chat message 100");
-		expect(visibleMessages[49]?.dataset.chatIndex).toBe("149");
+		expect(visibleMessages[49]?.dataset.messageId).toBe(idOf(149));
 
 		const targetMessage = visibleMessages[0];
 		const targetText = targetMessage.querySelector<HTMLElement>(".message-text");
 		const editButton = targetMessage.querySelector<HTMLButtonElement>(".btn-edit");
 		const saveButton = targetMessage.querySelector<HTMLButtonElement>(".btn-save");
 
-		expect(targetMessage.dataset.chatIndex).toBe("100");
+		expect(targetMessage.dataset.messageId).toBe(idOf(100));
 		expect(editButton).not.toBeNull();
 		expect(saveButton).not.toBeNull();
 
@@ -246,42 +253,42 @@ describe("paged long-chat message editing", () => {
 			throw new Error("Missing target message text element");
 		}
 
-		targetText.innerText = "Edited absolute message 100";
+		targetText.innerText = "Edited message 100";
 		saveButton?.click();
 
 		await waitForCondition(async () => {
-			const chat = await testDb.chats.get("chat-long-paged");
-			return chat?.content[100]?.parts[0]?.text === "Edited absolute message 100";
+			const chat = await readStoredChat(testDb, "chat-long-paged");
+			return textAt(chat, 100) === "Edited message 100";
 		}, "Timed out waiting for edited message to persist");
 
-		const persistedChat = await testDb.chats.get("chat-long-paged");
-		expect(persistedChat?.content[99]?.parts[0]?.text).toBe("Long chat message 099");
-		expect(persistedChat?.content[100]?.parts[0]?.text).toBe("Edited absolute message 100");
-		expect(persistedChat?.content[101]?.parts[0]?.text).toBe("Long chat message 101");
+		const persistedChat = await readStoredChat(testDb, "chat-long-paged");
+		expect(textAt(persistedChat, 99)).toBe("Long chat message 099");
+		expect(textAt(persistedChat, 100)).toBe("Edited message 100");
+		expect(textAt(persistedChat, 101)).toBe("Long chat message 101");
 
 		const currentChat = await chatsService.getCurrentChat();
-		expect(currentChat?.content[99]?.parts[0]?.text).toBe("Long chat message 099");
-		expect(currentChat?.content[100]?.parts[0]?.text).toBe("Edited absolute message 100");
-		expect(currentChat?.content[101]?.parts[0]?.text).toBe("Long chat message 101");
+		expect(textAt(currentChat, 99)).toBe("Long chat message 099");
+		expect(textAt(currentChat, 100)).toBe("Edited message 100");
+		expect(textAt(currentChat, 101)).toBe("Long chat message 101");
 
 		await waitForCondition(() => {
 			const rerenderedTarget = document.querySelector<HTMLElement>(
-				`.message[data-chat-index='100'] .message-text`
+				`.message[data-message-id="${idOf(100)}"] .message-text`
 			);
-			return rerenderedTarget?.textContent?.includes("Edited absolute message 100") === true;
+			return rerenderedTarget?.textContent?.includes("Edited message 100") === true;
 		}, "Timed out waiting for edited message DOM to update");
 
-		expect(document.querySelector(`.message[data-chat-index='99']`)).toBeNull();
+		expect(document.querySelector(`.message[data-message-id="${idOf(99)}"]`)).toBeNull();
 		expect(
-			document.querySelector<HTMLElement>(`.message[data-chat-index='100'] .message-text`)?.textContent
-		).toContain("Edited absolute message 100");
+			document.querySelector<HTMLElement>(`.message[data-message-id="${idOf(100)}"] .message-text`)?.textContent
+		).toContain("Edited message 100");
 		expect(
-			document.querySelector<HTMLElement>(`.message[data-chat-index='101'] .message-text`)?.textContent
+			document.querySelector<HTMLElement>(`.message[data-message-id="${idOf(101)}"] .message-text`)?.textContent
 		).toContain("Long chat message 101");
-		expect(Array.from(document.querySelectorAll<HTMLElement>(".message[data-chat-index]"))).toHaveLength(50);
+		expect(Array.from(document.querySelectorAll<HTMLElement>(".message[data-message-id]"))).toHaveLength(50);
 	});
 
-	it("loads older messages without remapping absolute chat indices", async () => {
+	it("loads older messages above the ones that are shown", async () => {
 		const { db: testDb, chatsService } = await loadServices();
 		db = testDb;
 
@@ -295,11 +302,11 @@ describe("paged long-chat message editing", () => {
 		expect(scrollContainer).not.toBeNull();
 
 		const initiallyVisibleMessages = Array.from(
-			document.querySelectorAll<HTMLElement>(".message[data-chat-index]")
+			document.querySelectorAll<HTMLElement>(".message[data-message-id]")
 		);
 		expect(initiallyVisibleMessages).toHaveLength(50);
-		expect(initiallyVisibleMessages[0]?.dataset.chatIndex).toBe("100");
-		expect(initiallyVisibleMessages[49]?.dataset.chatIndex).toBe("149");
+		expect(initiallyVisibleMessages[0]?.dataset.messageId).toBe(idOf(100));
+		expect(initiallyVisibleMessages[49]?.dataset.messageId).toBe(idOf(149));
 
 		if (!scrollContainer) {
 			throw new Error("Missing scroll container");
@@ -309,16 +316,16 @@ describe("paged long-chat message editing", () => {
 		scrollContainer.dispatchEvent(new Event("scroll"));
 
 		await waitForCondition(() => {
-			const renderedMessages = Array.from(document.querySelectorAll<HTMLElement>(".message[data-chat-index]"));
+			const renderedMessages = Array.from(document.querySelectorAll<HTMLElement>(".message[data-message-id]"));
 			return renderedMessages.length === 100;
 		}, "Timed out waiting for older messages to prepend");
 
-		const renderedMessages = Array.from(document.querySelectorAll<HTMLElement>(".message[data-chat-index]"));
+		const renderedMessages = Array.from(document.querySelectorAll<HTMLElement>(".message[data-message-id]"));
 		expect(renderedMessages).toHaveLength(100);
-		expect(renderedMessages[0]?.dataset.chatIndex).toBe("50");
-		expect(renderedMessages[49]?.dataset.chatIndex).toBe("99");
-		expect(renderedMessages[50]?.dataset.chatIndex).toBe("100");
-		expect(renderedMessages[99]?.dataset.chatIndex).toBe("149");
+		expect(renderedMessages[0]?.dataset.messageId).toBe(idOf(50));
+		expect(renderedMessages[49]?.dataset.messageId).toBe(idOf(99));
+		expect(renderedMessages[50]?.dataset.messageId).toBe(idOf(100));
+		expect(renderedMessages[99]?.dataset.messageId).toBe(idOf(149));
 
 		expect(renderedMessages[0]?.querySelector(".message-text")?.textContent).toContain("Long chat message 050");
 		expect(renderedMessages[49]?.querySelector(".message-text")?.textContent).toContain("Long chat message 099");
@@ -326,29 +333,29 @@ describe("paged long-chat message editing", () => {
 		expect(renderedMessages[99]?.querySelector(".message-text")?.textContent).toContain("Long chat message 149");
 
 		expect(
-			document.querySelector<HTMLElement>(`.message[data-chat-index='50'] .message-text`)?.textContent
+			document.querySelector<HTMLElement>(`.message[data-message-id="${idOf(50)}"] .message-text`)?.textContent
 		).toContain("Long chat message 050");
 		expect(
-			document.querySelector<HTMLElement>(`.message[data-chat-index='99'] .message-text`)?.textContent
+			document.querySelector<HTMLElement>(`.message[data-message-id="${idOf(99)}"] .message-text`)?.textContent
 		).toContain("Long chat message 099");
 		expect(
-			document.querySelector<HTMLElement>(`.message[data-chat-index='100'] .message-text`)?.textContent
+			document.querySelector<HTMLElement>(`.message[data-message-id="${idOf(100)}"] .message-text`)?.textContent
 		).toContain("Long chat message 100");
 		expect(
-			document.querySelector<HTMLElement>(`.message[data-chat-index='149'] .message-text`)?.textContent
+			document.querySelector<HTMLElement>(`.message[data-message-id="${idOf(149)}"] .message-text`)?.textContent
 		).toContain("Long chat message 149");
-		expect(document.querySelector(`.message[data-chat-index='49']`)).toBeNull();
+		expect(document.querySelector(`.message[data-message-id="${idOf(49)}"]`)).toBeNull();
 
 		const currentChat = await chatsService.getCurrentChat();
-		expect(currentChat?.content[50]?.parts[0]?.text).toBe("Long chat message 050");
-		expect(currentChat?.content[99]?.parts[0]?.text).toBe("Long chat message 099");
-		expect(currentChat?.content[100]?.parts[0]?.text).toBe("Long chat message 100");
-		expect(currentChat?.content[149]?.parts[0]?.text).toBe("Long chat message 149");
+		expect(textAt(currentChat, 50)).toBe("Long chat message 050");
+		expect(textAt(currentChat, 99)).toBe("Long chat message 099");
+		expect(textAt(currentChat, 100)).toBe("Long chat message 100");
+		expect(textAt(currentChat, 149)).toBe("Long chat message 149");
 
-		const persistedChat = await testDb.chats.get("chat-long-prepend");
-		expect(persistedChat?.content[50]?.parts[0]?.text).toBe("Long chat message 050");
-		expect(persistedChat?.content[99]?.parts[0]?.text).toBe("Long chat message 099");
-		expect(persistedChat?.content[100]?.parts[0]?.text).toBe("Long chat message 100");
-		expect(persistedChat?.content[149]?.parts[0]?.text).toBe("Long chat message 149");
+		const persistedChat = await readStoredChat(testDb, "chat-long-prepend");
+		expect(textAt(persistedChat, 50)).toBe("Long chat message 050");
+		expect(textAt(persistedChat, 99)).toBe("Long chat message 099");
+		expect(textAt(persistedChat, 100)).toBe("Long chat message 100");
+		expect(textAt(persistedChat, 149)).toBe("Long chat message 149");
 	});
 });
