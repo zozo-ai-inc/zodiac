@@ -31,6 +31,79 @@
 
 			gtag("config", "G-VCHJXFGB08");
 		</script>
+		<!-- Recovers when a script is missing at startup, as can happen while a deploy rolls out. Script and styles are
+		inline because the app's own files can be the missing ones. -->
+		<style>
+			#startup-error:not([hidden]) {
+				position: fixed;
+				inset: 0;
+				z-index: var(--layer-toast, 99999);
+				display: flex;
+				flex-direction: column;
+				align-items: center;
+				justify-content: center;
+				gap: 1rem;
+				padding: 1.5rem;
+				text-align: center;
+				font-family: system-ui, sans-serif;
+				color: var(--body-fg, #fff);
+				background-color: var(--body-bg, #12171d);
+			}
+		</style>
+		<script>
+			(() => {
+				const reloadedKey = "startup_reloaded";
+				let handled = false;
+
+				function showError() {
+					document.querySelector("#main-container").inert = true;
+					document.querySelector("#startup-error").hidden = false;
+					document.querySelector("#btn-startup-retry").focus();
+				}
+
+				function recover() {
+					// app.ts clears aria-busy once the app is usable; reloading after that could lose a draft.
+					const isRunning = document.querySelector("#main-container")?.getAttribute("aria-busy") === "false";
+					if (handled || isRunning) return;
+					handled = true;
+
+					let canReload = false;
+					try {
+						const alreadyReloaded = sessionStorage.getItem(reloadedKey);
+						sessionStorage.setItem(reloadedKey, "true");
+						canReload = !alreadyReloaded;
+					} catch {
+						// Without storage a second failure looks like the first, so reloading could loop.
+					}
+
+					if (canReload) {
+						// The pause gives a deploy a moment to make its files available.
+						setTimeout(() => location.reload(), 1000);
+					} else if (document.readyState === "loading") {
+						document.addEventListener("DOMContentLoaded", showError);
+					} else {
+						showError();
+					}
+				}
+
+				// A failed script only reports to itself, so it is caught on the way down.
+				window.addEventListener(
+					"error",
+					(event) => {
+						if (event.target instanceof HTMLScriptElement && event.target.type === "module") recover();
+					},
+					true
+				);
+				window.addEventListener("startup-failed", recover);
+				window.addEventListener("startup-succeeded", () => {
+					try {
+						sessionStorage.removeItem(reloadedKey);
+					} catch {
+						// Nothing was stored either.
+					}
+				});
+			})();
+		</script>
 	</head>
 
 	<body>
@@ -3859,6 +3932,13 @@ Your Max plan no longer has a monthly usage limit.</textarea
 				</div>
 				<div id="model-picker-model-list" class="settings-list" role="listbox" aria-label="Models"></div>
 			</div>
+		</div>
+
+		<div id="startup-error" role="alert" hidden>
+			<p>Zozo Chat couldn't start. Check your connection and try again.</p>
+			<button id="btn-startup-retry" type="button" class="btn btn-primary" onclick="location.reload()">
+				Try again
+			</button>
 		</div>
 
 		<script type="module" src="main.ts" defer></script>
