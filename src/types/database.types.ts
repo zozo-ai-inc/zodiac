@@ -317,6 +317,51 @@ export type Database = {
 				};
 				Relationships: [];
 			};
+			credit_ledger: {
+				Row: {
+					amount: number;
+					balance_after: number;
+					bucket: string;
+					created_at: string;
+					credit_type: string;
+					id: number;
+					kind: string;
+					reference: string | null;
+					user_id: string;
+				};
+				ComputedFields: never;
+				Insert: {
+					amount: number;
+					balance_after: number;
+					bucket: string;
+					created_at?: string;
+					credit_type: string;
+					id?: never;
+					kind: string;
+					reference?: string | null;
+					user_id: string;
+				};
+				Update: {
+					amount?: number;
+					balance_after?: number;
+					bucket?: string;
+					created_at?: string;
+					credit_type?: string;
+					id?: never;
+					kind?: string;
+					reference?: string | null;
+					user_id?: string;
+				};
+				Relationships: [
+					{
+						foreignKeyName: "credit_ledger_user_id_fkey";
+						columns: ["user_id"];
+						isOneToOne: false;
+						referencedRelation: "admin_dashboard";
+						referencedColumns: ["user_id"];
+					}
+				];
+			};
 			dashboard_settings: {
 				Row: {
 					settings: NonNullable<Json>;
@@ -473,6 +518,7 @@ export type Database = {
 					granted_image_generations: number;
 					remaining_image_generations: number;
 					source_price_id: string | null;
+					unlimited: boolean;
 					updated_at: string;
 					user_id: string;
 				};
@@ -484,6 +530,7 @@ export type Database = {
 					granted_image_generations?: number;
 					remaining_image_generations?: number;
 					source_price_id?: string | null;
+					unlimited?: boolean;
 					updated_at?: string;
 					user_id: string;
 				};
@@ -494,6 +541,7 @@ export type Database = {
 					granted_image_generations?: number;
 					remaining_image_generations?: number;
 					source_price_id?: string | null;
+					unlimited?: boolean;
 					updated_at?: string;
 					user_id?: string;
 				};
@@ -587,6 +635,7 @@ export type Database = {
 					granted_mega_credits: number;
 					remaining_mega_credits: number;
 					source_price_id: string | null;
+					unlimited: boolean;
 					updated_at: string;
 					user_id: string;
 				};
@@ -598,6 +647,7 @@ export type Database = {
 					granted_mega_credits?: number;
 					remaining_mega_credits?: number;
 					source_price_id?: string | null;
+					unlimited?: boolean;
 					updated_at?: string;
 					user_id: string;
 				};
@@ -608,6 +658,7 @@ export type Database = {
 					granted_mega_credits?: number;
 					remaining_mega_credits?: number;
 					source_price_id?: string | null;
+					unlimited?: boolean;
 					updated_at?: string;
 					user_id?: string;
 				};
@@ -616,6 +667,70 @@ export type Database = {
 						foreignKeyName: "mega_credits_user_id_fkey";
 						columns: ["user_id"];
 						isOneToOne: true;
+						referencedRelation: "admin_dashboard";
+						referencedColumns: ["user_id"];
+					}
+				];
+			};
+			paid_periods: {
+				Row: {
+					created_at: string;
+					ended_at: string | null;
+					image_credits_per_month: number | null;
+					mega_credits_per_month: number | null;
+					month_anchor: string;
+					months: number | null;
+					period_end: string;
+					period_start: string;
+					plan_id: string;
+					price_id: string | null;
+					source: string;
+					storage_bytes: number;
+					user_id: string;
+				};
+				ComputedFields: never;
+				Insert: {
+					created_at?: string;
+					ended_at?: string | null;
+					image_credits_per_month?: number | null;
+					mega_credits_per_month?: number | null;
+					month_anchor: string;
+					months?: number | null;
+					period_end: string;
+					period_start: string;
+					plan_id: string;
+					price_id?: string | null;
+					source: string;
+					storage_bytes: number;
+					user_id: string;
+				};
+				Update: {
+					created_at?: string;
+					ended_at?: string | null;
+					image_credits_per_month?: number | null;
+					mega_credits_per_month?: number | null;
+					month_anchor?: string;
+					months?: number | null;
+					period_end?: string;
+					period_start?: string;
+					plan_id?: string;
+					price_id?: string | null;
+					source?: string;
+					storage_bytes?: number;
+					user_id?: string;
+				};
+				Relationships: [
+					{
+						foreignKeyName: "paid_periods_plan_id_fkey";
+						columns: ["plan_id"];
+						isOneToOne: false;
+						referencedRelation: "plans";
+						referencedColumns: ["id"];
+					},
+					{
+						foreignKeyName: "paid_periods_user_id_fkey";
+						columns: ["user_id"];
+						isOneToOne: false;
 						referencedRelation: "admin_dashboard";
 						referencedColumns: ["user_id"];
 					}
@@ -885,6 +1000,73 @@ export type Database = {
 					}
 				];
 			};
+			plan_prices: {
+				Row: {
+					interval_months: number;
+					plan_id: string;
+					price_id: string;
+					stripe_account: string;
+				};
+				ComputedFields: never;
+				Insert: {
+					interval_months: number;
+					plan_id: string;
+					price_id: string;
+					stripe_account: string;
+				};
+				Update: {
+					interval_months?: number;
+					plan_id?: string;
+					price_id?: string;
+					stripe_account?: string;
+				};
+				Relationships: [
+					{
+						foreignKeyName: "plan_prices_plan_id_fkey";
+						columns: ["plan_id"];
+						isOneToOne: false;
+						referencedRelation: "plans";
+						referencedColumns: ["id"];
+					}
+				];
+			};
+			plans: {
+				Row: {
+					for_sale: boolean;
+					id: string;
+					image_credits_per_month: number | null;
+					image_credits_unlimited: boolean;
+					mega_credits_per_month: number | null;
+					mega_credits_unlimited: boolean;
+					name: string;
+					storage_bytes: number;
+					updated_at: string;
+				};
+				ComputedFields: never;
+				Insert: {
+					for_sale?: boolean;
+					id: string;
+					image_credits_per_month?: number | null;
+					image_credits_unlimited?: boolean;
+					mega_credits_per_month?: number | null;
+					mega_credits_unlimited?: boolean;
+					name: string;
+					storage_bytes: number;
+					updated_at?: string;
+				};
+				Update: {
+					for_sale?: boolean;
+					id?: string;
+					image_credits_per_month?: number | null;
+					image_credits_unlimited?: boolean;
+					mega_credits_per_month?: number | null;
+					mega_credits_unlimited?: boolean;
+					name?: string;
+					storage_bytes?: number;
+					updated_at?: string;
+				};
+				Relationships: [];
+			};
 			profiles: {
 				Row: {
 					avatar: string | null;
@@ -1002,6 +1184,7 @@ export type Database = {
 					cancel_at_period_end: boolean | null;
 					created_at: string;
 					current_period_end: string | null;
+					plan_id: string | null;
 					price_id: string | null;
 					price_lookup_key: string | null;
 					remaining_image_generations: number;
@@ -1017,6 +1200,7 @@ export type Database = {
 					cancel_at_period_end?: boolean | null;
 					created_at?: string;
 					current_period_end?: string | null;
+					plan_id?: string | null;
 					price_id?: string | null;
 					price_lookup_key?: string | null;
 					remaining_image_generations?: number;
@@ -1031,6 +1215,7 @@ export type Database = {
 					cancel_at_period_end?: boolean | null;
 					created_at?: string;
 					current_period_end?: string | null;
+					plan_id?: string | null;
 					price_id?: string | null;
 					price_lookup_key?: string | null;
 					remaining_image_generations?: number;
@@ -1042,6 +1227,13 @@ export type Database = {
 					user_id?: string;
 				};
 				Relationships: [
+					{
+						foreignKeyName: "user_subscriptions_plan_id_fkey";
+						columns: ["plan_id"];
+						isOneToOne: false;
+						referencedRelation: "plans";
+						referencedColumns: ["id"];
+					},
 					{
 						foreignKeyName: "user_subscriptions_user_id_fkey";
 						columns: ["user_id"];
@@ -1482,7 +1674,11 @@ export type Database = {
 		};
 		Functions: {
 			add_purchased_image_credits: {
-				Args: { credits_to_add: number; target_user_id: string };
+				Args: {
+					credits_to_add: number;
+					p_reference?: string;
+					target_user_id: string;
+				};
 				Returns: number;
 			};
 			admin_llm_usage_models: {
@@ -1555,7 +1751,7 @@ export type Database = {
 				Returns: undefined;
 			};
 			consume_image_credits: {
-				Args: { p_cost: number; p_user_id: string };
+				Args: { p_cost: number; p_reference?: string; p_user_id: string };
 				Returns: {
 					consumed_purchased: number;
 					consumed_subscription: number;
@@ -1565,13 +1761,22 @@ export type Database = {
 				}[];
 			};
 			consume_mega_credits: {
-				Args: { p_cost?: number; p_user_id: string };
+				Args: { p_cost?: number; p_reference?: string; p_user_id: string };
 				Returns: {
+					consumed: number;
 					remaining: number;
 					success: boolean;
 				}[];
 			};
+			count_paid_months: {
+				Args: { p_end: string; p_start: string };
+				Returns: number;
+			};
 			delete_synced_chat: { Args: { p_chat_id: string }; Returns: undefined };
+			end_plan_credits: {
+				Args: { p_now?: string; p_user_id: string };
+				Returns: undefined;
+			};
 			get_persona_download_count: {
 				Args: { persona_uuid: string };
 				Returns: number;
@@ -1587,6 +1792,29 @@ export type Database = {
 				Args: Record<PropertyKey, never>;
 				Returns: undefined;
 			};
+			paid_period_month: {
+				Args: {
+					p_at: string;
+					p_period: Omit<
+						Database["public"]["Tables"]["paid_periods"]["Row"],
+						Database["public"]["Tables"]["paid_periods"]["ComputedFields"]
+					>;
+				};
+				Returns: Record<string, unknown>;
+			};
+			plan_credits_due: {
+				Args: {
+					p_from: string;
+					p_month_end: string;
+					p_month_start: string;
+					p_previous_end: string;
+					p_previous_granted: number;
+					p_previous_start: string;
+					p_rate: number;
+				};
+				Returns: Record<string, unknown>;
+			};
+			plan_id_from_lookup_key: { Args: { lookup_key: string }; Returns: string };
 			purge_expired_synced_data: {
 				Args: Record<PropertyKey, never>;
 				Returns: undefined;
@@ -1595,9 +1823,36 @@ export type Database = {
 				Args: { target_user_id: string };
 				Returns: undefined;
 			};
+			record_paid_invoice: {
+				Args: {
+					p_interval_months: number;
+					p_invoice_id: string;
+					p_now?: string;
+					p_period_end: string;
+					p_period_start: string;
+					p_plan_id: string;
+					p_price_id: string;
+					p_user_id: string;
+				};
+				Returns: string;
+			};
 			refund_image_credits: {
-				Args: { p_purchased: number; p_subscription: number; p_user_id: string };
+				Args: {
+					p_purchased: number;
+					p_reference?: string;
+					p_subscription: number;
+					p_user_id: string;
+				};
 				Returns: undefined;
+			};
+			refund_mega_credits: {
+				Args: { p_amount: number; p_reference?: string; p_user_id: string };
+				Returns: undefined;
+			};
+			release_due_plan_credits: { Args: { p_now?: string }; Returns: number };
+			release_plan_credits: {
+				Args: { p_now?: string; p_user_id: string };
+				Returns: boolean;
 			};
 			save_synced_chat: {
 				Args: {
@@ -1611,10 +1866,28 @@ export type Database = {
 				};
 				Returns: Json;
 			};
+			set_credit_change: {
+				Args: { p_kind: string; p_reference?: string };
+				Returns: undefined;
+			};
 			set_session_user: { Args: { user_id_value: string }; Returns: undefined };
 			set_user_storage_quota: {
 				Args: { new_quota_bytes: number; target_user_id: string };
 				Returns: undefined;
+			};
+			start_paid_period: {
+				Args: {
+					p_month_anchor: string;
+					p_months: number;
+					p_now: string;
+					p_period_end: string;
+					p_period_start: string;
+					p_plan_id: string;
+					p_price_id: string;
+					p_source: string;
+					p_user_id: string;
+				};
+				Returns: string;
 			};
 			synced_message_copy_retention: {
 				Args: Record<PropertyKey, never>;
