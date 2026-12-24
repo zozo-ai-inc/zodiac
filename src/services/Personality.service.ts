@@ -163,6 +163,10 @@ export async function initialize() {
 	onAppEvent("sync-data-pulled", () => {
 		invalidateSyncedPersonasCache();
 	});
+	onAppEvent("synced-personas-changed", () => {
+		invalidateSyncedPersonasCache();
+		void reloadFromDb();
+	});
 	onAppEvent("sync-setup-complete", () => {
 		invalidateSyncedPersonasCache();
 	});
@@ -503,7 +507,7 @@ export async function add(personality: Personality, explicitId?: string): Promis
 			danger({ title: "Sync locked", text: "Unlock cloud sync before adding personas." });
 			return false;
 		}
-		const syncedOk = await syncService.pushPersona(personaToSave);
+		const syncedOk = await syncService.pushPersona(personaToSave, { keepIfFailed: true, isNew: true });
 		if (!syncedOk) {
 			danger({ title: "Sync failed", text: "Failed to save persona to cloud." });
 			return false;
@@ -539,7 +543,7 @@ export async function edit(id: string, personality: Personality): Promise<boolea
 		}
 		if (!existing) return false;
 		const merged = normalizePersonaTimestamps({ ...(existing as DbPersonality), ...updateData, id });
-		const syncedOk = await syncService.pushPersona(merged);
+		const syncedOk = await syncService.pushPersona(merged, { keepIfFailed: true });
 		if (!syncedOk) {
 			danger({ title: "Sync failed", text: "Failed to update persona in cloud." });
 			return false;

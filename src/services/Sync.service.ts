@@ -6,7 +6,8 @@
  * - Chats are read from and written to the cloud directly, message by message (CloudChats.service.ts)
  * - Write-through: every local persona mutation pushes an encrypted copy to Supabase
  * - Pull-on-login: on session start, pull remote personas and settings and merge them into this device's
- * - Offline queue: failed persona and settings pushes are queued and retried on reconnect
+ * - Retries: changes to chats and personas that failed to upload are kept encrypted (PendingSaves.service.ts) and
+ *   retried after unlocking, on reconnect, and every minute until they are uploaded. Failed settings pushes are too.
  * - E2EE: all data is encrypted client-side with AES-256-GCM before upload
  *
  * This service never reads or writes plaintext data to Supabase.
@@ -18,14 +19,17 @@ import * as crypto from "./Crypto.service";
 import * as blobStore from "./BlobStore.service";
 import * as cloudChats from "./CloudChats.service";
 import * as localChats from "./LocalChats.service";
+import * as pendingSaves from "./PendingSaves.service";
 import * as toastService from "./Toast.service";
 import { db } from "./Db.service";
 import { dispatchAppEvent } from "../events";
 import type { SyncStatus } from "../events";
 import type { ToastOptions } from "../types/Toast";
 import type { ChatMessage } from "../types/ChatMessage";
+import type { EncryptedRow, PendingPersonaSave } from "../types/PendingSave";
 import type { DbPersonality } from "../types/Personality";
 import type { SubscriptionTier, UserSubscription } from "../types/Supabase";
+import { runExclusively } from "../utils/exclusive";
 import { base64Size } from "../utils/messageContent";
 import { SETTINGS_STORAGE_KEYS, SYNCABLE_SETTINGS_KEYS } from "../constants/SettingsStorageKeys";
 
@@ -56,19 +60,11 @@ export interface LegacyMediaMigrationProgress {
 	message: string;
 }
 
-interface QueuedOperation {
-	id: string;
-	table: "chats" | "personas" | "settings";
-	operation: "upsert" | "delete";
-	entityId?: string;
-	timestamp: number;
-	retryCount?: number;
-}
-
 // ── State ──────────────────────────────────────────────────────────────────
 
 let syncStatus: SyncStatus = "idle";
-let offlineQueue: QueuedOperation[] = [];
+let hasUnsyncedSettings = false;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let syncPrefsCache: SyncPreferences | null = null;
 let suppressSyncHooksDepth = 0;
 /**
@@ -78,9 +74,11 @@ let suppressSyncHooksDepth = 0;
 let setupUpload: { localDataChanged: boolean; quotaExceeded: boolean } | null = null;
 
 const SYNC_PROMPT_SEEN_KEY = "zodiac-sync-prompt-seen";
-const OFFLINE_QUEUE_KEY = "zodiac-sync-offline-queue";
+/** Versions up to v1.8.19 list every failed operation here, but only settings can be retried from such an entry. */
+const UNSYNCED_SETTINGS_KEY = "zodiac-sync-offline-queue";
 const LEGACY_MEDIA_MIGRATION_COMPLETION_VALUE = "true";
-const MAX_OFFLINE_RETRIES = 5;
+const RETRY_INTERVAL_MS = 60_000;
+const PERSONAS_LOCK = "zodiac-synced-personas";
 const QUOTA_TOAST_DEDUP_MS = 30_000;
 export const SETTINGS_PUSH_DEBOUNCE_MS = 2_000;
 /** AES-GCM tag plus IV, stored with every encrypted row and counted against the quota. */
@@ -90,6 +88,7 @@ const ENCRYPTION_OVERHEAD_BYTES = 28;
  *  Supabase). Cursor-based paging handles lower server caps safely. */
 const READ_PAGE_SIZE = 500;
 let quotaToastShownAt = 0;
+let keptToastShownAt = 0;
 let settingsPushTimer: ReturnType<typeof setTimeout> | null = null;
 let settingsPushInFlight = false;
 let settingsPushPending = false;
@@ -120,7 +119,7 @@ export function getSyncStatus(): SyncStatus {
 }
 
 export function getPendingSyncOperationCount(): number {
-	return offlineQueue.length;
+	return pendingSaves.getCount() + (hasUnsyncedSettings ? 1 : 0);
 }
 
 // ── Sync prompt tracking ───────────────────────────────────────────────────
@@ -155,30 +154,16 @@ export async function hasCompletedLegacyMediaMigration(): Promise<boolean> {
 	return isLegacyMediaMigrationMarkedComplete();
 }
 
-// ── Offline queue persistence ──────────────────────────────────────────────
-
-function loadOfflineQueue(): void {
-	try {
-		const stored = localStorage.getItem(OFFLINE_QUEUE_KEY);
-		offlineQueue = stored ? JSON.parse(stored) : [];
-	} catch {
-		offlineQueue = [];
-	}
-}
-
-function saveOfflineQueue(): void {
-	localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(offlineQueue));
-}
-
-function enqueue(op: Omit<QueuedOperation, "id" | "timestamp">): void {
+function setUnsyncedSettings(value: boolean): void {
 	// A setup that fails is undone and starts over, so it leaves nothing to retry.
 	if (setupUpload) return;
-	offlineQueue.push({
-		...op,
-		id: globalThis.crypto.randomUUID(),
-		timestamp: Date.now()
-	});
-	saveOfflineQueue();
+	hasUnsyncedSettings = value;
+	if (value) {
+		localStorage.setItem(UNSYNCED_SETTINGS_KEY, JSON.stringify(["settings"]));
+		scheduleRetry();
+	} else {
+		localStorage.removeItem(UNSYNCED_SETTINGS_KEY);
+	}
 }
 
 // ── Preferences ────────────────────────────────────────────────────────────
@@ -289,9 +274,11 @@ export function isSyncQuotaExceededError(error: unknown): boolean {
 	return normalized.includes("quota") && (normalized.includes("storage") || normalized.includes("sync"));
 }
 
-export function buildSyncQuotaExceededToastText(quota: SyncQuota | null): string {
-	const commitText =
-		"Your latest change was not committed to cloud sync and may be lost when you close or reload this page.";
+/** `isKept` says whether the change waits on this device or was not saved at all. */
+export function buildSyncQuotaExceededToastText(quota: SyncQuota | null, isKept: boolean): string {
+	const commitText = isKept
+		? "Your latest change is kept on this device and will upload once there is space."
+		: "Your latest change was not saved to Cloud Sync.";
 	if (!quota || quota.quotaBytes <= 0) {
 		return `${commitText} Your cloud storage quota is full.`;
 	}
@@ -302,7 +289,8 @@ export function buildSyncQuotaExceededToastText(quota: SyncQuota | null): string
 
 export function buildSyncQuotaExceededToastOptions(
 	quota: SyncQuota | null,
-	tier: SubscriptionTier
+	tier: SubscriptionTier,
+	isKept: boolean
 ): Omit<ToastOptions, "severity"> {
 	const actions =
 		tier === "max"
@@ -318,12 +306,12 @@ export function buildSyncQuotaExceededToastOptions(
 
 	return {
 		title: "Cloud sync storage is full",
-		text: buildSyncQuotaExceededToastText(quota),
+		text: buildSyncQuotaExceededToastText(quota, isKept),
 		actions
 	};
 }
 
-async function showSyncQuotaExceededToast(): Promise<void> {
+async function showSyncQuotaExceededToast(isKept: boolean): Promise<void> {
 	const now = Date.now();
 	if (now - quotaToastShownAt < QUOTA_TOAST_DEDUP_MS) {
 		return;
@@ -332,10 +320,10 @@ async function showSyncQuotaExceededToast(): Promise<void> {
 
 	const [quota, subscription] = await Promise.all([fetchSyncQuota(), getUserSubscription()]);
 	const tier = getSubscriptionTier(subscription);
-	toastService.warn(buildSyncQuotaExceededToastOptions(quota, tier));
+	toastService.warn(buildSyncQuotaExceededToastOptions(quota, tier, isKept));
 }
 
-export async function notifyIfSyncQuotaExceeded(error: unknown): Promise<void> {
+export async function notifyIfSyncQuotaExceeded(error: unknown, isKept = false): Promise<void> {
 	if (!isSyncQuotaExceededError(error)) {
 		return;
 	}
@@ -345,10 +333,36 @@ export async function notifyIfSyncQuotaExceeded(error: unknown): Promise<void> {
 		return;
 	}
 	try {
-		await showSyncQuotaExceededToast();
+		await showSyncQuotaExceededToast(isKept);
 	} catch (toastError) {
 		console.error("Failed to show sync quota toast", toastError);
 	}
+}
+
+/** Tells the user that a change has not reached the cloud but is not lost either, and sees to it being retried. */
+export async function notifyChangeKept(error: unknown): Promise<void> {
+	scheduleRetry();
+	if (isSyncQuotaExceededError(error)) {
+		await notifyIfSyncQuotaExceeded(error, true);
+		return;
+	}
+	if (Date.now() - keptToastShownAt < QUOTA_TOAST_DEDUP_MS) return;
+	keptToastShownAt = Date.now();
+	toastService.warn({
+		title: "Not uploaded yet",
+		text: "Cloud Sync can't be reached. Your changes are kept on this device, encrypted, and will upload when it can."
+	});
+}
+
+export function notifyChangeRefused(reason: "chat-deleted" | "message-changed" | "persona-changed"): void {
+	const texts = {
+		"chat-deleted": "A chat was deleted on another device, so changes you made to it here were not saved.",
+		"message-changed":
+			"Something you edited here was changed on another device in the meantime. The newer version was kept.",
+		"persona-changed":
+			"A persona you edited here was changed or deleted on another device in the meantime. The newer version was kept."
+	};
+	toastService.warn({ title: "Change not saved", text: texts[reason] });
 }
 
 function formatBytes(bytes: number): string {
@@ -577,13 +591,13 @@ export async function unlock(password: string, options?: { skipFlush?: boolean }
 
 	crypto.cacheKey(key);
 	setSyncStatus("synced");
+	// Counts them, so an export right after unlocking knows that something is missing from the cloud.
+	await pendingSaves.list("chat").catch((error) => console.error("Could not read changes that were kept", error));
 
-	// Flush queued offline operations in the background so unlock UX stays fast.
+	// Retried in the background so unlocking stays fast.
 	// Skip for final-download flow — writes will fail against write RLS anyway.
 	if (!options?.skipFlush) {
-		void flushOfflineQueue().catch((error) => {
-			console.error("Background offline queue flush failed after unlock:", error);
-		});
+		void retryUnsyncedChanges();
 	}
 
 	return true;
@@ -621,6 +635,8 @@ export async function disableSync(options?: { keepLocalCopy?: boolean }): Promis
 		return failed;
 	}
 
+	// They are part of the local copy now. Without one they stay, for when sync is turned on again.
+	if (options?.keepLocalCopy) await pendingSaves.clear();
 	if (syncPrefsCache) syncPrefsCache.syncEnabled = false;
 	crypto.clearCachedKey();
 	blobStore.clearCache();
@@ -668,6 +684,7 @@ export async function enableSync(password: string, options?: EnableSyncOptions):
 		await pushAll();
 	}
 
+	void retryUnsyncedChanges();
 	setSyncStatus("synced");
 	dispatchAppEvent("sync-setup-complete", { enabled: true });
 	return true;
@@ -693,6 +710,8 @@ export async function wipeRemoteData(options?: { keepLocalCopy?: boolean }): Pro
 		}
 
 		if (!(await purgeRemoteSyncData())) return failed;
+		// They are part of the local copy if there is one, and without the key they can no longer be read.
+		await pendingSaves.clear();
 
 		if (options?.keepLocalCopy) {
 			dispatchAppEvent("sync-data-pulled", {});
@@ -761,60 +780,65 @@ async function restoreRemoteDataToLocalUnencrypted(): Promise<string | null> {
 	}
 }
 
-async function fetchAllSyncedPersonasPaged(userId: string): Promise<Array<{
+interface SyncedPersonaRow extends EncryptedRow {
 	id: string;
-	encrypted_data: string;
-	iv: string;
-	updated_at: string | null;
 	deleted: boolean;
-}> | null> {
-	const rows: Array<{
-		id: string;
-		encrypted_data: string;
-		iv: string;
-		updated_at: string | null;
-		deleted: boolean;
-	}> = [];
+}
 
-	let cursorId: string | null = null;
-
+/** Every persona row, deleted ones included. Throws when they cannot all be read. */
+async function fetchPersonaRows(userId: string): Promise<SyncedPersonaRow[]> {
+	const rows: SyncedPersonaRow[] = [];
 	while (true) {
 		let query = supabase
 			.from("user_synced_personas")
-			.select("id, encrypted_data, iv, updated_at, deleted")
+			.select("id, encrypted_data, iv, deleted")
 			.eq("user_id", userId)
 			.order("id", { ascending: true })
 			.limit(READ_PAGE_SIZE);
-
-		if (cursorId !== null) {
-			query = query.gt("id", cursorId);
-		}
-
+		if (rows.length > 0) query = query.gt("id", rows[rows.length - 1].id);
 		const { data, error } = await query;
-
-		if (error) {
-			console.error(`fetchAllSyncedPersonasPaged failed (cursor=${cursorId ?? "∅"}):`, error);
-			return null;
-		}
-
-		if (!data || data.length === 0) {
-			break;
-		}
-
+		if (error) throw new Error(`Failed to read synced personas: ${error.message}`);
+		if (data.length === 0) return rows;
 		rows.push(...data);
-
-		const lastId = data[data.length - 1]?.id;
-		if (typeof lastId !== "string" || (cursorId !== null && lastId <= cursorId)) {
-			console.error(
-				`fetchAllSyncedPersonasPaged: cursor cannot advance (cursor=${cursorId ?? "∅"} lastId=${String(lastId)}).`
-			);
-			return null;
-		}
-		cursorId = lastId;
 	}
-
-	return rows;
 }
+
+const decryptPersona = async (key: CryptoKey, row: EncryptedRow): Promise<DbPersonality> =>
+	JSON.parse(await crypto.decrypt(key, crypto.fromHex(row.encrypted_data), crypto.fromHex(row.iv)));
+
+/**
+ * Reads all synced personas, with changes on top that wait to be uploaded unless the cloud has a newer version.
+ * `failed` counts the ones that could not be decrypted.
+ */
+async function readPersonas(
+	userId: string,
+	key: CryptoKey
+): Promise<{ personas: DbPersonality[]; deletedIds: string[]; failed: number }> {
+	const rows = await fetchPersonaRows(userId);
+	const personas = new Map<string, DbPersonality>();
+	let failed = 0;
+	for (const row of rows.filter((candidate) => !candidate.deleted)) {
+		try {
+			personas.set(row.id, await decryptPersona(key, row));
+		} catch (error) {
+			console.error(`Failed to decrypt persona ${row.id}`, error);
+			failed++;
+		}
+	}
+	for (const pending of await pendingSaves.list("persona")) {
+		const current = personas.get(pending.entityId);
+		if (!current && !pending.isNew) continue;
+		const changed = await decryptPersona(key, pending);
+		if (!current || !isNewer(current, changed)) personas.set(pending.entityId, changed);
+	}
+	return {
+		personas: [...personas.values()],
+		deletedIds: rows.filter((row) => row.deleted && !personas.has(row.id)).map((row) => row.id),
+		failed
+	};
+}
+
+const isNewer = (a: DbPersonality, b: DbPersonality) => (Number(a.lastModified) || 0) > (Number(b.lastModified) || 0);
 
 export async function fetchSyncedPersonas(): Promise<DbPersonality[]> {
 	if (!isSyncActive()) return [];
@@ -823,26 +847,12 @@ export async function fetchSyncedPersonas(): Promise<DbPersonality[]> {
 	const key = crypto.getCachedKey();
 	if (!user || !key) return [];
 
-	const data = await fetchAllSyncedPersonasPaged(user.id);
-
-	if (!data) {
-		console.error("fetchSyncedPersonas failed to read synced personas");
+	try {
+		return (await readPersonas(user.id, key)).personas;
+	} catch (error) {
+		console.error("fetchSyncedPersonas failed to read synced personas", error);
 		return [];
 	}
-
-	const activeRows = data.filter((row) => !row.deleted);
-
-	const personas: DbPersonality[] = [];
-	for (const row of activeRows) {
-		try {
-			const plaintext = await crypto.decrypt(key, crypto.fromHex(row.encrypted_data), crypto.fromHex(row.iv));
-			personas.push(JSON.parse(plaintext) as DbPersonality);
-		} catch (decryptError) {
-			console.error(`fetchSyncedPersonas: failed to decrypt persona ${row.id}`, decryptError);
-		}
-	}
-
-	return personas;
 }
 
 export async function fetchSyncedSettingsObject(): Promise<Record<string, string> | null> {
@@ -882,68 +892,98 @@ export async function applySyncedSettingsToLocalStorage(): Promise<boolean> {
 // ── Push operations (local → remote) ───────────────────────────────────────
 
 /**
- * Encrypt and push a single persona to Supabase.
+ * Uploads a persona, replacing the one with its id. With `keepIfFailed`, one that cannot be delivered is kept to be
+ * retried and counts as saved; `isNew` says that it does not exist in the cloud yet. Returns whether it was saved.
  */
-export async function pushPersona(persona: DbPersonality): Promise<boolean> {
+export async function pushPersona(
+	persona: DbPersonality,
+	options: { keepIfFailed?: boolean; isNew?: boolean } = {}
+): Promise<boolean> {
 	if (!canUpload()) return false;
 	const key = crypto.getCachedKey()!;
 	const user = await getCurrentUser();
 	if (!user) return false;
 
 	try {
-		const plaintext = JSON.stringify(persona);
-		const { ciphertext, iv } = await crypto.encrypt(key, plaintext);
+		const { ciphertext, iv } = await crypto.encrypt(key, JSON.stringify(persona));
+		const row: EncryptedRow = { encrypted_data: crypto.toHex(ciphertext), iv: crypto.toHex(iv) };
+		return await runExclusively(PERSONAS_LOCK, async () => {
+			const { error } = await supabase
+				.from("user_synced_personas")
+				.upsert({ user_id: user.id, id: persona.id, ...row, deleted: false });
+			const [earlier] = (await pendingSaves.list("persona")).filter((save) => save.entityId === persona.id);
+			if (!error) {
+				if (earlier) await pendingSaves.removeAllOf(persona.id);
+				return true;
+			}
 
-		const { error } = await supabase.from("user_synced_personas").upsert({
-			user_id: user.id,
-			id: persona.id,
-			encrypted_data: crypto.toHex(ciphertext),
-			iv: crypto.toHex(iv),
-			deleted: false
-		});
-
-		if (error) {
 			console.error("pushPersona failed:", error);
-			await notifyIfSyncQuotaExceeded(error);
-			enqueue({ table: "personas", operation: "upsert", entityId: persona.id });
-			return false;
-		}
-
-		return true;
+			const isKept =
+				!!options.keepIfFailed && (isSyncQuotaExceededError(error) || pendingSaves.isWorthRetrying(error));
+			if (!isKept) {
+				await notifyIfSyncQuotaExceeded(error);
+				return false;
+			}
+			// Only the latest version is worth uploading.
+			if (earlier) await pendingSaves.update({ ...earlier, ...row });
+			else await pendingSaves.add("persona", { entityId: persona.id, isNew: !!options.isNew, ...row });
+			void notifyChangeKept(error);
+			return true;
+		});
 	} catch (err) {
 		console.error("pushPersona error:", err);
-		await notifyIfSyncQuotaExceeded(err);
-		enqueue({ table: "personas", operation: "upsert", entityId: persona.id });
 		return false;
 	}
 }
 
+/** Uploads a persona that had to wait. Whatever another device changed later is newer and stays. */
+async function retryPersona(userId: string, key: CryptoKey, pending: PendingPersonaSave): Promise<void> {
+	const id = pending.entityId;
+	const row = { encrypted_data: pending.encrypted_data, iv: pending.iv, deleted: false };
+	const { data: current, error: readError } = await supabase
+		.from("user_synced_personas")
+		.select("encrypted_data, iv, deleted")
+		.eq("user_id", userId)
+		.eq("id", id)
+		.maybeSingle();
+	if (readError) return;
+
+	const isSaved = current?.iv === pending.iv;
+	const isOutdated = current
+		? current.deleted || isNewer(await decryptPersona(key, current), await decryptPersona(key, pending))
+		: !pending.isNew;
+	if (!isSaved && !isOutdated) {
+		const table = supabase.from("user_synced_personas");
+		// Naming the version that was just read keeps a change made in between.
+		const { data, error } = current
+			? await table.update(row).eq("user_id", userId).eq("id", id).eq("iv", current.iv).select("id")
+			: await table.insert({ user_id: userId, id, ...row }).select("id");
+		if (error || data.length === 0) return;
+	}
+	await pendingSaves.remove(pending);
+	if (!isSaved && isOutdated) notifyChangeRefused("persona-changed");
+}
+
 /**
- * Mark a persona as deleted on Supabase (soft delete).
+ * Mark a persona as deleted on Supabase (soft delete). A failure is not retried: the user is told, and a delete that
+ * runs much later could remove something they went on using.
  */
 export async function deleteSyncedPersona(personaId: string): Promise<boolean> {
 	if (!isSyncActive()) return false;
 	const user = await getCurrentUser();
 	if (!user) return false;
 
-	try {
-		const { error } = await supabase
-			.from("user_synced_personas")
-			.update({ deleted: true })
-			.eq("user_id", user.id)
-			.eq("id", personaId);
-
-		if (error) {
-			console.error("deleteSyncedPersona failed:", error);
-			enqueue({ table: "personas", operation: "delete", entityId: personaId });
-			return false;
-		}
-		return true;
-	} catch (err) {
-		console.error("deleteSyncedPersona error:", err);
-		enqueue({ table: "personas", operation: "delete", entityId: personaId });
+	const { error } = await supabase
+		.from("user_synced_personas")
+		.update({ deleted: true })
+		.eq("user_id", user.id)
+		.eq("id", personaId);
+	if (error) {
+		console.error("deleteSyncedPersona failed:", error);
 		return false;
 	}
+	await pendingSaves.removeAllOf(personaId);
+	return true;
 }
 
 /**
@@ -968,15 +1008,16 @@ export async function pushSettings(settings: Record<string, string>): Promise<bo
 		if (error) {
 			console.error("pushSettings failed:", error);
 			await notifyIfSyncQuotaExceeded(error);
-			enqueue({ table: "settings", operation: "upsert" });
+			setUnsyncedSettings(true);
 			return false;
 		}
 
+		if (hasUnsyncedSettings) setUnsyncedSettings(false);
 		return true;
 	} catch (err) {
 		console.error("pushSettings error:", err);
 		await notifyIfSyncQuotaExceeded(err);
-		enqueue({ table: "settings", operation: "upsert" });
+		setUnsyncedSettings(true);
 		return false;
 	}
 }
@@ -1143,7 +1184,7 @@ export async function migrateLegacySyncedMediaToBlobs(
 				change: (message: ChatMessage) => message,
 				onNewerVersion: true
 			}));
-			const saved = await cloudChats.changeChat(chat.id, { edit }, messages);
+			const { messages: saved } = await cloudChats.changeChat(chat.id, { edit }, messages, { details: null });
 			// Media that could not be uploaded is saved inside its message again.
 			if (saved.some(hasInlineMediaAboveThreshold)) failedChats++;
 		} catch (error) {
@@ -1229,43 +1270,22 @@ async function saveCloudChatsLocally(): Promise<{ count: number; titles: string[
 
 /** Returns how many personas could not be saved locally, or null when the list could not be read. */
 async function pullPersonas(userId: string, key: CryptoKey): Promise<number | null> {
-	const data = await fetchAllSyncedPersonasPaged(userId);
-
-	if (!data) {
-		console.error("pullPersonas failed to read synced personas");
+	const read = await readPersonas(userId, key).catch((error) => {
+		console.error("pullPersonas failed to read synced personas", error);
 		return null;
-	}
+	});
+	if (!read) return null;
 
-	let failed = 0;
-
-	for (const row of data) {
-		if (row.deleted) {
-			try {
-				await db.personalities.delete(row.id);
-			} catch {
-				/* may not exist */
-			}
-			continue;
-		}
-
-		try {
-			const plaintext = await crypto.decrypt(key, crypto.fromHex(row.encrypted_data), crypto.fromHex(row.iv));
-			const persona: DbPersonality = JSON.parse(plaintext);
-			const now = Date.now();
-			if (typeof (persona as any).dateAdded !== "number") {
-				(persona as any).dateAdded = now;
-			}
-			if (typeof (persona as any).lastModified !== "number") {
-				(persona as any).lastModified = (persona as any).dateAdded;
-			}
-			await db.personalities.put(persona);
-		} catch (err) {
-			console.error(`pullPersonas: failed to save persona ${row.id}`, err);
-			failed += 1;
-		}
-	}
-
-	return failed;
+	const now = Date.now();
+	await db.personalities.bulkDelete(read.deletedIds);
+	await db.personalities.bulkPut(
+		read.personas.map((persona) => {
+			const dateAdded = typeof persona.dateAdded === "number" ? persona.dateAdded : now;
+			const lastModified = typeof persona.lastModified === "number" ? persona.lastModified : dateAdded;
+			return { ...persona, dateAdded, lastModified };
+		})
+	);
+	return read.failed;
 }
 
 /** Returns false when synced settings exist or might exist but could not be read. */
@@ -1294,41 +1314,35 @@ async function pullSettings(userId: string, key: CryptoKey): Promise<boolean> {
 	}
 }
 
-// ── Offline queue flush ────────────────────────────────────────────────────
+// ── Retrying ───────────────────────────────────────────────────────────────
 
-async function flushOfflineQueue(): Promise<void> {
-	if (offlineQueue.length === 0) return;
+function scheduleRetry(): void {
+	retryTimer ??= setTimeout(() => {
+		retryTimer = null;
+		void retryUnsyncedChanges();
+	}, RETRY_INTERVAL_MS);
+}
+
+/** Uploads everything that waits to be uploaded. What still cannot be is tried again later. */
+async function retryUnsyncedChanges(): Promise<void> {
 	if (!isSyncActive()) return;
+	const user = await getCurrentUser();
+	const key = crypto.getCachedKey();
+	if (!user || !key) return;
 
-	const pending = [...offlineQueue];
-	offlineQueue = [];
-	saveOfflineQueue();
-
-	for (const op of pending) {
-		try {
-			// Versions up to v1.8.19 queued chats too. A failed save of theirs left nothing to retry but the delete.
-			if (op.table === "chats") {
-				if (op.operation === "delete" && op.entityId) await cloudChats.deleteChat(op.entityId);
-			} else if (op.table === "personas" && op.operation === "upsert" && op.entityId) {
-				const persona = await db.personalities.get(op.entityId);
-				if (persona) await pushPersona(persona);
-			} else if (op.table === "personas" && op.operation === "delete" && op.entityId) {
-				await deleteSyncedPersona(op.entityId);
-			} else if (op.table === "settings" && op.operation === "upsert") {
-				await pushCurrentSettings();
-			}
-		} catch (err) {
-			console.error("flushOfflineQueue: failed to process operation", op, err);
-			const retries = (op.retryCount ?? 0) + 1;
-			if (retries < MAX_OFFLINE_RETRIES) {
-				offlineQueue.push({ ...op, retryCount: retries });
-			} else {
-				console.warn("flushOfflineQueue: dropping operation after max retries", op);
-			}
-		}
+	try {
+		if (hasUnsyncedSettings) await pushCurrentSettings();
+		await runExclusively(PERSONAS_LOCK, async () => {
+			const pending = await pendingSaves.list("persona");
+			for (const save of pending) await retryPersona(user.id, key, save);
+			if (pending.length > 0) dispatchAppEvent("synced-personas-changed", {});
+		});
+		const chatIds = new Set((await pendingSaves.list("chat")).map((save) => save.entityId));
+		for (const chatId of chatIds) await cloudChats.retryChat(chatId);
+	} catch (error) {
+		console.error("Could not upload changes that were kept", error);
 	}
-
-	saveOfflineQueue();
+	if (getPendingSyncOperationCount() > 0) scheduleRetry();
 }
 
 // ── Initialization ─────────────────────────────────────────────────────────
@@ -1336,23 +1350,15 @@ async function flushOfflineQueue(): Promise<void> {
 /**
  * Initialize sync service. Called from main.ts.
  *
- * - Loads offline queue from localStorage
+ * - Loads whether settings still have to be uploaded
  * - Listens for online/offline events
  * - Attaches Dexie table hooks for automatic sync on writes
  */
 export function initialize(): void {
-	loadOfflineQueue();
+	hasUnsyncedSettings = localStorage.getItem(UNSYNCED_SETTINGS_KEY)?.includes('"settings"') ?? false;
 
 	// Online/offline listeners
-	window.addEventListener(
-		"online",
-		() =>
-			void (async () => {
-				if (isSyncActive()) {
-					await flushOfflineQueue();
-				}
-			})()
-	);
+	window.addEventListener("online", () => void retryUnsyncedChanges());
 
 	window.addEventListener("offline", () => {
 		if (syncPrefsCache?.syncEnabled) {

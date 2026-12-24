@@ -173,12 +173,11 @@ describe("chats synced by released versions", () => {
 		const read = async () => (await device.chats.loadMessages(id)).messages.map(messageText);
 		expect(await read()).toEqual(["first", "second"]);
 
-		const details = (await device.chats.getChat(id))!;
 		const edit = [{ id: legacyMessageId(id, 0), change: setText("edited") }];
-		await device.chats.changeChat(id, { edit, add: [makeUserMessage("third", { position: 1e12 })] }, [], details);
+		await device.chats.changeChat(id, { edit, add: [makeUserMessage("third", { position: 1e12 })] }, []);
 
 		expect(await read()).toEqual(["edited", "second", "third"]);
-		await device.chats.changeChat(id, { remove: [legacyMessageId(id, 1)] }, [], details);
+		await device.chats.changeChat(id, { remove: [legacyMessageId(id, 1)] }, []);
 		expect(await read(), "a deleted message does not come back from the old copy").toEqual(["edited", "third"]);
 	});
 });
@@ -289,7 +288,7 @@ describe("saving synced messages", () => {
 				})
 			}
 		];
-		const saved = await device.chats.changeChat(CHAT, { edit }, messages);
+		const { messages: saved } = await device.chats.changeChat(CHAT, { edit }, messages);
 		expect(backend.state.blobs.size, "the stored image is reused").toBe(1);
 		const complete = await device.chats.loadCompleteMessages(CHAT, { media: true });
 		expect(complete[0].content).toMatchObject([{ text: "Edited" }, { data: LARGE_IMAGE }]);

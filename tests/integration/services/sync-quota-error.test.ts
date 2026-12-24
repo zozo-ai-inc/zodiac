@@ -46,8 +46,13 @@ describe("sync quota errors", () => {
 	it("builds user-facing quota copy with usage percentage", async () => {
 		const { buildSyncQuotaExceededToastText } = await import("../../../src/services/Sync.service");
 
-		expect(buildSyncQuotaExceededToastText({ usedBytes: 9.5 * 1024 * 1024, quotaBytes: 10 * 1024 * 1024 })).toBe(
-			"Your latest change was not committed to cloud sync and may be lost when you close or reload this page. Cloud storage is 9.5 MB of 10 MB used (95% filled)."
+		const quota = { usedBytes: 9.5 * 1024 * 1024, quotaBytes: 10 * 1024 * 1024 };
+
+		expect(buildSyncQuotaExceededToastText(quota, true)).toBe(
+			"Your latest change is kept on this device and will upload once there is space. Cloud storage is 9.5 MB of 10 MB used (95% filled)."
+		);
+		expect(buildSyncQuotaExceededToastText(quota, false)).toMatch(
+			/^Your latest change was not saved to Cloud Sync\./
 		);
 	});
 
@@ -58,12 +63,12 @@ describe("sync quota errors", () => {
 		const clickSpy = vi.spyOn(button, "click");
 		document.body.appendChild(button);
 
-		const options = buildSyncQuotaExceededToastOptions({ usedBytes: 10, quotaBytes: 10 }, "pro");
+		const options = buildSyncQuotaExceededToastOptions({ usedBytes: 10, quotaBytes: 10 }, "pro", true);
 		await options.actions?.[0]?.onClick(() => {});
 
 		expect(options.title).toBe("Cloud sync storage is full");
 		expect(options.actions?.[0]?.label).toBe("See upgrade options");
 		expect(clickSpy).toHaveBeenCalledOnce();
-		expect(buildSyncQuotaExceededToastOptions({ usedBytes: 10, quotaBytes: 10 }, "max").actions).toEqual([]);
+		expect(buildSyncQuotaExceededToastOptions({ usedBytes: 10, quotaBytes: 10 }, "max", true).actions).toEqual([]);
 	});
 });

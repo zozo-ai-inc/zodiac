@@ -333,11 +333,9 @@ async function saveWithinQueue(id: string, change: ChatChange): Promise<void> {
 	if (deletedChatIds.has(id)) return;
 	let saved: ChatMessage[];
 	if (savesToCloud()) {
-		const chat = await getSyncedChat(id);
-		if (!chat) throw new Error("Chat not found.");
-		const details: DbChat = { ...chat, ...change.details, lastModified: new Date() };
-		saved = await cloudChats.changeChat(id, change, getLoadedMessages(id), details);
-		syncedChats.set(id, details);
+		const result = await cloudChats.changeChat(id, change, getLoadedMessages(id), { keepIfFailed: true });
+		saved = result.messages;
+		syncedChats.set(id, result.details);
 	} else {
 		saved = await localChats.changeChat(id, change);
 	}
@@ -844,7 +842,7 @@ export async function addChatRecord(chat: Chat & { id?: string }): Promise<strin
 		groupChat: chat.groupChat
 	};
 	if (savesToCloud()) {
-		const messages = await cloudChats.createChat(record);
+		const messages = await cloudChats.createChat(record, { keepIfFailed: true });
 		loadedMessages.set(record.id, { messages, older: null });
 		syncedChats.set(record.id, { ...record, content: [] });
 	} else {
@@ -902,6 +900,10 @@ export async function deleteChat(id: string): Promise<void> {
 
 	await pinningService.removeChatPin(id);
 
+	await removeChatFromPage(id);
+}
+
+async function removeChatFromPage(id: string): Promise<void> {
 	const currentId = getCurrentChatId();
 
 	// Remove the radio + label for this chat from the DOM
@@ -922,6 +924,27 @@ export async function deleteChat(id: string): Promise<void> {
 
 	await reorderChatListInDom();
 }
+
+/** Shows a synced chat as it is now, after something from another device took the place of what was shown. */
+async function refreshSyncedChat(id: string): Promise<void> {
+	const chat = await cloudChats.getChat(id);
+	if (!chat) {
+		syncedChats.delete(id);
+		loadedMessages.delete(id);
+		await removeChatFromPage(id);
+		return;
+	}
+	syncedChats.set(id, chat);
+	const title = document.querySelector(`#chat-title-${CSS.escape(id)}`);
+	if (title) title.textContent = chat.title;
+	if (getCurrentChatId() === id) await loadChat(id);
+	else loadedMessages.delete(id);
+}
+
+window.addEventListener("synced-chat-changed", (event) => {
+	const { chatId } = (event as CustomEvent<{ chatId: string }>).detail;
+	refreshSyncedChat(chatId).catch((error) => console.error(`Failed to refresh chat ${chatId}`, error));
+});
 
 export function newChat() {
 	if (!messageContainer) {

@@ -106,17 +106,16 @@ describe("Cloud Sync with a chat stored as a single row", () => {
 	it("replaces the old row only once its messages are saved", async () => {
 		await sync.enableSync(PASSWORD, { strategy: "pull-remote" });
 		const oldRow = structuredClone(chatRow());
-		const details = (await cloudChats.getChat(CHAT_ID))!;
 		const change = { add: [makeUserMessage("three", { position: 1e12 })] };
 		backend.state.failRequest = (request) =>
 			request.table === "save_synced_chat" ? { message: "network request failed" } : null;
 
-		await cloudChats.changeChat(CHAT_ID, change, [], details).catch(() => undefined);
+		await cloudChats.changeChat(CHAT_ID, change, []).catch(() => undefined);
 
 		expect(chatRow(), "the old row still holds the only copy of the messages").toEqual(oldRow);
 
 		backend.state.failRequest = () => null;
-		await cloudChats.changeChat(CHAT_ID, change, [], { ...details, title: "Renamed" });
+		await cloudChats.changeChat(CHAT_ID, { ...change, details: { title: "Renamed" } }, []);
 		await expectMessagesReadable(["one", "two", "three"]);
 		expect((await cloudChats.getChat(CHAT_ID))?.title).toBe("Renamed");
 	});

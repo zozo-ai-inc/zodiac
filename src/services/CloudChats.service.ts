@@ -8,19 +8,32 @@
  *
  * Every write names the version of each message it changes. A row's `iv` is random for every encryption, so it serves as
  * that version. Another device's newer version is never overwritten without the change saying so.
+ *
+ * A change the user made that cannot be uploaded is kept by PendingSaves.service.ts exactly as it would have been sent.
+ * Everything read here has those changes on top, and versions build on theirs, so later changes can follow them.
  */
+import { dispatchAppEvent } from "../events";
 import { isBlobReference, type BlobReference } from "../types/BlobReference";
 import { ChatChangeError, type ChatChange, type DbChat } from "../types/Chat";
 import type { ChatMessage, MessagePart } from "../types/ChatMessage";
 import type { Json } from "../types/database.types";
+import type { ChatSaveRequest, EncryptedRow, MessageUpsert, PendingChatSave } from "../types/PendingSave";
+import { runExclusively } from "../utils/exclusive";
 import { convertLegacyChatContent } from "../utils/legacyMessage";
 import { hasSameContent } from "../utils/messageContent";
 import { byPosition, legacyMessageId } from "../utils/messageIds";
 import { messageFromJson, messageToJson } from "../utils/messageJson";
 import * as blobStore from "./BlobStore.service";
 import * as crypto from "./Crypto.service";
+import * as pendingSaves from "./PendingSaves.service";
 import { getCurrentUser, supabase } from "./Supabase.service";
-import { canUpload, notifyIfSyncQuotaExceeded } from "./Sync.service";
+import {
+	canUpload,
+	isSyncQuotaExceededError,
+	notifyChangeKept,
+	notifyChangeRefused,
+	notifyIfSyncQuotaExceeded
+} from "./Sync.service";
 
 /** Independent of the server's own limit on rows per request, which is higher. */
 const READ_PAGE_SIZE = 500;
@@ -43,6 +56,9 @@ interface ChatState {
 	messageCount: number;
 	/** Messages kept in the chat's own row, as the first version of Cloud Sync did, until the chat is next saved. */
 	inlineContent?: unknown[];
+	/** The chat's details as this device last saw them, and the version that was. */
+	details?: DbChat;
+	iv?: string;
 }
 
 /** Where a page of messages ended; the next page has the ones before it. */
@@ -57,7 +73,8 @@ interface Upsert {
 type SaveResult =
 	| { status: "saved"; stored: ChatMessage[] }
 	| { status: "missing" }
-	| { status: "conflict"; ids: string[] };
+	/** `details` says that the chat's own details changed elsewhere, `ids` which messages did. */
+	| { status: "conflict"; ids: string[]; details?: boolean };
 
 const states = new Map<string, ChatState>();
 /** The stored version of each message read or saved here. Messages are never modified, so it stays true. */
@@ -74,7 +91,12 @@ async function getAccess(): Promise<{ userId: string; key: CryptoKey }> {
 	return { userId: user.id, key };
 }
 
-const decryptJson = async (key: CryptoKey, row: { encrypted_data: string; iv: string }): Promise<any> =>
+const encryptJson = async (key: CryptoKey, value: unknown): Promise<EncryptedRow> => {
+	const { ciphertext, iv } = await crypto.encrypt(key, JSON.stringify(value));
+	return { encrypted_data: crypto.toHex(ciphertext), iv: crypto.toHex(iv) };
+};
+
+const decryptJson = async (key: CryptoKey, row: EncryptedRow): Promise<any> =>
 	JSON.parse(await crypto.decrypt(key, crypto.fromHex(row.encrypted_data), crypto.fromHex(row.iv)));
 
 const isAborted = (signal?: AbortSignal) => {
@@ -97,10 +119,40 @@ export async function fetchChatRows(): Promise<ChatRow[]> {
 		if (rows.length > 0) query = query.gt("id", rows[rows.length - 1].id);
 		const { data, error } = await query;
 		if (error) throw new Error(`Failed to read synced chats: ${error.message}`);
-		if (data.length === 0) return rows;
+		if (data.length === 0) break;
 		rows.push(...data);
 	}
+	const pending = await pendingSaves.list("chat");
+	const existing = new Map(rows.map((row) => [row.id, row]));
+	return [...new Set([...existing.keys(), ...pending.map((save) => save.entityId)])].flatMap((id) => {
+		const changes = pending.filter((save) => save.entityId === id);
+		return withPendingDetails(existing.get(id) ?? null, changes) ?? [];
+	});
 }
+
+/** A chat's row with the changes on top that wait to be uploaded. */
+function withPendingDetails(row: ChatRow | null, pending: PendingChatSave[]): ChatRow | null {
+	const create = pending.find((save) => save.request.p_create);
+	const existing = row && !row.deleted ? row : null;
+	if (!existing && !create) return row;
+	const latest = pending.findLast((save) => save.request.p_iv)?.request;
+	return {
+		id: existing?.id ?? create!.entityId,
+		deleted: false,
+		message_format: existing?.message_format ?? 3,
+		encrypted_data: latest?.p_encrypted_data ?? existing!.encrypted_data,
+		iv: latest?.p_iv ?? existing!.iv
+	};
+}
+
+const toDetails = (id: string, json: any): DbChat => ({
+	id,
+	title: typeof json?.title === "string" ? json.title : "",
+	timestamp: typeof json?.timestamp === "number" ? json.timestamp : Date.now(),
+	lastModified: json?.lastModified ? new Date(json.lastModified) : undefined,
+	groupChat: json?.groupChat,
+	content: []
+});
 
 /** Decrypts a chat's details. Its messages are loaded separately. */
 export async function readChatRow(row: ChatRow): Promise<DbChat> {
@@ -108,19 +160,15 @@ export async function readChatRow(row: ChatRow): Promise<DbChat> {
 	if (!key) throw new Error("Cloud Sync is locked. Unlock it and try again.");
 	const json = await decryptJson(key, row);
 	const inlineContent = Array.isArray(json?.content) ? json.content : undefined;
+	const details = toDetails(row.id, json);
 	states.set(row.id, {
 		format: row.message_format,
 		messageCount: typeof json?.messageCount === "number" ? json.messageCount : (inlineContent?.length ?? 0),
-		inlineContent
+		inlineContent,
+		details,
+		iv: row.iv
 	});
-	return {
-		id: row.id,
-		title: typeof json?.title === "string" ? json.title : "",
-		timestamp: typeof json?.timestamp === "number" ? json.timestamp : Date.now(),
-		lastModified: json?.lastModified ? new Date(json.lastModified) : undefined,
-		groupChat: json?.groupChat,
-		content: []
-	};
+	return details;
 }
 
 /** Every chat's details, or null when they could not be read, which is different from having none. */
@@ -141,6 +189,11 @@ export async function listChats(): Promise<DbChat[] | null> {
 
 /** A chat's details as they are now, or null when the chat does not exist. */
 export async function getChat(chatId: string): Promise<DbChat | null> {
+	const row = withPendingDetails(await fetchChatRow(chatId), await pendingSaves.list("chat", chatId));
+	return row ? await readChatRow(row) : null;
+}
+
+async function fetchChatRow(chatId: string): Promise<ChatRow | null> {
 	const { userId } = await getAccess();
 	const { data, error } = await supabase
 		.from("user_synced_chats")
@@ -150,12 +203,12 @@ export async function getChat(chatId: string): Promise<DbChat | null> {
 		.eq("deleted", false)
 		.maybeSingle();
 	if (error) throw new Error(`Failed to read synced chat: ${error.message}`);
-	return data ? await readChatRow(data) : null;
+	return data;
 }
 
 /** Released versions parse this too, so its fields keep their names. */
-function chatDetailsToJson(chat: DbChat, messageCount: number): string {
-	return JSON.stringify({
+function chatDetailsToJson(chat: DbChat, messageCount: number) {
+	return {
 		syncVersion: 2,
 		id: chat.id,
 		title: chat.title,
@@ -163,7 +216,29 @@ function chatDetailsToJson(chat: DbChat, messageCount: number): string {
 		lastModified: chat.lastModified ?? null,
 		groupChat: chat.groupChat,
 		messageCount
-	});
+	};
+}
+
+const isSame = (a: DbChat, b: DbChat, field: "title" | "groupChat") =>
+	JSON.stringify(a[field]) === JSON.stringify(b[field]);
+
+/**
+ * Combines details changed here with ones changed elsewhere since `base`. What only one side changed is kept. When both
+ * changed the same thing, `preferred` decides: what the user does right now is newer than what the cloud has, but a
+ * change that waited to be uploaded is not.
+ */
+function mergeDetails(base: DbChat, ours: DbChat, theirs: DbChat, preferred: "ours" | "theirs"): DbChat {
+	const pick = <K extends "title" | "groupChat">(field: K): DbChat[K] => {
+		if (isSame(ours, base, field)) return theirs[field];
+		return preferred === "ours" || isSame(theirs, base, field) ? ours[field] : theirs[field];
+	};
+	const lastModified = Math.max(ours.lastModified?.getTime() ?? 0, theirs.lastModified?.getTime() ?? 0);
+	return {
+		...theirs,
+		title: pick("title"),
+		groupChat: pick("groupChat"),
+		lastModified: lastModified > 0 ? new Date(lastModified) : undefined
+	};
 }
 
 // ── Reading messages ────────────────────────────────────────────────────────
@@ -172,14 +247,39 @@ function chatDetailsToJson(chat: DbChat, messageCount: number): string {
 async function getState(chatId: string): Promise<ChatState> {
 	const known = states.get(chatId);
 	if (known?.format === 3) return known;
-	if (!(await getChat(chatId))) throw new ChatChangeError("chat-deleted");
+	try {
+		if (!(await getChat(chatId))) throw new ChatChangeError("chat-deleted");
+	} catch (error) {
+		// Out of reach. Changes can still be kept, based on what is known.
+		if (!known || error instanceof ChatChangeError) throw error;
+	}
 	return states.get(chatId)!;
 }
 
-async function readMessageRow(
-	key: CryptoKey,
-	row: { id: string; position: number; encrypted_data: string; iv: string }
-): Promise<ChatMessage> {
+type MessageRow = OlderMessages & EncryptedRow;
+
+/** Message rows with the changes on top that wait to be uploaded. New messages are added where they are in range. */
+function withPendingMessages(
+	rows: MessageRow[],
+	pending: PendingChatSave[],
+	range: { before?: OlderMessages; after?: OlderMessages | null } = {}
+): MessageRow[] {
+	const result = new Map(rows.map((row) => [row.id, row]));
+	const added = new Set<string>();
+	for (const { request } of pending) {
+		for (const { id } of request.p_deletes) result.delete(id);
+		for (const { base_iv, ...row } of request.p_upserts) {
+			const isInRange =
+				(!range.before || byPosition(row, range.before) < 0) &&
+				(!range.after || byPosition(row, range.after) > 0);
+			if (base_iv === null && isInRange) added.add(row.id);
+			if (result.has(row.id) || added.has(row.id)) result.set(row.id, row);
+		}
+	}
+	return [...result.values()];
+}
+
+async function readMessageRow(key: CryptoKey, row: MessageRow): Promise<ChatMessage> {
 	const message = messageFromJson(await decryptJson(key, row), row.id, row.position);
 	versions.set(message, row.iv);
 	return message;
@@ -235,7 +335,7 @@ export async function loadMessages(
 	};
 
 	// Newest first. One more than asked for tells whether there are older ones.
-	const rows: Array<OlderMessages & { encrypted_data: string; iv: string }> = [];
+	const rows: MessageRow[] = [];
 	while (rows.length <= limit) {
 		const size = Math.min(READ_PAGE_SIZE, limit + 1 - rows.length);
 		const { rows: page, error } = await fetchPage(rows.at(-1) ?? options.before, size);
@@ -245,8 +345,12 @@ export async function loadMessages(
 		if (page.length < size) break;
 	}
 	const older = rows.length > limit ? rows[limit - 1] : null;
+	const shown = withPendingMessages(rows.slice(0, limit), await pendingSaves.list("chat", chatId), {
+		before: options.before,
+		after: older
+	});
 
-	const results = await Promise.allSettled(rows.slice(0, limit).map((row) => readMessageRow(key, row)));
+	const results = await Promise.allSettled(shown.map((row) => readMessageRow(key, row)));
 	isAborted(signal);
 	const messages = results.flatMap((result) => {
 		if (result.status === "fulfilled") return result.value;
@@ -254,10 +358,10 @@ export async function loadMessages(
 		if (requireAll) throw new Error("Not all messages of this chat could be read.");
 		return [];
 	});
-	messages.reverse();
+	messages.sort(byPosition);
 
 	if (inlineContent && !older && !options.before) {
-		const stored = new Set(rows.map((row) => row.id));
+		const stored = new Set(shown.map((row) => row.id));
 		const inline = convertLegacyChatContent(chatId, inlineContent).filter((message) => !stored.has(message.id));
 		return { messages: [...inline, ...messages].sort(byPosition), older: null };
 	}
@@ -280,7 +384,8 @@ async function loadMessagesById(chatId: string, ids: string[]): Promise<ChatMess
 		.eq("chat_id", chatId)
 		.in("id", ids);
 	if (error) throw new Error(`Failed to read synced messages: ${error.message}`);
-	return await Promise.all(data.map((row) => readMessageRow(key, row)));
+	const rows = withPendingMessages(data, await pendingSaves.list("chat", chatId));
+	return await Promise.all(rows.filter((row) => ids.includes(row.id)).map((row) => readMessageRow(key, row)));
 }
 
 // ── Media ───────────────────────────────────────────────────────────────────
@@ -348,9 +453,24 @@ export async function loadCompleteMessages(
 
 // ── Writing ─────────────────────────────────────────────────────────────────
 
+type SendResult = { status: "saved" } | Exclude<SaveResult, { status: "saved" }>;
+
+async function sendRequest(request: ChatSaveRequest) {
+	const { p_upserts, p_deletes, ...details } = request;
+	const { data, error } = await supabase.rpc("save_synced_chat", {
+		...details,
+		p_upserts: p_upserts as unknown as Json,
+		p_deletes: p_deletes as unknown as Json
+	});
+	return error ? { error, result: null } : { error: null, result: data as SendResult };
+}
+
 /**
  * Sends a change in as many requests as its size needs. Each is saved whole or not at all. Details go with the last one,
  * unless the chat has yet to be created.
+ *
+ * With `keepIfFailed`, requests that cannot be delivered are kept to be retried and count as saved. They are kept from
+ * the start when earlier changes to the chat still wait, since those have to go first.
  */
 async function save(args: {
 	chatId: string;
@@ -358,18 +478,18 @@ async function save(args: {
 	create?: boolean;
 	upserts: Upsert[];
 	deletes?: ChatMessage[];
+	keepIfFailed?: boolean;
+	quietIds?: string[];
 }): Promise<SaveResult> {
-	const { chatId, details, create, upserts } = args;
+	const { chatId, details, create, upserts, keepIfFailed, quietIds = [] } = args;
 	const { key } = await getAccess();
-	const encrypt = async (json: string) => {
-		const { ciphertext, iv } = await crypto.encrypt(key, json);
-		return { encrypted_data: crypto.toHex(ciphertext), iv: crypto.toHex(iv) };
-	};
 
 	const stored: ChatMessage[] = [];
+	let isKeeping = (await pendingSaves.list("chat", chatId)).length > 0;
+	if (isKeeping && !keepIfFailed) throw new Error("This chat has changes that have not been uploaded yet.");
 	let isFirst = true;
 	let deletes = (args.deletes ?? []).map((message) => ({ id: message.id, base_iv: versions.get(message) ?? null }));
-	let batch: Array<{ row: Record<string, unknown>; message: ChatMessage }> = [];
+	let batch: Array<{ row: MessageUpsert; message: ChatMessage }> = [];
 	let batchBytes = 0;
 	let uploadedBlobIds: string[] = [];
 
@@ -386,38 +506,60 @@ async function save(args: {
 	};
 
 	const send = async (isLast: boolean): Promise<Exclude<SaveResult, { status: "saved" }> | null> => {
-		const writesDetails = details && (create ? isFirst : isLast);
-		const encryptedDetails = writesDetails
-			? await encrypt(chatDetailsToJson(details, states.get(chatId)?.messageCount ?? 0))
-			: null;
-		const { data, error } = await supabase.rpc("save_synced_chat", {
+		const state = states.get(chatId);
+		const written = details && (create ? isFirst : isLast) ? details : undefined;
+		const row = written && (await encryptJson(key, chatDetailsToJson(written, state?.messageCount ?? 0)));
+		const request: ChatSaveRequest = {
 			p_chat_id: chatId,
-			...(encryptedDetails
-				? { p_encrypted_data: encryptedDetails.encrypted_data, p_iv: encryptedDetails.iv }
-				: {}),
+			...(row && { p_encrypted_data: row.encrypted_data, p_iv: row.iv, p_base_iv: state?.iv }),
 			p_create: !!create && isFirst,
-			p_upserts: batch.map(({ row }) => row) as Json,
-			p_deletes: deletes as Json
-		});
-		if (error) {
-			// Only the database's own errors have a code. After any other, the change may have been saved all the same, and
-			// its messages would point to media that is gone.
-			if (!error.code) uploadedBlobIds = [];
-			await notifyIfSyncQuotaExceeded(error);
-			throw new Error(`Couldn't save this chat to Cloud Sync: ${error.message}`, { cause: error });
+			p_upserts: batch.map((entry) => entry.row),
+			p_deletes: deletes
+		};
+		// Media of what is replaced or deleted, unless something still uses it.
+		const kept = blobIdsOf([...stored, ...batch.map((entry) => entry.message)]);
+		const replaced = blobIdsOf([...upserts.flatMap(({ previous }) => previous ?? []), ...(args.deletes ?? [])]);
+		const replacedBlobIds = isLast ? [...replaced].filter((blobId) => !kept.has(blobId)) : [];
+
+		if (!isKeeping) {
+			const { result, error } = await sendRequest(request);
+			if (error) {
+				// Only the database's own errors have a code. After any other, the change may have been saved all the
+				// same, and its messages would point to media that is gone.
+				if (!error.code) uploadedBlobIds = [];
+				const isQuotaExceeded = isSyncQuotaExceededError(error);
+				isKeeping = !!keepIfFailed && (isQuotaExceeded || pendingSaves.isWorthRetrying(error));
+				if (!isKeeping) {
+					await notifyIfSyncQuotaExceeded(error);
+					throw new Error(`Couldn't save this chat to Cloud Sync: ${error.message}`, { cause: error });
+				}
+				void notifyChangeKept(error);
+			} else if (result.status !== "saved") {
+				return result;
+			} else {
+				deleteBlobs(replacedBlobIds);
+			}
 		}
-		const result = data as { status: "saved" } | { status: "missing" } | { status: "conflict"; ids: string[] };
-		if (result.status !== "saved") return result;
+		if (isKeeping) {
+			const base = written && state?.details;
+			await pendingSaves.add("chat", {
+				entityId: chatId,
+				request,
+				baseDetails: base && (await encryptJson(key, chatDetailsToJson(base, 0))),
+				quietIds,
+				replacedBlobIds
+			});
+		}
 
 		states.set(chatId, {
 			messageCount: 0,
-			...states.get(chatId),
+			...state,
 			format: 3,
-			...(writesDetails ? { inlineContent: undefined } : {})
+			...(row && { inlineContent: undefined, details: written, iv: row.iv })
 		});
-		for (const { row, message } of batch) {
-			versions.set(message, row.iv as string);
-			stored.push(message);
+		for (const entry of batch) {
+			versions.set(entry.message, entry.row.iv);
+			stored.push(entry.message);
 		}
 		isFirst = false;
 		deletes = [];
@@ -430,7 +572,7 @@ async function save(args: {
 	try {
 		for (const { message, previous } of upserts) {
 			const json = await messageToJson(message, store);
-			const encrypted = await encrypt(JSON.stringify(json));
+			const encrypted = await encryptJson(key, json);
 			const bytes = encrypted.encrypted_data.length;
 			if (batch.length > 0 && (batchBytes + bytes > SAVE_MAX_BYTES || batch.length >= SAVE_MAX_ROWS)) {
 				const refusal = await send(false);
@@ -476,14 +618,30 @@ async function storeInlineContent(chatId: string): Promise<ChatMessage[]> {
 
 /**
  * Saves a change to a chat. `loaded` are its messages as this device last saw them; ones it does not have are read
- * first. Returns the messages that were added and edited, as they are stored.
+ * first. `options.details` are written as they are, or not at all when null; without them the chat's own are updated.
+ * With `options.keepIfFailed`, a change that cannot be uploaded now is kept to be retried and counts as saved. Returns
+ * the messages that were added and edited, as they are stored, and the chat's details.
  */
 export async function changeChat(
 	chatId: string,
 	change: ChatChange,
 	loaded: ChatMessage[],
-	details?: DbChat
-): Promise<ChatMessage[]> {
+	options: { details?: DbChat | null; keepIfFailed?: boolean } = {}
+): Promise<{ messages: ChatMessage[]; details: DbChat }> {
+	return await runExclusively(lockName(chatId), async () => {
+		await retryPendingSaves(chatId);
+		return await changeChatLocked(chatId, change, loaded, options);
+	});
+}
+
+const lockName = (chatId: string) => `zodiac-synced-chat-${chatId}`;
+
+async function changeChatLocked(
+	chatId: string,
+	change: ChatChange,
+	loaded: ChatMessage[],
+	options: { details?: DbChat | null; keepIfFailed?: boolean }
+): Promise<{ messages: ChatMessage[]; details: DbChat }> {
 	const current = new Map(loaded.map((message) => [message.id, message]));
 	const edits = change.edit ?? [];
 
@@ -497,6 +655,9 @@ export async function changeChat(
 		current.set(message.id, message);
 	}
 
+	let base = (await getState(chatId)).details!;
+	let details = options.details ?? { ...base, ...change.details, lastModified: new Date() };
+
 	for (let attempt = 0; ; attempt++) {
 		const upserts: Upsert[] = (change.add ?? []).map((message) => ({ message }));
 		for (const edit of edits) {
@@ -506,31 +667,42 @@ export async function changeChat(
 		}
 		const deletes = (change.remove ?? []).flatMap((id) => current.get(id) ?? []);
 
-		const result = await save({ chatId, details, upserts, deletes });
+		const result = await save({
+			chatId,
+			details: options.details === null ? undefined : details,
+			upserts,
+			deletes,
+			keepIfFailed: options.keepIfFailed,
+			quietIds: edits.filter((edit) => edit.onNewerVersion).map((edit) => edit.id)
+		});
 		if (result.status === "missing") throw new ChatChangeError("chat-deleted");
 		if (result.status === "saved") {
-			const kept = blobIdsOf(result.stored);
-			const replaced = blobIdsOf([...upserts.flatMap(({ previous }) => previous ?? []), ...deletes]);
-			deleteBlobs([...replaced].filter((blobId) => !kept.has(blobId)));
-			return result.stored;
+			return { messages: result.stored, details: options.details === null ? base : details };
 		}
 
 		const canReapply = result.ids.every((id) => edits.some((edit) => edit.id === id && edit.onNewerVersion));
 		if (!canReapply || attempt >= MAX_REAPPLIES) throw new ChatChangeError("message-changed");
+		if (result.details) {
+			const theirs = await getChat(chatId);
+			if (!theirs) throw new ChatChangeError("chat-deleted");
+			details = mergeDetails(base, details, theirs, "ours");
+			base = theirs;
+		}
 		for (const id of result.ids) current.delete(id);
 		for (const message of await loadMessagesById(chatId, result.ids)) current.set(message.id, message);
 	}
 }
 
 /** Stores a chat that is not in the cloud yet. Nothing of it stays there when that fails. */
-export async function createChat(chat: DbChat): Promise<ChatMessage[]> {
+export async function createChat(chat: DbChat, options: { keepIfFailed?: boolean } = {}): Promise<ChatMessage[]> {
 	states.delete(chat.id);
 	try {
 		const result = await save({
 			chatId: chat.id,
 			details: chat,
 			create: true,
-			upserts: chat.content.map((message) => ({ message }))
+			upserts: chat.content.map((message) => ({ message })),
+			keepIfFailed: options.keepIfFailed
 		});
 		if (result.status !== "saved") throw new Error("This chat is already in Cloud Sync.");
 		return result.stored;
@@ -568,10 +740,16 @@ export async function uploadChat(chat: DbChat, options: { replace?: boolean } = 
 			: []
 	};
 	const hasChanges = [change.add, change.edit, change.remove].some((list) => list!.length > 0);
-	if (wins || hasChanges) await changeChat(chat.id, change, messages, wins ? chat : existing);
+	if (wins || hasChanges) {
+		await changeChat(chat.id, change, messages, { details: wins ? { ...chat, content: [] } : existing });
+	}
 }
 
 export async function deleteChat(chatId: string): Promise<void> {
+	await runExclusively(lockName(chatId), () => deleteChatLocked(chatId));
+}
+
+async function deleteChatLocked(chatId: string): Promise<void> {
 	// The references to its media are inside its messages, so they have to be read while those exist.
 	const blobIds = await loadMessages(chatId).then(
 		({ messages }) => blobIdsOf(messages),
@@ -583,5 +761,96 @@ export async function deleteChat(chatId: string): Promise<void> {
 	const { error } = await supabase.rpc("delete_synced_chat", { p_chat_id: chatId });
 	if (error) throw new Error(`Failed to delete synced chat: ${error.message}`);
 	states.delete(chatId);
+	await pendingSaves.removeAllOf(chatId);
 	deleteBlobs(blobIds);
+}
+
+// ── Retrying ────────────────────────────────────────────────────────────────
+
+/** Uploads what waits for a chat. */
+export async function retryChat(chatId: string): Promise<void> {
+	await runExclusively(lockName(chatId), () => retryPendingSaves(chatId));
+}
+
+/**
+ * Uploads what waits for a chat, oldest first, until something cannot be delivered. Whatever another device changed in
+ * the meantime is newer and stays. Must run under the chat's lock.
+ */
+async function retryPendingSaves(chatId: string): Promise<void> {
+	let isChanged = false;
+	let refused: "chat-deleted" | "message-changed" | undefined;
+
+	retrying: for (let pending of await pendingSaves.list("chat", chatId)) {
+		for (let attempt = 0; attempt < MAX_REAPPLIES; attempt++) {
+			const { result, error } = await sendRequest(pending.request);
+			if (error) break retrying;
+			if (result.status === "saved") {
+				await pendingSaves.remove(pending);
+				deleteBlobs(pending.replacedBlobIds);
+				break;
+			}
+
+			isChanged = true;
+			const rebased = result.status === "conflict" ? await rebase(pending, result) : null;
+			if (!rebased) {
+				// The chat is gone, and with it everything the changes after this one build on.
+				await pendingSaves.removeAllOf(chatId);
+				states.delete(chatId);
+				refused = "chat-deleted";
+				break retrying;
+			}
+			if (rebased.isRefused) refused = "message-changed";
+			pending = rebased.save;
+			await pendingSaves.update(pending);
+		}
+	}
+
+	if (!isChanged) return;
+	if (refused !== "chat-deleted") await getChat(chatId);
+	if (refused) notifyChangeRefused(refused);
+	dispatchAppEvent("synced-chat-changed", { chatId });
+}
+
+/**
+ * Takes out of a change whatever another device changed since. `isRefused` says that this includes something the user
+ * did. Returns null when the chat no longer exists.
+ */
+async function rebase(
+	pending: PendingChatSave,
+	conflict: { ids: string[]; details?: boolean }
+): Promise<{ save: PendingChatSave; isRefused: boolean } | null> {
+	const { p_upserts, p_deletes } = pending.request;
+	const isCurrent = ({ id }: { id: string }) => !conflict.ids.includes(id);
+	// A new message that already exists was saved before, by a request whose answer never arrived.
+	let isRefused = [...p_upserts, ...p_deletes].some(
+		(change) => !isCurrent(change) && change.base_iv !== null && !pending.quietIds.includes(change.id)
+	);
+	const request: ChatSaveRequest = {
+		...pending.request,
+		p_upserts: p_upserts.filter(isCurrent),
+		p_deletes: p_deletes.filter(isCurrent)
+	};
+
+	if (conflict.details && pending.baseDetails) {
+		const { key } = await getAccess();
+		const row = await fetchChatRow(pending.entityId);
+		if (!row) return null;
+		const read = async (source: EncryptedRow) => toDetails(pending.entityId, await decryptJson(key, source));
+		const [base, theirs] = [await read(pending.baseDetails), await read(row)];
+		const ours = await read({ encrypted_data: request.p_encrypted_data!, iv: request.p_iv! });
+		const merged = mergeDetails(base, ours, theirs, "theirs");
+		isRefused ||= (["title", "groupChat"] as const).some(
+			(field) => !isSame(ours, base, field) && !isSame(merged, ours, field)
+		);
+		const encrypted = await encryptJson(
+			key,
+			chatDetailsToJson(merged, states.get(pending.entityId)?.messageCount ?? 0)
+		);
+		Object.assign(request, {
+			p_encrypted_data: encrypted.encrypted_data,
+			p_iv: encrypted.iv,
+			p_base_iv: row.iv
+		});
+	}
+	return { save: { ...pending, request }, isRefused };
 }

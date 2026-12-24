@@ -190,6 +190,7 @@ export function createFakeSyncBackend() {
 		p_chat_id: string;
 		p_encrypted_data?: string;
 		p_iv?: string;
+		p_base_iv?: string;
 		p_create: boolean;
 		p_upserts: Array<Row & { id: string; base_iv: string | null }>;
 		p_deletes: Array<{ id: string; base_iv: string | null }>;
@@ -210,6 +211,8 @@ export function createFakeSyncBackend() {
 		const undo = () => void (state.tables = before);
 		const details = args.p_encrypted_data ? { encrypted_data: args.p_encrypted_data, iv: args.p_iv } : {};
 		const chat = findChat(chatId);
+		const isOutdated =
+			!!args.p_iv && !!chat && !chat.deleted && ![args.p_base_iv, args.p_iv].includes(chat.iv as string);
 		if (!chat || chat.deleted) {
 			if (!args.p_create) return { data: { status: "missing" }, error: null };
 			write("user_synced_chats", "upsert", [
@@ -240,9 +243,10 @@ export function createFakeSyncBackend() {
 			...upserts.filter((row) => ![row.base_iv, row.iv].includes(find(row.id)?.iv ?? null)),
 			...deletes.filter((row) => find(row.id) && find(row.id)!.iv !== row.base_iv)
 		];
-		if (conflicts.length > 0) {
+		if (conflicts.length > 0 || isOutdated) {
 			undo();
-			return { data: { status: "conflict", ids: conflicts.map((row) => row.id) }, error: null };
+			const ids = conflicts.map((row) => row.id);
+			return { data: { status: "conflict", ids, ...(isOutdated && { details: true }) }, error: null };
 		}
 		for (const { id } of deletes) {
 			const index = messages.findIndex((row) => row.chat_id === chatId && row.id === id);

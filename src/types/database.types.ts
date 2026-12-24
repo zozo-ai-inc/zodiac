@@ -1598,6 +1598,7 @@ export type Database = {
 			};
 			save_synced_chat: {
 				Args: {
+					p_base_iv?: string;
 					p_chat_id: string;
 					p_create?: boolean;
 					p_deletes?: Json;

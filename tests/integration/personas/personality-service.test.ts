@@ -174,7 +174,8 @@ describe("Personality.service persona CRUD", () => {
 				id: "persona-synced",
 				name: "Synced Persona",
 				description: "Created while cloud sync is active."
-			})
+			}),
+			{ keepIfFailed: true, isNew: true }
 		);
 		expect(await testDb.personalities.get("persona-synced")).toBeUndefined();
 		expect(document.querySelector("#personality-persona-synced")).not.toBeNull();
@@ -318,7 +319,8 @@ describe("Personality.service persona CRUD", () => {
 				syncedFrom: "market-alpha",
 				version: 0,
 				dateAdded: alphaOriginal.dateAdded
-			})
+			}),
+			{ keepIfFailed: true }
 		);
 		expect(updatedRemote).toMatchObject({
 			id: "persona-synced-alpha",

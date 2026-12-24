@@ -208,7 +208,7 @@ test("cloud sync quota failure after sending shows quota toast with upgrade acti
 
 	const toast = page.locator(".toast", { hasText: "Cloud sync storage is full" });
 	await expect(toast).toBeVisible();
-	await expect(toast).toContainText("not committed to cloud sync");
+	await expect(toast).toContainText("kept on this device and will upload once there is space");
 	await expect(toast).toContainText("9.5 MB of 10 MB used (95% filled)");
 	await expect(toast.locator(".toast-action")).toHaveText("See upgrade options");
 });

@@ -131,7 +131,8 @@ test("deleting and regenerating a round of an RPG group chat survives a reload",
 		await page.locator("#messageInput").fill(`Me, round ${round}`);
 		await page.locator("#btn-send").click();
 		await expect(messageWith(page, `Ada, round ${round}`)).toHaveCount(1);
-		await expect(page.locator("#btn-send")).toBeEnabled();
+		// Locked until the round has ended, which is just after the reply shows.
+		await expect(page.locator("#messageInput")).toHaveAttribute("contenteditable", "true");
 	}
 
 	const round = (index: number) => page.locator(`.round-block[data-round-index="${index}"]`);
