@@ -1120,6 +1120,13 @@
 	font-size: clamp(2.35rem, 3vw, 3rem);
 }
 
+/* Four cards share a row from 1481px, so a price with cents ($27.50) only fits its box at this size until 1680px. */
+@media (min-width: 1481px) and (max-width: 1680px) {
+	#form-subscription .subscription-price-line-primary .price-amount {
+		font-size: 2.25rem;
+	}
+}
+
 #form-subscription .subscription-price-line-secondary {
 	min-height: 1.5rem;
 	font-size: 0.95rem;
