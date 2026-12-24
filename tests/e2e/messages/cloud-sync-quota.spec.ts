@@ -1,6 +1,7 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 
 import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
+import type { PremiumEndpointV2 } from "../../../src/backend-contract/premium-endpoint";
 import type * as SyncService from "../../../src/services/Sync.service";
 
 const SUPABASE_HOST = "hglcltvwunzynnzduauy.supabase.co";
@@ -75,6 +76,20 @@ async function stubSupabaseQuotaFull(page: Page): Promise<void> {
 					cancel_at_period_end: false,
 					stripe_customer_id: "cus_quota_playwright"
 				})
+			);
+			return;
+		}
+
+		// The chat's title comes from here.
+		if (url.pathname.startsWith("/functions/v1/handle-pro-request")) {
+			await route.fulfill(
+				jsonResponse({
+					requestId: "quota-playwright-request",
+					text: "Quota Regression Thread",
+					reasoning: "",
+					images: [],
+					finishReason: "stop"
+				} satisfies PremiumEndpointV2.Response)
 			);
 			return;
 		}

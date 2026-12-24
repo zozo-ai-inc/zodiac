@@ -1,4 +1,3 @@
-import { GoogleGenAI } from "@google/genai";
 import { onAppEvent } from "../../events";
 import { SETTINGS_STORAGE_KEYS } from "../../constants/SettingsStorageKeys";
 import * as chatsService from "../../services/Chats.service";
@@ -10,18 +9,14 @@ import * as syncService from "../../services/Sync.service";
 import * as toastService from "../../services/Toast.service";
 import * as surfaceService from "../../services/Surface.service";
 import { confirmDialogDanger } from "../../utils/helpers";
-import { buildOpenRouterRequest, requestOpenRouterCompletion } from "../../services/OpenRouter.service";
+import { generate, providerForModel } from "../../services/Generate.service";
 import {
 	formatChatModelLabel,
 	isOpenRouterModel,
-	modelRequiresThinking,
 	getRoleplaySuggestionThinkingCap,
 	modelSupportsTemperature,
 	REASONING_EFFORTS
 } from "../../types/Models";
-import { PRO_REQUEST_ENDPOINT } from "../../services/Supabase.service";
-import type { PremiumEndpoint } from "../../types/PremiumEndpoint";
-import { UNRESTRICTED_SAFETY_SETTINGS } from "../../utils/chatHistoryBuilder";
 
 const roleplayButton = document.querySelector<HTMLButtonElement>("#btn-roleplay");
 const messageBox = document.querySelector<HTMLDivElement>("#message-box");
@@ -118,7 +113,7 @@ type RoleplayAction = {
 	custom?: boolean;
 };
 
-const ROLEPLAY_SUGGESTIONS_SCHEMA: any = {
+const ROLEPLAY_SUGGESTIONS_SCHEMA = {
 	type: "object",
 	additionalProperties: false,
 	properties: {
@@ -1159,36 +1154,6 @@ function buildSuggestionPrompts(args: {
 	return { systemInstruction, userPrompt };
 }
 
-function buildRoleplaySuggestionThinkingConfig(
-	model: string
-): { includeThoughts: false; thinkingBudget: number } | undefined {
-	return modelRequiresThinking(model)
-		? { includeThoughts: false, thinkingBudget: getRoleplaySuggestionThinkingCap(model) ?? 128 }
-		: undefined;
-}
-
-function buildRoleplaySuggestionOpenRouterResponseFormat() {
-	return {
-		type: "json_schema" as const,
-		json_schema: {
-			name: "roleplay_suggestions",
-			strict: true,
-			schema: ROLEPLAY_SUGGESTIONS_SCHEMA
-		}
-	};
-}
-
-function buildRoleplaySuggestionBaseConfig(model: string) {
-	return {
-		maxOutputTokens: ROLEPLAY_SUGGESTIONS_MAX_OUTPUT_TOKENS,
-		temperature: modelSupportsTemperature(model) ? 0.9 : 0,
-		responseMimeType: "application/json" as const,
-		responseJsonSchema: ROLEPLAY_SUGGESTIONS_SCHEMA,
-		safetySettings: [...UNRESTRICTED_SAFETY_SETTINGS],
-		thinkingConfig: buildRoleplaySuggestionThinkingConfig(model)
-	};
-}
-
 function renderSuggestionModelOptions(): void {
 	const { roleplaySuggestionModels, isPremiumMode } = settingsService.getSettings();
 
@@ -1210,83 +1175,6 @@ function renderSuggestionModelOptions(): void {
 
 function renderSelectedSuggestionModel(): void {
 	ensuredRoleplaySuggestionModelSelect.value = settingsService.getSettings().roleplaySuggestionModel;
-}
-
-async function requestWithPremiumEndpoint(
-	model: string,
-	systemInstruction: string,
-	userPrompt: string
-): Promise<string> {
-	const baseConfig = buildRoleplaySuggestionBaseConfig(model);
-
-	const payloadSettings: PremiumEndpoint.RequestSettings = {
-		model,
-		streamResponses: false,
-		generate: true,
-		generatePurpose: "roleplay_suggestion",
-		systemInstruction,
-		...baseConfig
-	};
-
-	const response = await fetch(PRO_REQUEST_ENDPOINT, {
-		method: "POST",
-		headers: { ...(await supabaseService.getAuthHeaders()), "Content-Type": "application/json" },
-		body: JSON.stringify({
-			message: userPrompt,
-			settings: payloadSettings,
-			history: []
-		} satisfies PremiumEndpoint.Request)
-	});
-
-	if (!response.ok) {
-		throw new Error(`Suggestion request failed (${response.status})`);
-	}
-
-	const json = (await response.json()) as PremiumEndpoint.Response;
-	return String(json?.text || "");
-}
-
-async function requestWithLocalModel(model: string, systemInstruction: string, userPrompt: string): Promise<string> {
-	const settings = settingsService.getSettings();
-	const baseConfig = buildRoleplaySuggestionBaseConfig(model);
-
-	if (isOpenRouterModel(model)) {
-		const apiKey = settings.openRouterApiKey.trim();
-		if (!apiKey) throw new Error("OpenRouter API key required for the selected suggestion model.");
-		const request = buildOpenRouterRequest({
-			model,
-			messages: [
-				{ role: "system", content: systemInstruction },
-				{ role: "user", content: userPrompt }
-			],
-			stream: false,
-			maxTokens: baseConfig.maxOutputTokens,
-			temperature: baseConfig.temperature,
-			//suggestions only think when the model requires it, and then at its lowest level
-			enableThinking: modelRequiresThinking(model),
-			reasoningEffort: REASONING_EFFORTS[0],
-			isInternetSearchEnabled: false,
-			responseFormat: buildRoleplaySuggestionOpenRouterResponseFormat()
-		});
-		const result = await requestOpenRouterCompletion({
-			apiKey,
-			request
-		});
-		return result.text;
-	}
-
-	const apiKey = settings.geminiApiKey.trim();
-	if (!apiKey) throw new Error("Gemini API key required for the selected suggestion model.");
-	const ai = new GoogleGenAI({ apiKey });
-	const result = await ai.models.generateContent({
-		model,
-		config: {
-			systemInstruction,
-			...baseConfig
-		},
-		contents: userPrompt
-	});
-	return result.text || "";
 }
 
 async function refreshSuggestions(force = false): Promise<void> {
@@ -1331,12 +1219,24 @@ async function refreshSuggestions(force = false): Promise<void> {
 			? settings.openRouterApiKey.trim().length > 0
 			: settings.geminiApiKey.trim().length > 0;
 
-		const raw =
-			canUsePremium && !hasLocalKey
-				? await requestWithPremiumEndpoint(model, systemInstruction, userPrompt)
-				: await requestWithLocalModel(model, systemInstruction, userPrompt);
+		const reply = await generate({
+			provider: providerForModel(model, canUsePremium && !hasLocalKey),
+			model,
+			purpose: "suggestion",
+			system: systemInstruction,
+			prompt: { text: userPrompt },
+			maxOutputTokens: ROLEPLAY_SUGGESTIONS_MAX_OUTPUT_TOKENS,
+			temperature: modelSupportsTemperature(model) ? 0.9 : 0,
+			responseSchema: { name: "roleplay_suggestions", schema: ROLEPLAY_SUGGESTIONS_SCHEMA },
+			//suggestions only think when the model requires it, and then at its lowest level
+			thinking: {
+				enabled: false,
+				effort: REASONING_EFFORTS[0],
+				tokenCap: getRoleplaySuggestionThinkingCap(model) ?? 128
+			}
+		});
 
-		const options = extractOptionsFromResponse(raw);
+		const options = extractOptionsFromResponse(reply.text);
 		suggestionOptions = options;
 		lastSuggestionSignature = signature;
 		isGeneratingSuggestions = false;

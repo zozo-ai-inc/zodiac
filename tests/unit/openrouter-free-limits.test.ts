@@ -1,10 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../../src/utils/helpers", () => ({
-	fileToBase64: vi.fn()
-}));
+vi.mock("../../src/services/Supabase.service", () => ({}));
+vi.mock("../../src/services/Settings.service", () => ({ getSettings: () => ({ openRouterApiKey: "test-key" }) }));
 
-import { requestOpenRouterCompletion } from "../../src/services/OpenRouter.service";
+import { generate } from "../../src/services/Generate.service";
 import { OpenRouterFreeLimitError } from "../../src/utils/openRouterFreeLimits";
 
 afterEach(() => {
@@ -26,10 +25,7 @@ function stubOpenRouterRateLimit(providerMessage: string): void {
 }
 
 function requestWith(model: string) {
-	return requestOpenRouterCompletion({
-		apiKey: "test-key",
-		request: { model, stream: false, messages: [{ role: "user", content: "hi" }] }
-	});
+	return generate({ provider: "openrouter", model, purpose: "chat", prompt: { text: "hi" } });
 }
 
 describe("OpenRouter free-model rate limits on an own key", () => {

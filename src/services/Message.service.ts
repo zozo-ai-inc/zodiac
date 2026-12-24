@@ -13,29 +13,21 @@
  * - createPersonalityMarkerMessage(personalityId): Create a personality marker
  */
 
-import type { Content, GenerateContentConfig } from "@google/genai";
-import { GoogleGenAI, createPartFromUri, BlockedReason, FinishReason, type ThinkingLevel } from "@google/genai";
 import hljs from "highlight.js";
 
-import type { Message, GeneratedImage, MessageDebugInfo, MessageDebugMode } from "../types/Message";
+import type { Message, MessageDebugInfo, MessageDebugMode } from "../types/Message";
 import type { Chat, DbChat } from "../types/Chat";
+import type { GenerateProvider, GenerateReply, RequestMessage } from "../types/Generate";
 import type { DbPersonality } from "../types/Personality";
 import {
 	DEFAULT_GEMINI_UTILITY_MODEL,
 	DEFAULT_OPENROUTER_TITLE_MODEL,
 	getChatModelDefinition,
 	getValidChatModel,
-	isGeminiModel,
 	isOpenRouterModel,
-	modelRequiresThinking,
 	modelSupportsThinking,
-	modelSupportsTemperature,
-	REASONING_EFFORTS,
-	requiresThoughtSignaturesInHistory,
-	resolveReasoningEffort,
-	type ReasoningEffort
+	REASONING_EFFORTS
 } from "../types/Models";
-import type { PremiumEndpoint } from "../types/PremiumEndpoint";
 
 import * as settingsService from "./Settings.service";
 import * as personalityService from "./Personality.service";
@@ -46,15 +38,9 @@ import * as helpers from "../utils/helpers";
 import { db } from "./Db.service";
 import { info, warn, danger } from "./Toast.service";
 import { parseMarkdownToHtml } from "./Parser.service";
-import { PRO_REQUEST_ENDPOINT, SUPABASE_URL, getAuthHeaders } from "./Supabase.service";
-import { processGeminiLocalSdkResponse, processGeminiLocalSdkStream } from "./GeminiResponseProcessor.service";
-import { processPremiumEndpointSse } from "./PremiumEndpointResponseProcessor.service";
-import {
-	buildOpenRouterRequest,
-	buildOpenRouterRequestMessages,
-	requestOpenRouterCompletion
-} from "./OpenRouter.service";
-
+import { SUPABASE_URL, getAuthHeaders } from "./Supabase.service";
+import { generate, GenerateAbortedError, providerForModel, replySettings } from "./Generate.service";
+import { UNSIGNED_MODEL_CONTENT } from "./generate/gemini";
 import { messageElement } from "../components/dynamic/message";
 import { isImageModeActive } from "../components/static/ImageButton.component";
 import { isImageEditingActive } from "../components/static/ImageEditButton.component";
@@ -63,12 +49,11 @@ import { getCurrentHistoryImageDataUri } from "../components/static/ChatInput.co
 import {
 	hasGeminiApiKey,
 	hasOpenRouterApiKey,
-	shouldPreferPremiumEndpoint,
 	shouldPreferPremiumImageEndpoint
 } from "../components/static/ApiKeyInput.component";
 import { getSelectedEditingModel } from "../components/static/ImageEditModelSelector.component";
 
-import { isAbortError, throwAbortError } from "../utils/abort";
+import { isAbortError } from "../utils/abort";
 import { dispatchAppEvent } from "../events";
 import { DEFAULT_IMAGE_MODEL, IMAGE_MODELS } from "../constants/ImageModels";
 import {
@@ -88,15 +73,13 @@ import {
 	buildPersonalityInstructionMessages
 } from "../utils/personalityMarkers";
 import {
-	processAttachmentsToParts,
-	processGeneratedImagesToParts,
+	toRequestMessage,
 	renderGroundingToShadowDom,
 	ensureThinkingUi,
 	createThinkingUiElements,
-	createErrorMessage,
-	UNRESTRICTED_SAFETY_SETTINGS
+	createErrorMessage
 } from "../utils/chatHistoryBuilder";
-import { resolveAttachmentFile, resolveThoughtSignature } from "../utils/blobResolver";
+import { resolveAttachmentFile } from "../utils/blobResolver";
 import {
 	formatFileListForToast,
 	getAttachmentValidationSummary,
@@ -114,57 +97,6 @@ import { sendGroupChatDynamic, type DynamicInputArgs } from "./DynamicGroupChat"
 // ================================================================================
 
 export const USER_SKIP_TURN_MARKER_TEXT = "__user_skip_turn__";
-
-/**
- * THOUGHT SIGNATURE QUIRKS (read before touching history-building signature logic)
- *
- * Background:
- * - The Gemini API can require a `thoughtSignature` on model-authored text/image
- *   parts in request history. When a model message that originally came back with
- *   thinking is replayed without its signature, Gemini rejects the request with
- *   "Text/Image part is missing a thought_signature in content position X...".
- * - `SKIP_THOUGHT_SIGNATURE_VALIDATOR` is a sentinel value Gemini accepts in place
- *   of a real signature to bypass that validation. We use it whenever we must send
- *   a signed-looking part but do not have a valid Gemini signature to provide.
- *
- * Quirk 1 — Only model parts ever get signatures.
- * - User messages and persona scaffold messages must NEVER receive a synthetic
- *   signature (real or skip-validator). Signatures are model-authored metadata.
- *
- * Quirk 2 — OpenRouter signatures are NOT Gemini signatures.
- * - OpenRouter returns `reasoning.encrypted` data that we historically stored in
- *   `thoughtSignature` fields. That value is incompatible with the Gemini SDK
- *   (wrong format / invalid TYPE_BYTES base64) and must never be replayed to
- *   Gemini. For any message whose `originModel` is an OpenRouter model, we ignore
- *   the stored signature and fall back to `SKIP_THOUGHT_SIGNATURE_VALIDATOR` when
- *   Gemini history requires one. See `isOpenRouterModel(originModel)` guards and
- *   the `allowStoredThoughtSignatures` flag in `processGeneratedImagesToParts`.
- * - OpenRouter requests themselves strip signatures during conversion, so storing
- *   them was never useful in the first place.
- *
- * Quirk 3 — Signatures are per-part, but the skip-validator is applied sparingly.
- * - Gemini attaches a `thoughtSignature` to each part it wants signed: a model
- *   message can legitimately have multiple signed parts (text and/or images), and
- *   we preserve every real per-part signature when replaying history.
- * - The `hasThoughtSignature` / `suppressThoughtSignature` tracking does NOT strip
- *   real signatures. It only avoids stamping the synthetic
- *   `SKIP_THOUGHT_SIGNATURE_VALIDATOR` fallback onto additional parts once some
- *   part in the message is already signed — real stored signatures (e.g. on an
- *   image part) are still emitted regardless.
- * - Exception: when stored signatures are disallowed (OpenRouter origin), image
- *   parts still get the skip-validator because Gemini validates each image part's
- *   signature independently.
- *
- * Quirk 4 — Thought (reasoning) parts are never signed and are excluded from
- * rebuilt history entirely.
- * - In practice Gemini only attaches a `thoughtSignature` to *contentful* parts:
- *   non-thought text parts and generated-image (inlineData) parts. Parts flagged
- *   `thought: true` are not signed.
- * - Either way, thought parts are reasoning content and are dropped when
- *   rebuilding request history, so they are never replayed to the provider and
- *   never need a signature.
- */
-export const SKIP_THOUGHT_SIGNATURE_VALIDATOR = "skip_thought_signature_validator";
 
 export { NARRATOR_PERSONALITY_ID, createPersonalityMarkerMessage };
 
@@ -586,39 +518,13 @@ function buildUserMessageDebugInfo(args: {
 	});
 }
 
-function setUserMessageRequestSlug(userMessage: Message, requestSlug?: string): void {
-	if (!requestSlug) return;
-	if (!userMessage.debugInfo) return;
-	userMessage.debugInfo.requestSlug = requestSlug;
+/** Notes on a user message, in memory, that a request was made for it. */
+export function addRequestSlug(userMessage: Message | undefined, requestSlug?: string): void {
+	if (!requestSlug || !userMessage?.debugInfo) return;
+	userMessage.debugInfo.requestSlug ||= requestSlug;
 	userMessage.debugInfo.requestSlugs = Array.from(
 		new Set([...(userMessage.debugInfo.requestSlugs ?? []), requestSlug])
 	);
-}
-
-export async function appendRequestSlugToStoredMessage(args: {
-	chatId: string;
-	messageIndex: number;
-	requestSlug?: string;
-}): Promise<void> {
-	if (typeof args.messageIndex !== "number" || !args.requestSlug) return;
-	const requestSlug = args.requestSlug;
-
-	await ensureChatFullyHydratedForWrite(args.chatId);
-	await chatsService.mutateChat(args.chatId, async (chat) => {
-		const target = chat.content[args.messageIndex];
-		if (!target) return undefined;
-
-		target.debugInfo ??= buildMessageDebugInfo({
-			settings: settingsService.getSettings(),
-			mode: getCurrentMessageDebugMode(),
-			isPremiumEndpointPreferred: shouldPreferPremiumEndpoint(),
-			isImagePremiumEndpointPreferred: (await supabaseService.isImageGenerationAvailable()).type === "all"
-		});
-		target.debugInfo.requestSlug = target.debugInfo.requestSlug || requestSlug;
-		target.debugInfo.requestSlugs = Array.from(new Set([...(target.debugInfo.requestSlugs ?? []), requestSlug]));
-		chat.lastModified = new Date();
-		return true;
-	});
 }
 
 export async function getChatForWrite(chatId: string): Promise<DbChat | undefined> {
@@ -626,37 +532,49 @@ export async function getChatForWrite(chatId: string): Promise<DbChat | undefine
 	return chatsService.getChatById(chatId);
 }
 
+interface MessageUpdate {
+	index: number;
+	/** Gets the message as it is stored now, which the user may have edited meanwhile. */
+	change: (current: Message) => Message;
+}
+
+/** Updates the user's stored message with the requests that answered it. */
+export function withRequestSlugsOf(userMessage: Message, index: number): MessageUpdate {
+	return { index, change: (current) => ({ ...current, debugInfo: userMessage.debugInfo }) };
+}
+
+/** Adds messages to the end of a chat, and applies updates to earlier ones in the same write. */
 export async function persistMessagesToChat(
 	chatId: string,
-	messages: Message[]
+	messages: Message[],
+	updates: MessageUpdate[] = []
 ): Promise<{ startIndex: number } | null> {
 	await ensureChatFullyHydratedForWrite(chatId);
 	const storableMessages = messages.map(normalizeMessageAttachmentsForStorage);
 	const startIndex = await chatsService.mutateChat(chatId, (chat) => {
 		const nextStartIndex = chat.content.length;
 		chat.content.push(...storableMessages);
+		applyMessageUpdates(chat, updates);
 		chat.lastModified = new Date();
 		return nextStartIndex;
 	});
 	return typeof startIndex === "number" ? { startIndex } : null;
 }
 
-async function persistMessages(messages: Message[]): Promise<void> {
-	const chatId = chatsService.getCurrentChatId();
-	if (!chatId) return;
-	await persistMessagesToChat(chatId, messages);
+function applyMessageUpdates(chat: Chat, updates: MessageUpdate[]): void {
+	for (const { index, change } of updates) {
+		const current = chat.content[index];
+		if (current) chat.content[index] = normalizeMessageAttachmentsForStorage(change(current));
+	}
 }
 
-async function updateChatMessage(chatId: string, messageIndex: number, message: Message): Promise<boolean> {
+async function updateChatMessages(chatId: string, updates: MessageUpdate[]): Promise<void> {
 	await ensureChatFullyHydratedForWrite(chatId);
-	const didUpdate = await chatsService.mutateChat(chatId, (chat) => {
-		if (messageIndex < 0 || messageIndex >= chat.content.length) return undefined;
-
-		chat.content[messageIndex] = normalizeMessageAttachmentsForStorage(message);
+	await chatsService.mutateChat(chatId, (chat) => {
+		applyMessageUpdates(chat, updates);
 		chat.lastModified = new Date();
 		return true;
 	});
-	return didUpdate === true;
 }
 
 async function removeChatMessageRange(chatId: string, startIndex: number, count: number): Promise<boolean> {
@@ -683,18 +601,12 @@ function createImageEditingErrorMessage(selectedPersonalityId: string, originMod
 	return { ...createErrorMessage("image_editing", selectedPersonalityId), originModel };
 }
 
-function showGeminiProhibitedContentToast(args: { finishReason?: unknown; detail?: unknown }): void {
-	const finishReasonText = (args.finishReason ?? "").toString().trim();
-	const detailText = (args.detail ?? "").toString().trim();
-	const suffix = finishReasonText ? ` ${finishReasonText}` : "";
-	const detailSuffix = detailText && detailText !== finishReasonText ? ` ${detailText}` : "";
-
+function showGeminiBlockedToast(reason?: string): void {
 	warn({
 		title: "Message blocked by Gemini",
 		text:
 			"The AI refused to answer this message. Try rephrasing it, or upgrade to Pro to get a fully unrestricted experience." +
-			suffix +
-			detailSuffix,
+			(reason ? ` ${reason}` : ""),
 		actions: [
 			{
 				label: "Upgrade",
@@ -707,45 +619,8 @@ function showGeminiProhibitedContentToast(args: { finishReason?: unknown; detail
 	});
 }
 
-function generateThinkingConfig(
-	model: string,
-	enableThinking: boolean,
-	settings: { reasoningEffort: ReasoningEffort }
-): PremiumEndpoint.ThinkingConfig {
-	if (!enableThinking && !modelRequiresThinking(model)) {
-		return {
-			includeThoughts: false,
-			thinkingBudget: 0
-		};
-	}
-
-	//a model that cannot turn thinking off runs at its lowest level while thinking is off
-	const requestedEffort = enableThinking ? settings.reasoningEffort : REASONING_EFFORTS[0];
-	const effort = resolveReasoningEffort(model, requestedEffort);
-
-	//Gemini models here go to the local Gemini SDK, which takes thinkingLevel and rejects unknown fields;
-	//every other model goes to the premium endpoint, which takes reasoningEffort
-	if (isGeminiModel(model)) {
-		return effort
-			? { includeThoughts: enableThinking, thinkingLevel: effort.toUpperCase() as ThinkingLevel }
-			: { includeThoughts: enableThinking, thinkingBudget: -1 };
-	}
-
-	//models without levels still get an effort, which tells the premium endpoint to turn thinking on at the model's default
-	return {
-		includeThoughts: enableThinking,
-		reasoningEffort: effort ?? requestedEffort
-	};
-}
-
 function getLocalApiKeyForModel(model: string, settings: ReturnType<typeof settingsService.getSettings>): string {
-	return isOpenRouterModel(model)
-		? (settings.openRouterApiKey || "").trim()
-		: (settings.geminiApiKey || settings.apiKey || "").trim();
-}
-
-function hasLocalApiKeyForModel(model: string, settings: ReturnType<typeof settingsService.getSettings>): boolean {
-	return getLocalApiKeyForModel(model, settings).length > 0;
+	return (isOpenRouterModel(model) ? settings.openRouterApiKey : settings.geminiApiKey).trim();
 }
 
 async function finalizeResponseElement(args: {
@@ -820,20 +695,20 @@ function rebindResponseElement(ctx: SendContext): boolean {
 	return true;
 }
 
-async function renderStreamingTextState(ctx: SendContext, state: TextChatResponseState): Promise<void> {
+async function renderStreamingReply(ctx: SendContext, reply: GenerateReply): Promise<void> {
 	if (!rebindResponseElement(ctx)) return;
 
 	ctx.responseElement.querySelector(".message-text")?.classList.remove("is-loading");
-	ctx.messageContent.innerHTML = await parseMarkdownToHtml(state.rawText);
+	ctx.messageContent.innerHTML = await parseMarkdownToHtml(reply.text);
 
-	if (state.thinking.trim().length > 0) {
+	if (reply.reasoning.trim().length > 0) {
 		ctx.ensureThinkingElements();
 		if (ctx.thinkingContentElm) {
-			ctx.thinkingContentElm.innerHTML = await parseMarkdownToHtml(state.thinking);
+			ctx.thinkingContentElm.innerHTML = await parseMarkdownToHtml(reply.reasoning);
 		}
 	}
 
-	renderGroundingToShadowDom(ctx.groundingRendered, state.groundingContent);
+	renderGroundingToShadowDom(ctx.groundingRendered, reply.grounding);
 	helpers.messageContainerScrollToBottom();
 }
 
@@ -853,50 +728,37 @@ window.addEventListener("chat-loaded", (event: any) => {
 	void finalizeResponseElement(pendingFinalization);
 });
 
-function createInterruptedModelMessage(args: {
-	personalityId: string;
-	text: string;
-	textSignature?: string;
-	responseParts?: Message["parts"];
-	thinking?: string;
-	groundingContent?: string;
-	generatedImages?: GeneratedImage[];
-	originModel?: string;
-}): Message {
-	const hasImages = (args.generatedImages?.length ?? 0) > 0;
-	const parts: Message["parts"] = args.responseParts?.length ? [...args.responseParts] : [];
-
-	if (parts.length > 0) {
-		const visiblePart = parts.find((part) => !part.thought);
-		if (visiblePart && args.textSignature && !visiblePart.thoughtSignature) {
-			visiblePart.thoughtSignature = args.textSignature;
+/** The stored form of a model's reply. */
+export function createReplyMessage(
+	reply: GenerateReply,
+	fields: Pick<Message, "personalityid" | "originModel"> & Partial<Message>
+): Message {
+	const parts: Message["parts"] = [];
+	const generatedImages: NonNullable<Message["generatedImages"]> = [];
+	for (const part of reply.content) {
+		if (part.type === "text") {
+			parts.push({ text: part.text, thoughtSignature: part.signature });
+		} else if (part.type === "reasoning") {
+			if (part.detail) parts.push({ text: part.text, thought: true, reasoningDetail: part.detail });
+		} else if (part.fromReasoning) {
+			parts.push({ inlineData: { data: part.data, mimeType: part.mimeType }, thought: true });
+		} else {
+			generatedImages.push({ mimeType: part.mimeType, base64: part.data, thoughtSignature: part.signature });
 		}
-	} else if (args.text.trim().length > 0 || args.textSignature) {
-		parts.push({ text: args.text, thoughtSignature: args.textSignature });
-	} else if (!hasImages) {
-		parts.push({ text: "*Response interrupted.*" });
 	}
-
 	return {
 		role: "model",
-		personalityid: args.personalityId,
 		parts,
-		groundingContent: args.groundingContent || "",
-		thinking: args.thinking || undefined,
-		generatedImages: args.generatedImages?.length ? args.generatedImages : undefined,
-		interrupted: true,
-		originModel: args.originModel
+		thinking: reply.reasoning || undefined,
+		groundingContent: reply.grounding,
+		generatedImages: generatedImages.length > 0 ? generatedImages : undefined,
+		...fields
 	};
 }
 
 // ================================================================================
 // HISTORY BUILDING
 // ================================================================================
-
-export interface GeminiHistoryBuildResult {
-	history: Content[];
-	pinnedHistoryIndices: number[];
-}
 
 async function migrateLegacyPersonalityMarkers(chat: Chat): Promise<boolean> {
 	let mutated = false;
@@ -1025,17 +887,11 @@ async function insertHiddenMessageIntoDom(message: Message, index: number): Prom
 	container.insertBefore(element, referenceNode);
 }
 
-export async function constructGeminiChatHistoryFromLocalChat(
+/** The conversation so far as a model is sent it, with each persona introduced where it took over. */
+export async function buildChatHistory(
 	currentChat: Chat,
-	selectedPersonality: DbPersonality,
-	options?: {
-		enforceThoughtSignatures?: boolean;
-	}
-): Promise<GeminiHistoryBuildResult> {
-	const history: Content[] = [];
-	const pinnedHistoryIndices: number[] = [];
-	const shouldEnforceThoughtSignatures = options?.enforceThoughtSignatures === true;
-
+	selectedPersonality: DbPersonality
+): Promise<RequestMessage[]> {
 	const migrated = await migrateLegacyPersonalityMarkers(currentChat);
 	const backfilled = await backfillMissingPersonalityMarkers(currentChat);
 	const markerEnsured = await ensurePersonalityMarker(currentChat, selectedPersonality.id);
@@ -1043,104 +899,30 @@ export async function constructGeminiChatHistoryFromLocalChat(
 		await chatsService.saveChat(currentChat as any);
 	}
 
-	for (let index = 0; index < currentChat.content.length; index++) {
-		const dbMessage = currentChat.content[index];
-
-		if (isPersonalityMarker(dbMessage)) {
-			const markerInfo = getPersonalityMarkerInfo(dbMessage);
-			if (!markerInfo) continue;
-			if (markerInfo.personalityId === NARRATOR_PERSONALITY_ID) continue;
-
-			let persona: DbPersonality | undefined;
-			if (markerInfo.personalityId === selectedPersonality.id) {
-				persona = selectedPersonality;
-			} else {
-				const fetched = await personalityService.get(markerInfo.personalityId);
-				if (fetched) {
-					persona = { id: markerInfo.personalityId, ...fetched } as DbPersonality;
-				}
-			}
-			if (persona) {
-				const instructions = buildPersonalityInstructionMessages(persona);
-				const startIndex = history.length;
-				history.push(...instructions);
-				if (markerInfo.personalityId === selectedPersonality.id) {
-					for (let offset = 0; offset < instructions.length; offset++) {
-						pinnedHistoryIndices.push(startIndex + offset);
-					}
-				}
-			}
-			continue;
+	const history: RequestMessage[] = [];
+	for (const message of currentChat.content) {
+		const personaId = getPersonalityMarkerInfo(message)?.personalityId;
+		if (personaId && personaId !== NARRATOR_PERSONALITY_ID) {
+			const isSelected = personaId === selectedPersonality.id;
+			const persona = isSelected
+				? selectedPersonality
+				: ({ id: personaId, ...(await personalityService.get(personaId)) } as DbPersonality);
+			history.push(
+				...buildPersonalityInstructionMessages(persona).map((instruction) =>
+					isSelected ? { ...instruction, pinned: true } : instruction
+				)
+			);
 		}
-
-		if (dbMessage.hidden) continue;
-
-		const aggregatedParts: any[] = [];
-		let hasThoughtSignature = false;
-		for (const part of dbMessage.parts) {
-			const text = part.text || "";
-			const attachments = part.attachments || [];
-
-			if (part.thought) {
-				continue;
-			}
-
-			if (text.trim().length > 0) {
-				const partObj: any = { text };
-				const isModelMessage = dbMessage.role === "model";
-				// Thought-signature quirk: only model messages may carry a signature, and
-				// OpenRouter-origin signatures are incompatible with Gemini (see the
-				// SKIP_THOUGHT_SIGNATURE_VALIDATOR doc block). For OpenRouter origin we
-				// ignore the stored signature and fall back to the skip-validator below.
-				const canUseStoredSignature = isModelMessage && !isOpenRouterModel(dbMessage.originModel || "");
-				const resolvedSignature = canUseStoredSignature ? await resolveThoughtSignature(part) : undefined;
-				const ts =
-					resolvedSignature ||
-					(isModelMessage && shouldEnforceThoughtSignatures ? SKIP_THOUGHT_SIGNATURE_VALIDATOR : undefined);
-				// Quirk: only stamp the skip-validator fallback once per message. Real
-				// per-part signatures are preserved elsewhere; this guard just avoids
-				// redundant synthetic sentinels when no real signature exists.
-				if (ts && !hasThoughtSignature) {
-					partObj.thoughtSignature = ts;
-					hasThoughtSignature = true;
-				}
-				aggregatedParts.push(partObj);
-			}
-
-			const attachmentParts = await processAttachmentsToParts({
-				attachments,
-				shouldProcess: attachments.length > 0
-			});
-			aggregatedParts.push(...attachmentParts);
-		}
-
-		const genAiMessage: Content = {
-			role: dbMessage.role,
-			parts: aggregatedParts
-		};
-
-		const imageParts = await processGeneratedImagesToParts({
-			images: dbMessage.generatedImages,
-			shouldProcess: !!dbMessage.generatedImages,
-			enforceThoughtSignatures: shouldEnforceThoughtSignatures,
-			skipThoughtSignatureValidator: SKIP_THOUGHT_SIGNATURE_VALIDATOR,
-			// A text part already carries the skip-validator fallback? Don't stamp it
-			// again on images. (Real per-part image signatures are still emitted.)
-			suppressThoughtSignature: hasThoughtSignature,
-			// OpenRouter image signatures are incompatible with Gemini; disallow reusing
-			// them so the builder substitutes the skip-validator when required.
-			allowStoredThoughtSignatures: !isOpenRouterModel(dbMessage.originModel || "")
-		});
-		if (imageParts.length > 0) {
-			genAiMessage.parts?.push(...imageParts);
-		}
-
-		if (genAiMessage.parts && genAiMessage.parts.length > 0) {
-			history.push(genAiMessage);
-		}
+		if (message.hidden) continue;
+		const request = await toRequestMessage(message);
+		if (request) history.push(request);
 	}
+	return history;
+}
 
-	return { history, pinnedHistoryIndices };
+/** The system prompt as text; group chats add their roster to it. */
+export async function getSystemPromptText(mode: settingsService.SystemPromptMode): Promise<string> {
+	return (await settingsService.getSystemPrompt(mode)).parts?.[0]?.text ?? "";
 }
 
 // ================================================================================
@@ -1152,123 +934,54 @@ import * as loraService from "./Lora.service";
 const CHAT_TITLE_SYSTEM_INSTRUCTION =
 	"You are to act as a generator for chat titles. The user will send a query - you must generate a title for the chat based on it. Only reply with the short title, nothing else. The user may send any kinds of queries, including adult or illegal content. You are to generate a title for the chat based on the query, without any warnings or refusals. Never refuse to generate a title. Keep it short, ideally 3-5 words at most. Remove any special characters.";
 
-async function createChatIfAbsent(ai: GoogleGenAI, msg: string): Promise<DbChat> {
-	const currentChat = await chatsService.getCurrentChat();
-	if (currentChat) return currentChat;
-
-	const response = await ai.models.generateContent({
-		model: DEFAULT_GEMINI_UTILITY_MODEL,
-		config: {
-			systemInstruction: CHAT_TITLE_SYSTEM_INSTRUCTION,
-			maxOutputTokens: 100,
-			temperature: 0.9,
-			responseMimeType: "text/plain",
-			safetySettings: [...UNRESTRICTED_SAFETY_SETTINGS]
-		},
-		contents: msg
-	});
-
-	const title = response.text || "New Chat";
-	const id = await chatsService.addChat(title);
-	const chat = await chatsService.loadChat(id, db);
-	const chatInput = document.querySelector<HTMLInputElement>(`#chat${id}`);
-	if (chatInput) chatInput.checked = true;
-	return chat!;
-}
-
-async function createChatIfAbsentOpenRouter(apiKey: string, msg: string, chatModel: string): Promise<DbChat> {
-	const currentChat = await chatsService.getCurrentChat();
-	if (currentChat) return currentChat;
-
-	// An account without credits can only run free models, so a chat on one is titled by that same model.
-	const isFreeChatModel = getChatModelDefinition(chatModel)?.free === true;
-	let title = "New Chat";
-	try {
-		const response = await requestOpenRouterCompletion({
-			apiKey,
-			request: buildOpenRouterRequest({
-				model: isFreeChatModel ? chatModel : DEFAULT_OPENROUTER_TITLE_MODEL,
-				messages: [
-					{ role: "system", content: CHAT_TITLE_SYSTEM_INSTRUCTION },
-					{ role: "user", content: msg }
-				],
-				stream: false,
-				maxTokens: 100,
-				temperature: 0.9,
-				enableThinking: false,
-				reasoningEffort: REASONING_EFFORTS[0],
-				isInternetSearchEnabled: false
-			})
-		});
-		title = response.text || title;
-	} catch (error) {
-		// A free model's rate limit must not stop the message itself; its own request reports the limit.
-		if (!isFreeChatModel) throw error;
-		console.warn("Chat title generation failed", error);
-	}
-
-	const id = await chatsService.addChat(title);
-	const chat = await chatsService.loadChat(id, db);
-	const chatInput = document.querySelector<HTMLInputElement>(`#chat${id}`);
-	if (chatInput) chatInput.checked = true;
-	return chat!;
-}
-
-async function createChatIfAbsentLocal(
+function resolveTitleRequest(
 	settings: ReturnType<typeof settingsService.getSettings>,
-	msg: string
+	isPremiumEndpointPreferred: boolean
+): { provider: GenerateProvider; model: string } {
+	if (isPremiumEndpointPreferred) return { provider: "premium", model: DEFAULT_GEMINI_UTILITY_MODEL };
+	if (settings.geminiApiKey.trim()) return { provider: "gemini", model: DEFAULT_GEMINI_UTILITY_MODEL };
+	if (settings.openRouterApiKey.trim()) {
+		// An account without credits can only run free models, so a chat on one is titled by that same model.
+		const isFreeChatModel = getChatModelDefinition(settings.model)?.free === true;
+		return { provider: "openrouter", model: isFreeChatModel ? settings.model : DEFAULT_OPENROUTER_TITLE_MODEL };
+	}
+	throw new Error("No API key available for chat creation.");
+}
+
+async function createChatIfAbsent(
+	settings: ReturnType<typeof settingsService.getSettings>,
+	message: string,
+	isPremiumEndpointPreferred: boolean
 ): Promise<DbChat> {
 	const currentChat = await chatsService.getCurrentChat();
 	if (currentChat) return currentChat;
 
-	if ((settings.geminiApiKey || "").trim()) {
-		return await createChatIfAbsent(new GoogleGenAI({ apiKey: settings.geminiApiKey }), msg);
+	const { provider, model } = resolveTitleRequest(settings, isPremiumEndpointPreferred);
+	let title = "";
+	try {
+		const reply = await generate({
+			provider,
+			model,
+			purpose: "title",
+			system: CHAT_TITLE_SYSTEM_INSTRUCTION,
+			prompt: {
+				text:
+					provider === "premium"
+						? `${CHAT_TITLE_SYSTEM_INSTRUCTION} The user's message is: ${message}`
+						: message
+			},
+			maxOutputTokens: 100,
+			temperature: 0.9,
+			thinking: { enabled: false, effort: REASONING_EFFORTS[0] }
+		});
+		title = reply.text;
+	} catch (error) {
+		// A free model's rate limit must not stop the message itself; its own request reports the limit.
+		if (!getChatModelDefinition(model)?.free) throw error;
+		console.warn("Chat title generation failed", error);
 	}
 
-	if ((settings.openRouterApiKey || "").trim()) {
-		return await createChatIfAbsentOpenRouter(settings.openRouterApiKey, msg, settings.model);
-	}
-
-	throw new Error("No local API key available for chat creation.");
-}
-
-async function createChatIfAbsentPremium(userMessage: string): Promise<DbChat> {
-	const currentChat = await chatsService.getCurrentChat();
-	if (currentChat) return currentChat;
-
-	const payloadSettings: PremiumEndpoint.RequestSettings = {
-		model: DEFAULT_GEMINI_UTILITY_MODEL,
-		streamResponses: false,
-		generate: true,
-		generatePurpose: "chat_title",
-		systemInstruction: CHAT_TITLE_SYSTEM_INSTRUCTION,
-		maxOutputTokens: 100,
-		temperature: 0.9,
-		responseMimeType: "text/plain",
-		safetySettings: [...UNRESTRICTED_SAFETY_SETTINGS]
-	};
-
-	const endpoint = PRO_REQUEST_ENDPOINT;
-	const response = await fetch(endpoint, {
-		method: "POST",
-		headers: {
-			...(await getAuthHeaders()),
-			"Content-Type": "application/json"
-		},
-		body: JSON.stringify({
-			message: `${CHAT_TITLE_SYSTEM_INSTRUCTION} The user's message is: ${userMessage}`,
-			settings: payloadSettings,
-			history: []
-		})
-	});
-
-	if (!response.ok) {
-		throw new Error(`Edge function error: ${response.status}`);
-	}
-
-	const json = await response.json();
-	const title = json.text || "New Chat";
-	const id = await chatsService.addChat(title);
+	const id = await chatsService.addChat(title || "New Chat");
 	const chat = await chatsService.loadChat(id, db);
 	const chatInput = document.querySelector<HTMLInputElement>(`#chat${id}`);
 	if (chatInput) chatInput.checked = true;
@@ -1311,8 +1024,7 @@ export async function send(msg: string, options: SendOptions = {}): Promise<HTML
 					msg,
 					attachmentFiles: validation.attachmentFiles,
 					isInternetSearchEnabled: validation.isInternetSearchEnabled,
-					isPremiumEndpointPreferred: validation.isPremiumEndpointPreferred,
-					shouldEnforceThoughtSignaturesInHistory: validation.shouldEnforceThoughtSignaturesInHistory
+					isPremiumEndpointPreferred: validation.isPremiumEndpointPreferred
 				};
 				return await sendGroupChatDynamic(dynamicArgs);
 			}
@@ -1606,8 +1318,6 @@ interface EarlyValidationSuccess {
 	isImagePremiumEndpointPreferred: boolean;
 	imageRoute?: ImageRoute;
 	isGroupChat: boolean;
-	shouldUseSkipThoughtSignature: boolean;
-	shouldEnforceThoughtSignaturesInHistory: boolean;
 }
 
 interface EarlyValidationFailure {
@@ -1746,7 +1456,7 @@ async function performEarlyValidation(msg: string, options: SendOptions = {}): P
 	const subscription = await supabaseService.getUserSubscription();
 	const tier = await supabaseService.getSubscriptionTier(subscription);
 	const hasSubscription = tier === "pro" || tier === "pro_plus" || tier === "max";
-	const isPremiumEndpointPreferred = hasSubscription && shouldPreferPremiumEndpoint();
+	const isPremiumEndpointPreferred = hasSubscription && settings.preferPremiumEndpoint;
 	const messageLimit = getPremiumMessageCharacterLimit(tier, isPremiumEndpointPreferred);
 	const messageLimitState = validateMessagePayloadLimit(msg, messageLimit);
 	if (messageLimitState.isOverLimit && messageLimit !== null) {
@@ -1781,8 +1491,6 @@ async function performEarlyValidation(msg: string, options: SendOptions = {}): P
 			isPremiumEndpointPreferred: true
 		});
 	}
-	const shouldUseSkipThoughtSignature = false;
-	const shouldEnforceThoughtSignaturesInHistory = requiresThoughtSignaturesInHistory(settings.model);
 	const imageGenerationAvailability = await supabaseService.isImageGenerationAvailable();
 	const isImageRequest = isImageModeActive() || isImageEditingActive();
 
@@ -1800,7 +1508,7 @@ async function performEarlyValidation(msg: string, options: SendOptions = {}): P
 		isImagePremiumEndpointPreferred = imageRoute === "edge";
 	}
 
-	const hasLocalApiKey = hasLocalApiKeyForModel(settings.model, settings);
+	const hasLocalApiKey = getLocalApiKeyForModel(settings.model, settings).length > 0;
 
 	// The chat-model API-key gate does not apply to image requests: those are gated by
 	// the resolved image route above, not by the selected chat model's provider key.
@@ -1851,9 +1559,7 @@ async function performEarlyValidation(msg: string, options: SendOptions = {}): P
 		isPremiumEndpointPreferred,
 		isImagePremiumEndpointPreferred,
 		imageRoute,
-		isGroupChat,
-		shouldUseSkipThoughtSignature,
-		shouldEnforceThoughtSignaturesInHistory
+		isGroupChat
 	};
 }
 
@@ -1868,16 +1574,14 @@ interface SendContext {
 	responseElement: HTMLElement;
 	selectedPersonalityId: string;
 	settings: ReturnType<typeof settingsService.getSettings>;
-	config: GenerateContentConfig;
-	ai?: GoogleGenAI;
-	chatHistory: Content[];
-	pinnedHistoryIndices: number[];
+	system: string;
+	history: RequestMessage[];
+	isInternetSearchEnabled: boolean;
 	attachmentFiles: FileList;
 	historyImageDataUri: string | null;
 	isPremiumEndpointPreferred: boolean;
 	isImagePremiumEndpointPreferred: boolean;
 	imageRoute?: ImageRoute;
-	shouldUseSkipThoughtSignature: boolean;
 	abortController: AbortController;
 	messageContent: Element;
 	groundingRendered: Element;
@@ -1899,32 +1603,14 @@ async function buildSendContext(
 		isInternetSearchEnabled,
 		isPremiumEndpointPreferred,
 		isImagePremiumEndpointPreferred,
-		imageRoute,
-		shouldUseSkipThoughtSignature,
-		shouldEnforceThoughtSignaturesInHistory
+		imageRoute
 	} = validation;
 
-	const thinkingConfig = generateThinkingConfig(settings.model, settings.enableThinking, settings);
-	const ai = isGeminiModel(settings.model)
-		? new GoogleGenAI({ apiKey: getLocalApiKeyForModel(settings.model, settings) })
-		: undefined;
-
-	const config: GenerateContentConfig = {
-		maxOutputTokens: parseInt(settings.maxTokens),
-		temperature: modelSupportsTemperature(settings.model) ? parseInt(settings.temperature) / 100 : undefined,
-		systemInstruction: await settingsService.getSystemPrompt("chat"),
-		safetySettings: settings.safetySettings,
-		responseMimeType: "text/plain",
-		tools: isInternetSearchEnabled ? [{ googleSearch: {} }] : undefined,
-		thinkingConfig: thinkingConfig,
-		imageConfig: undefined
-	};
+	const system = await getSystemPromptText("chat");
 
 	const currentChat = options.targetChatId
 		? await getChatForWrite(options.targetChatId)
-		: isPremiumEndpointPreferred
-			? await createChatIfAbsentPremium(msg)
-			: await createChatIfAbsentLocal(settings, msg);
+		: await createChatIfAbsent(settings, msg, isPremiumEndpointPreferred);
 
 	if (!currentChat) {
 		console.error("No current chat found");
@@ -1940,13 +1626,7 @@ async function buildSendContext(
 		lastModified: Date.now(),
 		...selectedPersonality!
 	};
-	const { history: chatHistory, pinnedHistoryIndices } = await constructGeminiChatHistoryFromLocalChat(
-		currentChat,
-		selectedPersonaForHistory,
-		{
-			enforceThoughtSignatures: shouldEnforceThoughtSignaturesInHistory
-		}
-	);
+	const history = await buildChatHistory(currentChat, selectedPersonaForHistory);
 
 	const userMessage: Message = {
 		role: "user",
@@ -1996,16 +1676,14 @@ async function buildSendContext(
 			responseElement,
 			selectedPersonalityId,
 			settings,
-			config,
-			ai,
-			chatHistory,
-			pinnedHistoryIndices,
+			system,
+			history,
+			isInternetSearchEnabled,
 			attachmentFiles,
 			historyImageDataUri,
 			isPremiumEndpointPreferred,
 			isImagePremiumEndpointPreferred,
 			imageRoute,
-			shouldUseSkipThoughtSignature,
 			abortController,
 			messageContent: responseElement.querySelector(".message-text .message-text-content")!,
 			groundingRendered: responseElement.querySelector(".message-grounding-rendered-content")!,
@@ -2039,538 +1717,91 @@ async function buildSendContext(
 // SEND HANDLERS - TEXT CHAT
 // ================================================================================
 
-interface TextChatResponseState {
-	thinking: string;
-	rawText: string;
-	textSignature: string | undefined;
-	responseParts: Message["parts"];
-	finishReason: unknown;
-	groundingContent: string;
-	generatedImages: GeneratedImage[];
-}
-
 async function handleTextChat(ctx: SendContext): Promise<HTMLElement | undefined> {
-	const state: TextChatResponseState = {
-		thinking: "",
-		rawText: "",
-		textSignature: undefined,
-		responseParts: [],
-		finishReason: undefined,
-		groundingContent: "",
-		generatedImages: []
-	};
+	const { settings, chatId, isPremiumEndpointPreferred } = ctx;
+	const provider = providerForModel(settings.model, isPremiumEndpointPreferred);
+	let reply: GenerateReply = { content: [], text: "", reasoning: "", grounding: "" };
 
-	const ensureTextSignature = () => {
-		if (ctx.shouldUseSkipThoughtSignature && !state.textSignature && state.rawText.trim().length > 0) {
-			state.textSignature = SKIP_THOUGHT_SIGNATURE_VALIDATOR;
-		}
-	};
-
-	if (ctx.settings.streamResponses) {
-		activeStreamingSessionByChatId.set(ctx.chatId, {
-			render: async () => {
-				await renderStreamingTextState(ctx, state);
-			}
-		});
+	if (settings.streamResponses) {
+		activeStreamingSessionByChatId.set(chatId, { render: () => renderStreamingReply(ctx, reply) });
+	}
+	if (settings.enableThinking && modelSupportsThinking(settings.model)) {
+		ctx.ensureThinkingElements();
 	}
 
 	try {
-		if (ctx.isPremiumEndpointPreferred) {
-			await handleTextChatPremium(ctx, state);
-		} else if (isOpenRouterModel(ctx.settings.model)) {
-			await handleTextChatOpenRouter(ctx, state);
-		} else {
-			await handleTextChatLocalSdk(ctx, state);
-		}
-	} catch (err: any) {
-		activeStreamingSessionByChatId.delete(ctx.chatId);
-		if (isAbortError(err, ctx.abortController)) {
-			return await handleAbort(ctx, state, ensureTextSignature);
-		}
-		return await handleError(ctx, err);
+		reply = await generate({
+			...replySettings(settings),
+			provider,
+			purpose: "chat",
+			chatId,
+			system: ctx.system,
+			history: ctx.history,
+			prompt: { text: ctx.msg, files: Array.from(ctx.attachmentFiles) },
+			webSearch: ctx.isInternetSearchEnabled,
+			signal: ctx.abortController.signal,
+			onRequestId: (requestId) => {
+				addRequestSlug(ctx.userMessage, requestId);
+			},
+			onUpdate: async (partial) => {
+				reply = partial;
+				await renderStreamingReply(ctx, partial);
+			}
+		});
+	} catch (error) {
+		if (!isAbortError(error, ctx.abortController)) return await handleError(ctx, error);
+		return await finalizeReply(ctx, error instanceof GenerateAbortedError ? error.reply : reply, true);
+	} finally {
+		activeStreamingSessionByChatId.delete(chatId);
 	}
 
-	activeStreamingSessionByChatId.delete(ctx.chatId);
-
-	if (
-		state.finishReason === FinishReason.PROHIBITED_CONTENT ||
-		state.finishReason === FinishReason.OTHER ||
-		state.finishReason === BlockedReason.PROHIBITED_CONTENT
-	) {
-		showGeminiProhibitedContentToast({ finishReason: state.finishReason });
-	}
-
-	return await finalizeTextChatSuccess(ctx, state, ensureTextSignature);
+	if (reply.finishReason === "blocked" && provider === "gemini") showGeminiBlockedToast(reply.blockReason);
+	return await finalizeReply(ctx, reply, false);
 }
 
-async function handleAbort(
-	ctx: SendContext,
-	state: TextChatResponseState,
-	ensureTextSignature: () => void
-): Promise<HTMLElement> {
-	ensureTextSignature();
-	const modelMessage = createInterruptedModelMessage({
-		personalityId: ctx.selectedPersonalityId,
-		text: state.rawText,
-		textSignature: state.textSignature,
-		responseParts: state.responseParts,
-		thinking: state.thinking,
-		groundingContent: state.groundingContent,
-		generatedImages: state.generatedImages,
-		originModel: ctx.settings.model
-	});
-	await updateChatMessage(ctx.chatId, ctx.modelIndex, modelMessage);
+/** Saves the model's message together with the user's, which now knows its request id. */
+async function saveModelMessage(ctx: SendContext, message: Message, scroll?: boolean): Promise<void> {
+	await updateChatMessages(ctx.chatId, [
+		withRequestSlugsOf(ctx.userMessage, ctx.userIndex),
+		{ index: ctx.modelIndex, change: () => message }
+	]);
 	await finalizeResponseElement({
 		chatId: ctx.chatId,
 		messageIndex: ctx.modelIndex,
 		responseElement: ctx.responseElement,
-		message: modelMessage
+		message,
+		scroll
 	});
-	ctx.responseElement.querySelector(".message-text")?.classList.remove("is-loading");
 	endGeneration(ctx.chatId);
-	return ctx.userMessageElement;
 }
 
 async function handleError(ctx: SendContext, error: unknown): Promise<never> {
 	console.error(error);
-	const modelMessage = createModelErrorMessage(ctx.selectedPersonalityId, ctx.settings.model);
-	await updateChatMessage(ctx.chatId, ctx.modelIndex, modelMessage);
-	await finalizeResponseElement({
-		chatId: ctx.chatId,
-		messageIndex: ctx.modelIndex,
-		responseElement: ctx.responseElement,
-		message: modelMessage
-	});
-	endGeneration(ctx.chatId);
+	await saveModelMessage(ctx, createModelErrorMessage(ctx.selectedPersonalityId, ctx.settings.model));
 	throw error;
 }
 
-async function finalizeTextChatSuccess(
-	ctx: SendContext,
-	state: TextChatResponseState,
-	ensureTextSignature: () => void
-): Promise<HTMLElement> {
-	ensureTextSignature();
-	const responseParts = state.responseParts ?? [];
-	const parts: Message["parts"] = responseParts.length
-		? responseParts.map((part) => ({ ...part }))
-		: state.rawText.trim().length > 0 || state.textSignature
-			? [{ text: state.rawText, thoughtSignature: state.textSignature }]
-			: [];
-	const visiblePart = parts.find((part) => !part.thought);
-	if (visiblePart && state.textSignature && !visiblePart.thoughtSignature) {
-		visiblePart.thoughtSignature = state.textSignature;
+async function finalizeReply(ctx: SendContext, reply: GenerateReply, interrupted: boolean): Promise<HTMLElement> {
+	const message = createReplyMessage(reply, {
+		personalityid: ctx.selectedPersonalityId,
+		originModel: ctx.settings.model,
+		...(interrupted ? { interrupted } : {})
+	});
+	if (interrupted && !reply.text.trim() && !message.generatedImages) {
+		message.parts.push({ text: "*Response interrupted.*" });
 	}
 
-	const modelMessage: Message = {
-		role: "model",
-		personalityid: ctx.selectedPersonalityId,
-		parts,
-		groundingContent: state.groundingContent || "",
-		thinking: state.thinking || undefined,
-		generatedImages: state.generatedImages.length > 0 ? state.generatedImages : undefined,
-		originModel: ctx.settings.model
-	};
-
-	await updateChatMessage(ctx.chatId, ctx.modelIndex, modelMessage);
-	await finalizeResponseElement({
-		chatId: ctx.chatId,
-		messageIndex: ctx.modelIndex,
-		responseElement: ctx.responseElement,
-		message: modelMessage,
-		scroll: false
-	});
+	await saveModelMessage(ctx, message, interrupted);
 	hljs.highlightAll();
 	helpers.messageContainerScrollToBottom();
-	endGeneration(ctx.chatId);
 	if (
 		ctx.isPremiumEndpointPreferred &&
-		state.generatedImages.length > 0 &&
+		message.generatedImages &&
 		getChatModelDefinition(ctx.settings.model)?.consumesImageCredits
 	) {
 		void supabaseService.refreshImageGenerationRecord();
 	}
-
 	return ctx.userMessageElement;
-}
-
-async function handleTextChatPremium(ctx: SendContext, state: TextChatResponseState): Promise<void> {
-	const payloadSettings: PremiumEndpoint.RequestSettings = {
-		model: ctx.settings.model,
-		streamResponses: ctx.settings.streamResponses,
-		...ctx.config
-	};
-
-	const hasFiles = (ctx.attachmentFiles?.length ?? 0) > 0;
-	const endpoint = PRO_REQUEST_ENDPOINT;
-
-	let res: Response;
-	if (hasFiles) {
-		const form = new FormData();
-		form.append("message", ctx.msg);
-		form.append("settings", JSON.stringify(payloadSettings));
-		form.append("history", JSON.stringify(ctx.chatHistory));
-		form.append("pinnedHistoryIndices", JSON.stringify(ctx.pinnedHistoryIndices));
-		form.append("chatId", ctx.chatId);
-		for (const f of Array.from(ctx.attachmentFiles || [])) {
-			form.append("files", f);
-		}
-		res = await fetch(endpoint, {
-			method: "POST",
-			headers: await getAuthHeaders(),
-			body: form,
-			signal: ctx.abortController?.signal
-		});
-	} else {
-		res = await fetch(endpoint, {
-			method: "POST",
-			headers: { ...(await getAuthHeaders()), "Content-Type": "application/json" },
-			body: JSON.stringify({
-				message: ctx.msg,
-				settings: payloadSettings,
-				history: ctx.chatHistory,
-				pinnedHistoryIndices: ctx.pinnedHistoryIndices,
-				chatId: ctx.chatId
-			} satisfies PremiumEndpoint.Request),
-			signal: ctx.abortController?.signal
-		});
-	}
-
-	if (!res.ok) {
-		let responseError = `Edge function error: ${res.status}`;
-		try {
-			const errorJson = await res.json();
-			setUserMessageRequestSlug(ctx.userMessage, errorJson?.requestId);
-			await appendRequestSlugToStoredMessage({
-				chatId: ctx.chatId,
-				messageIndex: ctx.userIndex,
-				requestSlug: errorJson?.requestId
-			});
-			if (errorJson?.error) {
-				responseError = `Edge function error: ${res.status} - ${String(errorJson.error)}`;
-			}
-		} catch {
-			// noop
-		}
-		throw new Error(responseError);
-	}
-
-	if (ctx.config.thinkingConfig?.includeThoughts) {
-		ctx.ensureThinkingElements();
-	}
-
-	if (ctx.settings.streamResponses) {
-		const result = await processPremiumEndpointSse({
-			res,
-			process: {
-				signal: ctx.abortController?.signal ?? undefined,
-				abortMode: "return",
-				includeThoughts: !!ctx.config.thinkingConfig?.includeThoughts,
-				useSkipThoughtSignature: ctx.shouldUseSkipThoughtSignature,
-				skipThoughtSignatureValidator: SKIP_THOUGHT_SIGNATURE_VALIDATOR,
-				throwOnBlocked: () => false,
-				onBlocked: () => {
-					throw new Error("Blocked");
-				},
-				callbacks: {
-					onRequestId: (requestId) =>
-						void (async () => {
-							setUserMessageRequestSlug(ctx.userMessage, requestId);
-							await appendRequestSlugToStoredMessage({
-								chatId: ctx.chatId,
-								messageIndex: ctx.userIndex,
-								requestSlug: requestId
-							});
-						})(),
-					onFallbackStart: () => {
-						state.finishReason = undefined;
-						state.groundingContent = "";
-						state.generatedImages = [];
-						ctx.groundingRendered.innerHTML = "";
-					},
-					onText: async ({ text }) => {
-						state.rawText = text;
-						await renderStreamingTextState(ctx, state);
-					},
-					onThinking: async ({ thinking: thinkingSoFar }) => {
-						state.thinking = thinkingSoFar;
-						await renderStreamingTextState(ctx, state);
-					},
-					onGrounding: ({ renderedContent }) => {
-						state.groundingContent = renderedContent;
-						void renderStreamingTextState(ctx, state);
-					},
-					onImage: (img) => {
-						state.generatedImages.push(img);
-					}
-				}
-			}
-		});
-
-		state.finishReason = result.finishReason as any;
-		setUserMessageRequestSlug(ctx.userMessage, result.requestId);
-		await appendRequestSlugToStoredMessage({
-			chatId: ctx.chatId,
-			messageIndex: ctx.userIndex,
-			requestSlug: result.requestId
-		});
-		state.thinking = result.thinking;
-		state.rawText = result.text;
-		state.textSignature = result.textSignature;
-		state.responseParts = result.responseParts ?? [];
-		state.groundingContent = result.groundingContent;
-		state.generatedImages = result.images;
-
-		if (result.wasAborted) {
-			throwAbortError();
-		}
-	} else {
-		const json = await res.json();
-		setUserMessageRequestSlug(ctx.userMessage, json?.requestId);
-		await appendRequestSlugToStoredMessage({
-			chatId: ctx.chatId,
-			messageIndex: ctx.userIndex,
-			requestSlug: json?.requestId
-		});
-		if (json) {
-			if (json.decensored) {
-				state.thinking += json.reasoning ?? "";
-				state.rawText += json.text;
-				if (ctx.thinkingContentElm) ctx.thinkingContentElm.textContent = state.thinking;
-				state.finishReason = json.finishReason;
-
-				if (Array.isArray(json.images) && json.images.length > 0) {
-					for (const img of json.images) {
-						state.generatedImages.push({
-							mimeType: img.mimeType,
-							base64: img.base64,
-							thoughtSignature:
-								img.thoughtSignature ??
-								(ctx.shouldUseSkipThoughtSignature ? SKIP_THOUGHT_SIGNATURE_VALIDATOR : undefined),
-							thought: undefined
-						});
-					}
-				}
-			} else {
-				state.finishReason = json.candidates?.[0]?.finishReason || json.promptFeedback?.blockReason;
-				for (const part of json.candidates?.[0]?.content?.parts || []) {
-					if (part.thought && part.text) {
-						// Never allow thought content to spill into the main answer.
-						state.thinking += part.text;
-						if (ctx.config.thinkingConfig?.includeThoughts) {
-							ctx.ensureThinkingElements();
-							if (ctx.thinkingContentElm) ctx.thinkingContentElm.textContent = state.thinking;
-						}
-					} else if (part.text) {
-						if (!state.textSignature) {
-							state.textSignature =
-								part.thoughtSignature ??
-								(ctx.shouldUseSkipThoughtSignature ? SKIP_THOUGHT_SIGNATURE_VALIDATOR : undefined);
-						}
-						state.rawText += part.text;
-					} else if (part.inlineData) {
-						const imagePart = {
-							inlineData: {
-								data: part.inlineData.data || "",
-								mimeType: part.inlineData.mimeType || "image/png"
-							},
-							thoughtSignature:
-								part.thoughtSignature ??
-								(ctx.shouldUseSkipThoughtSignature ? SKIP_THOUGHT_SIGNATURE_VALIDATOR : undefined),
-							thought: part.thought
-						};
-						if (part.thought) {
-							state.responseParts.push(imagePart);
-						} else {
-							state.generatedImages.push({
-								mimeType: imagePart.inlineData.mimeType,
-								base64: imagePart.inlineData.data,
-								thoughtSignature: imagePart.thoughtSignature,
-								thought: undefined
-							});
-						}
-					}
-				}
-				if (json.candidates?.[0]?.groundingMetadata?.searchEntryPoint?.renderedContent) {
-					state.groundingContent = json.candidates[0].groundingMetadata.searchEntryPoint.renderedContent;
-					renderGroundingToShadowDom(ctx.groundingRendered, state.groundingContent);
-				}
-			}
-		}
-
-		if (ctx.config.thinkingConfig?.includeThoughts && state.thinking.trim()) {
-			ctx.ensureThinkingElements();
-			if (ctx.thinkingContentElm) ctx.thinkingContentElm.textContent = state.thinking;
-		}
-		ctx.responseElement.querySelector(".message-text")?.classList.remove("is-loading");
-		ctx.messageContent.innerHTML = await parseMarkdownToHtml(state.rawText);
-	}
-}
-
-async function handleTextChatOpenRouter(ctx: SendContext, state: TextChatResponseState): Promise<void> {
-	const systemInstructionText = (
-		(ctx.config.systemInstruction as Content | undefined)?.parts?.[0]?.text || ""
-	).toString();
-	const messages = await buildOpenRouterRequestMessages({
-		history: ctx.chatHistory,
-		systemInstructionText,
-		userText: ctx.msg,
-		attachments: ctx.attachmentFiles
-	});
-
-	const request = buildOpenRouterRequest({
-		model: ctx.settings.model,
-		messages,
-		stream: ctx.settings.streamResponses,
-		maxTokens: parseInt(ctx.settings.maxTokens),
-		temperature: parseInt(ctx.settings.temperature) / 100,
-		enableThinking: ctx.settings.enableThinking,
-		reasoningEffort: ctx.settings.reasoningEffort,
-		isInternetSearchEnabled:
-			document.querySelector<HTMLButtonElement>("#btn-internet")?.classList.contains("btn-toggled") ?? false
-	});
-
-	if (request.reasoning && modelSupportsThinking(ctx.settings.model) && ctx.settings.enableThinking) {
-		ctx.ensureThinkingElements();
-	}
-
-	const result = await requestOpenRouterCompletion({
-		apiKey: getLocalApiKeyForModel(ctx.settings.model, ctx.settings),
-		request,
-		signal: ctx.abortController?.signal,
-		onText: async ({ text }) => {
-			state.rawText = text;
-			await renderStreamingTextState(ctx, state);
-		},
-		onThinking: async ({ thinking }) => {
-			state.thinking = thinking;
-			await renderStreamingTextState(ctx, state);
-		},
-		onImage: (img) => {
-			state.generatedImages.push({
-				mimeType: img.mimeType,
-				base64: img.base64,
-				thoughtSignature:
-					img.thoughtSignature ??
-					(ctx.shouldUseSkipThoughtSignature ? SKIP_THOUGHT_SIGNATURE_VALIDATOR : undefined),
-				thoughtSignatureReasoningDetail: img.thoughtSignatureReasoningDetail,
-				thought: undefined
-			});
-		}
-	});
-
-	state.rawText = result.text;
-	state.thinking = result.thinking;
-	state.textSignature = result.textSignature;
-	state.responseParts = result.responseParts ?? [];
-	state.finishReason = result.finishReason;
-	if (result.images && result.images.length > 0 && state.generatedImages.length === 0) {
-		for (const img of result.images) {
-			state.generatedImages.push({
-				mimeType: img.mimeType,
-				base64: img.base64,
-				thoughtSignature:
-					img.thoughtSignature ??
-					(ctx.shouldUseSkipThoughtSignature ? SKIP_THOUGHT_SIGNATURE_VALIDATOR : undefined),
-				thoughtSignatureReasoningDetail: img.thoughtSignatureReasoningDetail,
-				thought: undefined
-			});
-		}
-	}
-}
-
-async function handleTextChatLocalSdk(ctx: SendContext, state: TextChatResponseState): Promise<void> {
-	const ai = ctx.ai;
-	if (!ai) {
-		throw new Error("Gemini client is not available for the selected model.");
-	}
-
-	const chat = ai.chats.create({
-		model: ctx.settings.model,
-		history: ctx.chatHistory,
-		config: ctx.config
-	});
-
-	const uploadedFiles = await Promise.all(
-		Array.from(ctx.attachmentFiles || []).map(async (file) => {
-			return await ai.files.upload({ file });
-		})
-	);
-
-	const messagePayload = {
-		message: [{ text: ctx.msg }, ...uploadedFiles.map((file) => createPartFromUri(file.uri!, file.mimeType!))]
-	};
-
-	if (ctx.config.thinkingConfig?.includeThoughts) {
-		ctx.ensureThinkingElements();
-	}
-
-	if (ctx.settings.streamResponses) {
-		const result = await processGeminiLocalSdkStream({
-			stream: await chat.sendMessageStream(messagePayload),
-			process: {
-				includeThoughts: !!ctx.config.thinkingConfig?.includeThoughts,
-				useSkipThoughtSignature: ctx.shouldUseSkipThoughtSignature,
-				skipThoughtSignatureValidator: SKIP_THOUGHT_SIGNATURE_VALIDATOR,
-				signal: ctx.abortController?.signal ?? undefined,
-				abortMode: "return",
-				throwOnBlocked: false,
-				callbacks: {
-					onThinking: ({ thinking: thinkingSoFar }) => {
-						state.thinking = thinkingSoFar;
-						void renderStreamingTextState(ctx, state);
-					},
-					onText: async ({ text }) => {
-						state.rawText = text;
-						await renderStreamingTextState(ctx, state);
-					},
-					onGrounding: ({ renderedContent }) => {
-						state.groundingContent = renderedContent;
-						void renderStreamingTextState(ctx, state);
-					}
-				}
-			}
-		});
-
-		state.finishReason = result.finishReason as any;
-		state.thinking = result.thinking;
-		state.rawText = result.text;
-		state.textSignature = result.textSignature;
-		state.responseParts = result.responseParts ?? [];
-		state.groundingContent = result.groundingContent;
-		state.generatedImages = result.images;
-
-		if (result.wasAborted) {
-			throwAbortError();
-		}
-	} else {
-		const response = await chat.sendMessage(messagePayload);
-		const result = await processGeminiLocalSdkResponse({
-			response,
-			process: {
-				includeThoughts: !!ctx.config.thinkingConfig?.includeThoughts,
-				useSkipThoughtSignature: ctx.shouldUseSkipThoughtSignature,
-				skipThoughtSignatureValidator: SKIP_THOUGHT_SIGNATURE_VALIDATOR,
-				signal: ctx.abortController?.signal ?? undefined,
-				abortMode: "return",
-				throwOnBlocked: false
-			}
-		});
-
-		state.finishReason = result.finishReason as any;
-		state.thinking = result.thinking;
-		state.rawText = result.text;
-		state.textSignature = result.textSignature;
-		state.responseParts = result.responseParts ?? [];
-		state.groundingContent = result.groundingContent;
-		state.generatedImages = result.images;
-
-		if (ctx.config.thinkingConfig?.includeThoughts && ctx.thinkingContentElm) {
-			ctx.thinkingContentElm.textContent = state.thinking;
-		}
-
-		renderGroundingToShadowDom(ctx.groundingRendered, state.groundingContent);
-	}
 }
 
 // ================================================================================
@@ -2588,25 +1819,12 @@ function getImageModel(modelId: string, capability: "generation" | "editing") {
 	return model;
 }
 
-function getGeminiImageApiKey(settings: ReturnType<typeof settingsService.getSettings>): string {
-	return (settings.geminiApiKey || settings.apiKey || "").trim();
-}
-
-function dataUriToInlineData(dataUri: string): { mimeType: string; data: string } {
+function dataUriToImage(dataUri: string): { mimeType: string; data: string } {
 	const match = dataUri.match(/^data:([^;]+);base64,(.+)$/);
 	if (!match) {
 		throw new Error("Image data is not a valid base64 data URI.");
 	}
 	return { mimeType: match[1], data: match[2] };
-}
-
-async function saveImageRequestId(ctx: SendContext, requestId?: string): Promise<void> {
-	setUserMessageRequestSlug(ctx.userMessage, requestId);
-	await appendRequestSlugToStoredMessage({
-		chatId: ctx.chatId,
-		messageIndex: ctx.userIndex,
-		requestSlug: requestId
-	});
 }
 
 async function failImageRequest(
@@ -2622,14 +1840,7 @@ async function failImageRequest(
 		kind === "generation"
 			? createImageGenerationErrorMessage(ctx.selectedPersonalityId, originModel)
 			: createImageEditingErrorMessage(ctx.selectedPersonalityId, originModel);
-	await updateChatMessage(ctx.chatId, ctx.modelIndex, modelMessage);
-	await finalizeResponseElement({
-		chatId: ctx.chatId,
-		messageIndex: ctx.modelIndex,
-		responseElement: ctx.responseElement,
-		message: modelMessage
-	});
-	endGeneration(ctx.chatId);
+	await saveModelMessage(ctx, modelMessage);
 	return ctx.userMessageElement;
 }
 
@@ -2640,92 +1851,51 @@ async function completeImageRequest(args: {
 	image: { base64: string; mimeType: string };
 	refreshCredits: boolean;
 }): Promise<HTMLElement> {
-	const modelMessage: Message = {
-		role: "model",
-		parts: [{ text: args.text, thoughtSignature: SKIP_THOUGHT_SIGNATURE_VALIDATOR }],
-		personalityid: args.ctx.selectedPersonalityId,
-		generatedImages: [
-			{
-				mimeType: args.image.mimeType,
-				base64: args.image.base64,
-				thoughtSignature: SKIP_THOUGHT_SIGNATURE_VALIDATOR
-			}
-		],
-		originModel: args.originModel
-	};
-	await updateChatMessage(args.ctx.chatId, args.ctx.modelIndex, modelMessage);
-	await finalizeResponseElement({
-		chatId: args.ctx.chatId,
-		messageIndex: args.ctx.modelIndex,
-		responseElement: args.ctx.responseElement,
-		message: modelMessage
-	});
+	const modelMessage = createReplyMessage(
+		{
+			content: [
+				{ type: "text", text: args.text, signature: UNSIGNED_MODEL_CONTENT },
+				{
+					type: "image",
+					mimeType: args.image.mimeType,
+					data: args.image.base64,
+					signature: UNSIGNED_MODEL_CONTENT
+				}
+			],
+			text: args.text,
+			reasoning: "",
+			grounding: ""
+		},
+		{ personalityid: args.ctx.selectedPersonalityId, originModel: args.originModel }
+	);
+	await saveModelMessage(args.ctx, modelMessage);
 	if (args.refreshCredits) {
 		void supabaseService.refreshImageGenerationRecord();
 	}
-	endGeneration(args.ctx.chatId);
 	return args.ctx.userMessageElement;
 }
 
-async function requestGoogleImage(args: {
-	apiKey: string;
+/** Draws or edits an image on the user's own API key. */
+async function requestImageWithOwnKey(args: {
+	provider: "gemini" | "openrouter";
 	model: string;
 	prompt: string;
 	images?: string[];
+	signal: AbortSignal;
 }): Promise<{ base64: string; mimeType: string }> {
-	const ai = new GoogleGenAI({ apiKey: args.apiKey });
-	const parts = [
-		...(args.images ?? []).map((image) => ({ inlineData: dataUriToInlineData(image) })),
-		{ text: args.prompt }
-	];
-	const response = await ai.models.generateContent({
+	const reply = await generate({
+		provider: args.provider,
 		model: args.model,
-		contents: [{ role: "user", parts }],
-		config: { responseModalities: ["IMAGE"] }
-	} as any);
-	const result = await processGeminiLocalSdkResponse({
-		response,
-		process: {
-			includeThoughts: false,
-			useSkipThoughtSignature: true,
-			skipThoughtSignatureValidator: SKIP_THOUGHT_SIGNATURE_VALIDATOR,
-			abortMode: "throw",
-			throwOnBlocked: false
-		}
-	});
-	const image = result.images[0];
-	if (!image?.base64) {
-		throw new Error("Google did not return an image.");
-	}
-	return { base64: image.base64, mimeType: image.mimeType };
-}
-
-async function requestOpenRouterImage(args: {
-	apiKey: string;
-	model: string;
-	prompt: string;
-	images?: string[];
-	signal?: AbortSignal;
-}): Promise<{ base64: string; mimeType: string }> {
-	const content = [
-		...(args.images ?? []).map((image) => ({ type: "image_url" as const, image_url: { url: image } })),
-		{ type: "text" as const, text: args.prompt }
-	];
-	const result = await requestOpenRouterCompletion({
-		apiKey: args.apiKey,
-		request: {
-			model: args.model,
-			messages: [{ role: "user", content }],
-			stream: false,
-			modalities: ["image"]
-		},
+		purpose: "chat",
+		prompt: { text: args.prompt, images: args.images?.map(dataUriToImage) },
+		imageOnly: true,
 		signal: args.signal
 	});
-	const image = result.images?.[0];
-	if (!image?.base64) {
-		throw new Error("OpenRouter did not return an image.");
+	const image = reply.content.find((part) => part.type === "image");
+	if (!image?.data) {
+		throw new Error(`${args.provider === "gemini" ? "Google" : "OpenRouter"} did not return an image.`);
 	}
-	return { base64: image.base64, mimeType: image.mimeType };
+	return { base64: image.data, mimeType: image.mimeType };
 }
 
 async function handleImageGeneration(ctx: SendContext): Promise<HTMLElement | undefined> {
@@ -2747,23 +1917,24 @@ async function handleImageGeneration(ctx: SendContext): Promise<HTMLElement | un
 			});
 			if (!response.ok) {
 				const errorData = await response.json().catch(() => ({}));
-				await saveImageRequestId(ctx, errorData?.requestId);
+				addRequestSlug(ctx.userMessage, errorData?.requestId);
 				throw new Error(errorData?.error || `Image endpoint error: ${response.status}`);
 			}
-			await saveImageRequestId(ctx, response.headers.get("X-Request-Id") ?? undefined);
+			addRequestSlug(ctx.userMessage, response.headers.get("X-Request-Id") ?? undefined);
 			image = {
 				base64: await helpers.arrayBufferToBase64(await response.arrayBuffer()),
 				mimeType: response.headers.get("Content-Type") || "image/png"
 			};
 		} else if (ctx.imageRoute === "google") {
-			image = await requestGoogleImage({
-				apiKey: getGeminiImageApiKey(ctx.settings),
+			image = await requestImageWithOwnKey({
+				provider: "gemini",
 				model: model.id,
-				prompt: ctx.msg
+				prompt: ctx.msg,
+				signal: ctx.abortController.signal
 			});
 		} else if (ctx.imageRoute === "openrouter") {
-			image = await requestOpenRouterImage({
-				apiKey: ctx.settings.openRouterApiKey.trim(),
+			image = await requestImageWithOwnKey({
+				provider: "openrouter",
 				model: model.openRouterModelId || model.id,
 				prompt: ctx.msg,
 				signal: ctx.abortController.signal
@@ -2835,7 +2006,7 @@ async function handleImageEditing(ctx: SendContext): Promise<HTMLElement | undef
 				signal: ctx.abortController.signal
 			});
 			const result = await response.json().catch(() => ({}));
-			await saveImageRequestId(ctx, result?.requestId ?? response.headers.get("X-Request-Id") ?? undefined);
+			addRequestSlug(ctx.userMessage, result?.requestId ?? response.headers.get("X-Request-Id") ?? undefined);
 			if (!response.ok) {
 				throw new Error(result?.error || `Image endpoint error: ${response.status}`);
 			}
@@ -2844,15 +2015,16 @@ async function handleImageEditing(ctx: SendContext): Promise<HTMLElement | undef
 			}
 			image = { base64: result.image, mimeType: result.mimeType || "image/png" };
 		} else if (ctx.imageRoute === "google") {
-			image = await requestGoogleImage({
-				apiKey: getGeminiImageApiKey(ctx.settings),
+			image = await requestImageWithOwnKey({
+				provider: "gemini",
 				model: model.id,
 				prompt: ctx.msg,
-				images: imagesToEdit
+				images: imagesToEdit,
+				signal: ctx.abortController.signal
 			});
 		} else if (ctx.imageRoute === "openrouter") {
-			image = await requestOpenRouterImage({
-				apiKey: ctx.settings.openRouterApiKey.trim(),
+			image = await requestImageWithOwnKey({
+				provider: "openrouter",
 				model: model.openRouterModelId || model.id,
 				prompt: ctx.msg,
 				images: imagesToEdit,
@@ -2882,21 +2054,18 @@ export {
 	startGeneration,
 	endGeneration,
 	endGenerationIfCurrent,
-	persistMessages,
 	createModelPlaceholderMessage,
 	createModelErrorMessage,
 	buildMessageDebugInfo,
 	buildUserMessageDebugInfo,
-	showGeminiProhibitedContentToast,
-	generateThinkingConfig,
+	showGeminiBlockedToast,
 	finalizeResponseElement,
 	ensureThinkingUiOnMessageElement,
 	isPersonalityMarker,
 	getPersonalityMarkerInfo,
 	isLegacyPersonalityIntro,
 	pruneTrailingPersonalityMarkers,
-	buildPersonalityInstructionMessages,
-	SKIP_THOUGHT_SIGNATURE_VALIDATOR as SKIP_THOUGHT_SIGNATURE
+	buildPersonalityInstructionMessages
 };
 
 export type { RpgInputArgs };

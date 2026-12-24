@@ -5,31 +5,18 @@ import { waitForCondition } from "../../helpers/async";
 import { makeChat } from "../../fixtures/chats";
 import { makeModelMessage, makeUserMessage } from "../../fixtures/messages";
 import { makePersona } from "../../fixtures/personas";
+import type { GenerateRequest } from "../../../src/types/Generate";
 import { SETTINGS_STORAGE_KEYS, SYNCABLE_SETTINGS_KEYS } from "../../../src/constants/SettingsStorageKeys";
 
 const testState = vi.hoisted(() => ({
 	chat: null as ReturnType<typeof makeChat> | null,
 	persona: null as ReturnType<typeof makePersona> | null,
 	queuedSuggestionResponses: [] as string[],
-	builtRequests: [] as Array<Record<string, any>>,
+	requests: [] as GenerateRequest[],
 	messagePayloads: [] as string[],
 	syncPushCount: 0,
 	syncActive: true,
 	suggestionModel: "openrouter/roleplay-beta"
-}));
-
-const geminiGenerateContent = vi.fn();
-
-class GoogleGenAI {
-	models = {
-		generateContent: geminiGenerateContent
-	};
-
-	constructor(_: { apiKey: string }) {}
-}
-
-vi.mock("@google/genai", () => ({
-	GoogleGenAI
 }));
 
 vi.mock("../../../src/services/Chats.service", () => ({
@@ -57,7 +44,6 @@ vi.mock("../../../src/services/Settings.service", () => ({
 		streamResponses: false,
 		enableThinking: false,
 		reasoningEffort: "high",
-		safetySettings: [],
 		rpgGroupChatsProgressAutomatically: false,
 		allowPersonaPinging: true,
 		dynamicGroupChatPingOnly: false,
@@ -93,12 +79,10 @@ vi.mock("../../../src/services/Toast.service", () => ({
 	danger: vi.fn()
 }));
 
-vi.mock("../../../src/services/OpenRouter.service", () => ({
-	buildOpenRouterRequest: vi.fn((request: Record<string, any>) => {
-		testState.builtRequests.push(request);
-		return request;
-	}),
-	requestOpenRouterCompletion: vi.fn(async ({ request }: { request: Record<string, any> }) => {
+vi.mock("../../../src/services/Generate.service", () => ({
+	providerForModel: vi.fn(() => "openrouter"),
+	generate: vi.fn(async (request: GenerateRequest) => {
+		testState.requests.push(request);
 		const text = testState.queuedSuggestionResponses.shift();
 		if (!text) {
 			throw new Error(`No queued roleplay response for ${request.model}`);
@@ -111,14 +95,9 @@ vi.mock("../../../src/services/OpenRouter.service", () => ({
 vi.mock("../../../src/types/Models", () => ({
 	formatChatModelLabel: vi.fn((model: { id: string }) => model.id),
 	isOpenRouterModel: vi.fn(() => true),
-	modelRequiresThinking: vi.fn(() => false),
 	getRoleplaySuggestionThinkingCap: vi.fn(() => undefined),
 	REASONING_EFFORTS: ["minimal", "low", "medium", "high", "xhigh", "max"],
 	modelSupportsTemperature: vi.fn(() => true)
-}));
-
-vi.mock("../../../src/utils/chatHistoryBuilder", () => ({
-	UNRESTRICTED_SAFETY_SETTINGS: []
 }));
 
 function queueSuggestionOptions(options: string[]): void {
@@ -260,7 +239,6 @@ describe("Roleplay composer suggestion workflow", () => {
 	beforeEach(() => {
 		vi.resetModules();
 		vi.clearAllMocks();
-		geminiGenerateContent.mockReset();
 		testState.chat = makeChat({
 			content: [makeUserMessage("Hello there"), makeModelMessage("Hi. Come closer.")]
 		});
@@ -270,14 +248,11 @@ describe("Roleplay composer suggestion workflow", () => {
 			roleplayEnabled: true
 		});
 		testState.queuedSuggestionResponses = [];
-		testState.builtRequests = [];
+		testState.requests = [];
 		testState.messagePayloads = [];
 		testState.syncPushCount = 0;
 		testState.suggestionModel = "openrouter/roleplay-beta";
 		testState.syncActive = true;
-		geminiGenerateContent.mockImplementation(async () => ({
-			text: testState.queuedSuggestionResponses.shift() ?? ""
-		}));
 		bootstrapRoleplayDom();
 		window.localStorage.setItem("roleplaySuggestionModel", "openrouter/roleplay-beta");
 	});
@@ -293,10 +268,10 @@ describe("Roleplay composer suggestion workflow", () => {
 		await enableRoleplayComposerAndRefresh();
 		await waitForSuggestions();
 
-		expect(testState.builtRequests).toHaveLength(1);
-		expect(testState.builtRequests[0].model).toBe("openrouter/roleplay-beta");
-		expect(testState.builtRequests[0].responseFormat.json_schema.schema.properties.options.minItems).toBe(4);
-		expect(testState.builtRequests[0].responseFormat.json_schema.schema.properties.options.maxItems).toBe(4);
+		expect(testState.requests).toHaveLength(1);
+		expect(testState.requests[0].model).toBe("openrouter/roleplay-beta");
+		expect(testState.requests[0].responseSchema?.schema).toHaveProperty("properties.options.minItems", 4);
+		expect(testState.requests[0].responseSchema?.schema).toHaveProperty("properties.options.maxItems", 4);
 		expect(getSuggestionButtons().map((button) => button.textContent)).toEqual([
 			"Stay where you are.",
 			"Tell me what you want.",
@@ -322,59 +297,25 @@ describe("Roleplay composer suggestion workflow", () => {
 		await enableRoleplayComposerAndRefresh();
 		await waitForSuggestions();
 
-		const systemInstruction = testState.builtRequests[0].messages?.[0]?.content as string;
+		const systemInstruction = testState.requests[0].system;
 		expect(systemInstruction).toContain("Active response delimiter preset: custom.");
 		expect(systemInstruction).toContain("Dialogue: <dialogue>.");
 		expect(systemInstruction).toContain("Action: <action>.");
 		expect(systemInstruction).toContain("Thought: <thought>.");
 	});
 
-	it("includes delimiter preferences in the Gemini suggestion request", async () => {
+	it("asks for suggestions without thinking, and caps models that think anyway", async () => {
 		queueSuggestionOptions(["Stay close.", "Tell me more.", "Not so fast.", "Prove it."]);
-
-		const settingsService = await import("../../../src/services/Settings.service");
-		vi.mocked(settingsService.getSettings).mockReturnValue({
-			...settingsService.getSettings(),
-			roleplaySuggestionModel: "gemini-2.5-flash",
-			openRouterApiKey: "",
-			geminiApiKey: "test-gemini-key",
-			delimiterPreset: "custom",
-			customDelimiterInstructions: {
-				dialogue: "<dialogue>",
-				action: "<action>",
-				thought: "<thought>"
-			}
-		});
-
-		const models = await import("../../../src/types/Models");
-		vi.mocked(models.isOpenRouterModel).mockReturnValue(false);
 
 		await enableRoleplayComposerAndRefresh();
 		await waitForSuggestions();
 
-		expect(geminiGenerateContent).toHaveBeenCalled();
-		const request = geminiGenerateContent.mock.calls[0]?.[0] as {
-			config?: { systemInstruction?: string };
-		};
-		const systemInstruction = request?.config?.systemInstruction ?? "";
-		expect(systemInstruction).toContain("Active response delimiter preset: custom.");
-		expect(systemInstruction).toContain("Dialogue: <dialogue>.");
-		expect(systemInstruction).toContain("Action: <action>.");
-		expect(systemInstruction).toContain("Thought: <thought>.");
-	});
-
-	it("includes thinking configuration in the final request when the model requires it", async () => {
-		queueSuggestionOptions(["Stay close.", "Tell me more.", "Not so fast.", "Prove it."]);
-
-		const models = await import("../../../src/types/Models");
-		vi.mocked(models.modelRequiresThinking).mockReturnValue(true);
-
-		await enableRoleplayComposerAndRefresh();
-		await waitForSuggestions();
-
-		expect(testState.builtRequests).toHaveLength(1);
-		expect(testState.builtRequests[0].enableThinking).toBe(true);
-		expect(testState.builtRequests[0].reasoningEffort).toBe("minimal");
+		expect(testState.requests).toEqual([
+			expect.objectContaining({
+				purpose: "suggestion",
+				thinking: { enabled: false, effort: "minimal", tokenCap: 128 }
+			})
+		]);
 	});
 
 	it("includes custom roleplay action settings in the cloud-sync settings blob", () => {
@@ -396,11 +337,11 @@ describe("Roleplay composer suggestion workflow", () => {
 		getRefreshButton().click();
 
 		await waitForCondition(
-			() => testState.builtRequests.length === 2,
+			() => testState.requests.length === 2,
 			"Expected a second request after selecting a new model and clicking refresh"
 		);
 
-		expect(testState.builtRequests[1].model).toBe("openrouter/roleplay-alpha");
+		expect(testState.requests[1].model).toBe("openrouter/roleplay-alpha");
 	});
 
 	it("sends the selected dialogue option through the final message request", async () => {
@@ -446,12 +387,12 @@ describe("Roleplay composer suggestion workflow", () => {
 		getRefreshButton().click();
 
 		await waitForCondition(
-			() => testState.builtRequests.length === 2,
+			() => testState.requests.length === 2,
 			"Expected refresh button to trigger another request"
 		);
 
-		expect(testState.builtRequests[1].responseFormat.json_schema.schema.properties.options.minItems).toBe(4);
-		expect(testState.builtRequests[1].responseFormat.json_schema.schema.properties.options.maxItems).toBe(4);
+		expect(testState.requests[1].responseSchema?.schema).toHaveProperty("properties.options.minItems", 4);
+		expect(testState.requests[1].responseSchema?.schema).toHaveProperty("properties.options.maxItems", 4);
 		expect(getSuggestionButtons().map((button) => button.textContent)).toEqual(["Five", "Six", "Seven", "Eight"]);
 	});
 

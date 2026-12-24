@@ -2,8 +2,8 @@
  * Types for RPG group chat functionality.
  */
 
-import type { Content } from "@google/genai";
 import type { DbChat } from "./Chat";
+import type { getSettings } from "../services/Settings.service";
 import type { Message } from "./Message";
 
 /**
@@ -42,12 +42,6 @@ export interface ParticipantMeta {
 }
 
 /**
- * Settings type - use ReturnType<typeof settingsService.getSettings> in implementations.
- * This is just a documentation placeholder.
- */
-export type RpgSettings = any;
-
-/**
  * Shared context for RPG group chat operations.
  */
 export interface RpgContext {
@@ -59,8 +53,7 @@ export interface RpgContext {
 	skipTurn: boolean;
 
 	// Settings
-	settings: RpgSettings;
-	shouldEnforceThoughtSignaturesInHistory: boolean;
+	settings: ReturnType<typeof getSettings>;
 
 	// Chat state
 	chatId: string;
@@ -89,52 +82,3 @@ export interface RpgContext {
 	// Generation state
 	abortController: AbortController;
 }
-
-/**
- * Arguments for narrator generation.
- */
-export interface NarratorGenerationArgs {
-	mode: NarratorMode;
-	history: Content[];
-	scenarioPrompt: string;
-	participantNames: string[];
-	userName: string;
-	rosterSystemPrompt: string;
-	settings: RpgSettings;
-	isPremiumEndpointPreferred: boolean;
-	signal?: AbortSignal;
-}
-
-/**
- * Result of executing a single AI turn.
- */
-export interface TurnExecutionResult {
-	success: boolean;
-	skipped: boolean;
-	skipReason?: string;
-	text?: string;
-	thinking?: string;
-	error?: Error;
-	/** Whether the turn loop should continue after this turn */
-	continueLoop: boolean;
-}
-
-/**
- * JSON schema for group turn decision validation.
- */
-export const GROUP_TURN_DECISION_SCHEMA = {
-	type: "object",
-	additionalProperties: false,
-	properties: {
-		kind: {
-			type: "string",
-			enum: ["reply", "skip"],
-			description: "Whether the participant replies this turn or skips."
-		},
-		text: {
-			type: ["string", "null"],
-			description: "If kind is 'reply', the message text to send. Otherwise null."
-		}
-	},
-	required: ["kind", "text"]
-} as const;

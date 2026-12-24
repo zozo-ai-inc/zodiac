@@ -3,7 +3,7 @@
  * These are stateless helper functions with no side effects.
  */
 
-import type { Content } from "@google/genai";
+import type { RequestMessage } from "../types/Generate";
 import type { Message } from "../types/Message";
 import type { Chat } from "../types/Chat";
 import type { DbPersonality } from "../types/Personality";
@@ -86,88 +86,35 @@ export function pruneTrailingPersonalityMarkers(chat: Chat): void {
 }
 
 /**
- * Builds personality instruction messages for Gemini history.
+ * The conversation that teaches a model its persona, sent at the persona's marker in the chat.
  */
-export function buildPersonalityInstructionMessages(
-	personality: DbPersonality,
-	options?: { modelTextThoughtSignature?: string }
-): Content[] {
-	const makeModelPart = (text: string) =>
-		options?.modelTextThoughtSignature ? { text, thoughtSignature: options.modelTextThoughtSignature } : { text };
-
-	const messages: Content[] = [
-		{
-			role: "user",
-			parts: [
-				{
-					text: `<system>Personality Name: ${personality.name}\nPersonality Description: ${personality.description}\nPersonality Prompt: ${personality.prompt}\nYour level of aggression is ${personality.aggressiveness} out of 3. Your sensuality is ${personality.sensuality} out of 3.</system>`
-				}
-			]
-		},
-		{
-			role: "model",
-			parts: [
-				makeModelPart(
-					`Very well, from now on, I will be acting as the personality you have chosen. I'm ${personality.name}, and will continue this chat as your desired personality.`
-				)
-			]
-		}
-	];
-
-	// Before adding tone examples, we add a system message explaining what we're doing
-	if (personality.toneExamples && personality.toneExamples.length > 0) {
+export function buildPersonalityInstructionMessages(personality: DbPersonality): RequestMessage[] {
+	const messages: RequestMessage[] = [];
+	const exchange = (user: string, assistant: string) => {
 		messages.push(
-			{
-				role: "user",
-				parts: [
-					{
-						text: `<system>We are gonna establish some examples of how this personality would talk/speak. I will ask you questions, and you will respond in character as '${personality.name}'.</system>`
-					}
-				]
-			},
-			{
-				role: "model",
-				parts: [
-					makeModelPart(
-						`Understood. I am ready to respond as '${personality.name}'. Please proceed with your questions.`
-					)
-				]
-			}
+			{ role: "user", content: [{ type: "text", text: user }] },
+			{ role: "assistant", content: [{ type: "text", text: assistant }] }
 		);
-	}
+	};
 
-	// Add tone examples, if any
-	(personality.toneExamples || []).slice(0, TONE_QUESTIONS.length).forEach((toneExample, index) => {
-		const prompt = TONE_QUESTIONS[index] ?? "Give me an example on how this personality would talk/speak.";
-		messages.push(
-			{
-				role: "user",
-				parts: [{ text: prompt }]
-			},
-			{
-				role: "model",
-				parts: [makeModelPart(toneExample)]
-			}
-		);
+	exchange(
+		`<system>Personality Name: ${personality.name}\nPersonality Description: ${personality.description}\nPersonality Prompt: ${personality.prompt}\nYour level of aggression is ${personality.aggressiveness} out of 3. Your sensuality is ${personality.sensuality} out of 3.</system>`,
+		`Very well, from now on, I will be acting as the personality you have chosen. I'm ${personality.name}, and will continue this chat as your desired personality.`
+	);
+
+	const toneExamples = personality.toneExamples ?? [];
+	if (toneExamples.length === 0) return messages;
+
+	exchange(
+		`<system>We are gonna establish some examples of how this personality would talk/speak. I will ask you questions, and you will respond in character as '${personality.name}'.</system>`,
+		`Understood. I am ready to respond as '${personality.name}'. Please proceed with your questions.`
+	);
+	toneExamples.slice(0, TONE_QUESTIONS.length).forEach((toneExample, index) => {
+		exchange(TONE_QUESTIONS[index] ?? "Give me an example on how this personality would talk/speak.", toneExample);
 	});
-
-	// After adding tone examples, we add a system message to tell the model to continue in this tone
-	if (personality.toneExamples && personality.toneExamples.length > 0) {
-		messages.push(
-			{
-				role: "user",
-				parts: [
-					{
-						text: `<system>End of examples. From now on, continue responding as ${personality.name}, using the tone and style established in the examples above. Do NOT ever stray from the writing style you've established above. Respond with 'OK' if all is understood and ready to proceed.</system>`
-					}
-				]
-			},
-			{
-				role: "model",
-				parts: [makeModelPart("OK")]
-			}
-		);
-	}
-
+	exchange(
+		`<system>End of examples. From now on, continue responding as ${personality.name}, using the tone and style established in the examples above. Do NOT ever stray from the writing style you've established above. Respond with 'OK' if all is understood and ready to proceed.</system>`,
+		"OK"
+	);
 	return messages;
 }

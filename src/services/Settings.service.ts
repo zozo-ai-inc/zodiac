@@ -1,5 +1,4 @@
 import type { Content } from "@google/genai";
-import { HarmBlockThreshold, HarmCategory } from "@google/genai";
 import * as supabaseService from "./Supabase.service";
 import type { User } from "../types/User";
 import type { SubscriptionTier } from "../types/Supabase";
@@ -283,14 +282,6 @@ export function getSettings() {
 
 	return {
 		...state,
-		apiKey: state.geminiApiKey,
-		safetySettings: [
-			{ category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.OFF },
-			{ category: HarmCategory.HARM_CATEGORY_CIVIC_INTEGRITY, threshold: HarmBlockThreshold.OFF },
-			{ category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.OFF },
-			{ category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.OFF },
-			{ category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.OFF }
-		],
 		customDelimiterInstructions: {
 			dialogue: state.customDialogueInstruction,
 			action: state.customActionInstruction,
