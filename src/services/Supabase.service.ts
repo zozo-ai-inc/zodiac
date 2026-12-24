@@ -1,7 +1,6 @@
 import type { Session, User as SupabaseUser } from "@supabase/supabase-js";
 import { supabase, SUPABASE_URL } from "./SupabaseClient";
 import type { User } from "../types/User";
-import { LEGACY_SUBSCRIPTION_PRICE_IDS } from "../types/Price";
 import type { ImageGenerationPermitted } from "../types/ImageGenerationTypes";
 import { danger, warn } from "./Toast.service";
 import type {
@@ -356,9 +355,7 @@ export async function getUserSubscription(session?: Session): Promise<UserSubscr
 	if (!currentUser) return null;
 	const { data, error } = await supabase
 		.from("user_subscriptions")
-		.select(
-			"user_id,status,price_id,price_lookup_key,stripe_account,current_period_end,cancel_at_period_end,stripe_customer_id"
-		)
+		.select("user_id,status,plan_id,stripe_account,current_period_end,cancel_at_period_end,stripe_customer_id")
 		.eq("user_id", currentUser.id)
 		.order("current_period_end", { ascending: false })
 		.limit(1)
@@ -370,24 +367,9 @@ export async function getUserSubscription(session?: Session): Promise<UserSubscr
 	return (data as UserSubscription) ?? null;
 }
 
-export async function refreshSubscriptionAllowances(): Promise<void> {
-	const currentUser = await getCurrentUser();
-	if (!currentUser) return;
-
-	const { error } = await supabase.functions.invoke("refresh-subscription-allowances", {
-		method: "POST",
-		body: JSON.stringify({ user_id: currentUser.id })
-	});
-
-	if (error) {
-		console.error("Refresh subscription allowances error:", error.message);
-	}
-}
-
 export async function getImageGenerationRecord(): Promise<ImageGenerationRecord | null> {
 	const currentUser = await getCurrentUser();
 	if (!currentUser) return null;
-	await refreshSubscriptionAllowances();
 
 	const { data: purchasedData, error: purchasedError } = await supabase
 		.from("image_generations")
@@ -402,7 +384,7 @@ export async function getImageGenerationRecord(): Promise<ImageGenerationRecord 
 
 	const { data: subAllowanceData, error: subAllowanceError } = await supabase
 		.from("image_sub_allowance")
-		.select("remaining_image_generations")
+		.select("remaining_image_generations, unlimited")
 		.eq("user_id", currentUser.id)
 		.limit(1)
 		.maybeSingle();
@@ -415,17 +397,17 @@ export async function getImageGenerationRecord(): Promise<ImageGenerationRecord 
 		user_id: currentUser.id,
 		remaining_image_generations:
 			Number(purchasedData?.remaining_image_generations ?? 0) +
-			Number(subAllowanceData?.remaining_image_generations ?? 0)
+			Number(subAllowanceData?.remaining_image_generations ?? 0),
+		unlimited: subAllowanceData?.unlimited === true
 	};
 }
 
 export async function getMegaCreditsRecord(): Promise<MegaCreditsRecord | null> {
 	const currentUser = await getCurrentUser();
 	if (!currentUser) return null;
-	await refreshSubscriptionAllowances();
 	const { data, error } = await supabase
 		.from("mega_credits")
-		.select("user_id, remaining_mega_credits")
+		.select("user_id, remaining_mega_credits, unlimited")
 		.eq("user_id", currentUser.id)
 		.limit(1)
 		.maybeSingle();
@@ -460,14 +442,7 @@ export function getSubscriptionTier(sub: UserSubscription | null): SubscriptionT
 	if (["canceled", "incomplete_expired", "unpaid"].includes(String(sub.status))) {
 		return "free";
 	}
-	if (sub.price_lookup_key === "max_monthly" || sub.price_lookup_key === "max_yearly") return "max";
-	if (sub.price_lookup_key === "pro_plus_monthly" || sub.price_lookup_key === "pro_plus_yearly") return "pro_plus";
-	if (sub.price_lookup_key === "pro_monthly" || sub.price_lookup_key === "pro_yearly") return "pro";
-	if (sub.price_id && (LEGACY_SUBSCRIPTION_PRICE_IDS.max as readonly string[]).includes(sub.price_id)) return "max";
-	if (sub.price_id && (LEGACY_SUBSCRIPTION_PRICE_IDS.pro_plus as readonly string[]).includes(sub.price_id)) {
-		return "pro_plus";
-	}
-	if (sub.price_id && (LEGACY_SUBSCRIPTION_PRICE_IDS.pro as readonly string[]).includes(sub.price_id)) return "pro";
+	if (sub.plan_id === "pro" || sub.plan_id === "pro_plus" || sub.plan_id === "max") return sub.plan_id;
 	return "free";
 }
 
@@ -528,12 +503,11 @@ export async function updateSubscriptionUI(
 			periodEndEl.textContent = periodEndLabel;
 		}
 		if (remainingGenerationsEl) {
-			remainingGenerationsEl.textContent =
-				tier === "max"
-					? "Unlimited"
-					: imageGenerationRecord?.remaining_image_generations != null
-						? String(imageGenerationRecord.remaining_image_generations)
-						: "—";
+			remainingGenerationsEl.textContent = imageGenerationRecord?.unlimited
+				? "Unlimited"
+				: imageGenerationRecord?.remaining_image_generations != null
+					? String(imageGenerationRecord.remaining_image_generations)
+					: "—";
 		}
 		if (manageBtn) {
 			if (tier === "free" || sub?.stripe_account === "manual") {
@@ -595,17 +569,9 @@ export async function updateSubscriptionUI(
  */
 export async function isImageGenerationAvailable(): Promise<ImageGenerationPermitted> {
 	try {
-		const subscription = await getUserSubscription();
-		if (getSubscriptionTier(subscription) === "max") {
-			return { enabled: true, type: "all" };
-		}
-
 		const imageGenerationRecord = await getImageGenerationRecord();
 		if (!imageGenerationRecord) return { enabled: true, type: "google_only" }; //free tier, assume available (with API key)
-		if (
-			imageGenerationRecord?.remaining_image_generations &&
-			imageGenerationRecord?.remaining_image_generations > 0
-		) {
+		if (imageGenerationRecord.unlimited || Number(imageGenerationRecord.remaining_image_generations ?? 0) > 0) {
 			return { enabled: true, type: "all" }; //Has credits, can use premium endpoints + Google
 		}
 		//Has record but no credits (0 or null) - can still use Google with API key

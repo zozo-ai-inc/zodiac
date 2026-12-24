@@ -87,7 +87,7 @@ test("migration import respects Cloud Sync already enabled on the destination ac
 			body: JSON.stringify({
 				user_id: "11111111-1111-4111-8111-111111111111",
 				status: "active",
-				price_id: "price_1SOU2lKcI9PDo3JBhsT8URS9",
+				plan_id: "pro",
 				current_period_end: "2026-12-31T00:00:00.000Z",
 				cancel_at_period_end: false
 			})

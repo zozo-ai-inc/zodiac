@@ -4,8 +4,6 @@ import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
 
 const SUPABASE_HOST = "hglcltvwunzynnzduauy.supabase.co";
 const TEST_USER_ID = "00000000-0000-4000-8000-0000000005728";
-const PRO_MONTHLY_PRICE_ID = "price_1SOU2lKcI9PDo3JBhsT8URS9";
-const MAX_MONTHLY_PRICE_ID = "price_1T9DCYKcI9PDo3JBsFc4nlZa";
 
 function jsonResponse(body: unknown) {
 	return {
@@ -22,9 +20,9 @@ function jsonResponse(body: unknown) {
 
 async function stubAllowances(
 	page: Page,
-	options: { priceId?: string; imageCredits?: number; megaCredits?: number } = {}
+	options: { plan?: string; imageCredits?: number; megaCredits?: number; unlimited?: boolean } = {}
 ): Promise<void> {
-	const { priceId = PRO_MONTHLY_PRICE_ID, imageCredits = 7, megaCredits = 7 } = options;
+	const { plan = "pro", imageCredits = 7, megaCredits = 7, unlimited = false } = options;
 	await page.route(`https://${SUPABASE_HOST}/**/*`, async (route: Route) => {
 		const request = route.request();
 		const url = new URL(request.url());
@@ -49,17 +47,12 @@ async function stubAllowances(
 			return;
 		}
 
-		if (url.pathname === "/functions/v1/refresh-subscription-allowances") {
-			await route.fulfill(jsonResponse({ ok: true }));
-			return;
-		}
-
 		if (url.pathname.startsWith("/rest/v1/user_subscriptions")) {
 			await route.fulfill(
 				jsonResponse({
 					user_id: TEST_USER_ID,
 					status: "active",
-					price_id: priceId,
+					plan_id: plan,
 					current_period_end: "2026-12-31T00:00:00.000Z",
 					cancel_at_period_end: false,
 					stripe_customer_id: "cus_mega_layout_playwright"
@@ -69,7 +62,9 @@ async function stubAllowances(
 		}
 
 		if (url.pathname.startsWith("/rest/v1/mega_credits")) {
-			await route.fulfill(jsonResponse({ user_id: TEST_USER_ID, remaining_mega_credits: megaCredits }));
+			await route.fulfill(
+				jsonResponse({ user_id: TEST_USER_ID, remaining_mega_credits: megaCredits, unlimited })
+			);
 			return;
 		}
 
@@ -79,7 +74,7 @@ async function stubAllowances(
 		}
 
 		if (url.pathname.startsWith("/rest/v1/image_sub_allowance")) {
-			await route.fulfill(jsonResponse({ remaining_image_generations: 0 }));
+			await route.fulfill(jsonResponse({ remaining_image_generations: 0, unlimited }));
 			return;
 		}
 
@@ -127,26 +122,26 @@ async function seedSupabaseSession(page: Page): Promise<void> {
 
 async function dispatchAuthenticatedState(
 	page: Page,
-	options: { priceId?: string; imageCredits?: number } = {}
+	options: { plan?: string; imageCredits?: number; unlimited?: boolean } = {}
 ): Promise<void> {
-	const { priceId = PRO_MONTHLY_PRICE_ID, imageCredits = 7 } = options;
+	const { plan = "pro", imageCredits = 7, unlimited = false } = options;
 	await page.evaluate(
-		async ({ userId, priceId, imageCredits }) => {
+		async ({ userId, plan, imageCredits, unlimited }) => {
 			const { dispatchAppEvent } = await window.importModule<any>("/events/index.ts");
 			dispatchAppEvent("auth-state-changed", {
 				loggedIn: true,
 				subscription: {
 					user_id: userId,
 					status: "active",
-					price_id: priceId,
+					plan_id: plan,
 					current_period_end: "2026-12-31T00:00:00.000Z",
 					cancel_at_period_end: false,
 					stripe_customer_id: "cus_mega_layout_playwright"
 				},
-				imageGenerationRecord: { user_id: userId, remaining_image_generations: imageCredits }
+				imageGenerationRecord: { user_id: userId, remaining_image_generations: imageCredits, unlimited }
 			});
 		},
-		{ userId: TEST_USER_ID, priceId, imageCredits }
+		{ userId: TEST_USER_ID, plan, imageCredits, unlimited }
 	);
 }
 
@@ -182,10 +177,10 @@ async function openMegaComposer(page: Page, width: number): Promise<void> {
 	await expect(badge).toBeVisible();
 }
 
-test("hides image generation allowances for Max", async ({ page }) => {
+async function openWithUnlimitedCredits(page: Page, plan: string): Promise<void> {
 	await page.setViewportSize({ width: 600, height: 800 });
 	await stubExternalTraffic(page, []);
-	await stubAllowances(page, { priceId: MAX_MONTHLY_PRICE_ID, imageCredits: 0, megaCredits: 0 });
+	await stubAllowances(page, { plan, imageCredits: 0, megaCredits: 0, unlimited: true });
 	await seedLocalSettings(page);
 	await seedSupabaseSession(page);
 	await page.goto("/");
@@ -197,20 +192,41 @@ test("hides image generation allowances for Max", async ({ page }) => {
 			)
 		)
 		.toBeGreaterThan(0);
-	await dispatchAuthenticatedState(page, { priceId: MAX_MONTHLY_PRICE_ID, imageCredits: 0 });
+	await dispatchAuthenticatedState(page, { plan, imageCredits: 0, unlimited: true });
+}
 
-	await expect(page.locator("#subscription-remaining-generations")).toHaveText("Unlimited");
-	await expect(page.locator("#subscription-remaining-mega-credits")).toHaveText("Unlimited");
+// "Unlimited" is what the balance says, whichever plan it comes from.
+for (const plan of ["max", "pro_plus"]) {
+	test(`shows an unlimited balance as unlimited and never blocks sending on ${plan}`, async ({ page }) => {
+		await openWithUnlimitedCredits(page, plan);
+
+		await expect(page.locator("#subscription-remaining-generations")).toHaveText("Unlimited");
+		await expect(page.locator("#subscription-remaining-mega-credits")).toHaveText("Unlimited");
+
+		await page.locator("#selectedModel").evaluate((element) => {
+			const select = element as HTMLSelectElement;
+			select.value = "openai/gpt-5.5";
+			select.dispatchEvent(new Event("change", { bubbles: true }));
+		});
+		await expect(page.locator("#selectedModel")).toHaveValue("openai/gpt-5.5");
+		await expect(page.locator("#image-credits-label")).toBeHidden();
+		await expect(page.locator("#btn-send")).toBeEnabled();
+
+		await page.locator("#btn-image").click();
+		await expect(page.locator("#btn-image")).toHaveClass(/btn-toggled/);
+		await expect(page.locator("#image-credits-label")).toBeHidden();
+		await expect(page.locator("#btn-send")).toBeEnabled();
+	});
+}
+
+test("offers Max hosted images without credits to buy", async ({ page }) => {
+	await openWithUnlimitedCredits(page, "max");
+
 	await expect(page.locator("#btn-top-up-credits")).toHaveClass(/hidden/);
 	await expect(page.locator("#prefer-premium-image-endpoint-toggle")).not.toHaveClass(/hidden/);
 	await expect(page.locator("#prefer-premium-image-endpoint-toggle .settings-toggle-entry-title")).toHaveText(
 		"Use Hosted Image Generation"
 	);
-
-	await page.locator("#btn-image").click();
-	await expect(page.locator("#btn-image")).toHaveClass(/btn-toggled/);
-	await expect(page.locator("#image-credits-label")).toBeHidden();
-	await expect(page.locator("#btn-send")).toBeEnabled();
 });
 
 function getComposerLayout() {

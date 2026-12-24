@@ -188,7 +188,6 @@ test("eligible announcements render optional hero media and advance through app 
 
 test("announcement waits for the cloud sync unlock flow to settle", async ({ page }) => {
 	const userId = "00000000-0000-4000-8000-000000000199";
-	const priceId = "price_1SOU2lKcI9PDo3JBhsT8URS9";
 	const response = (body: unknown, status = 200) => ({
 		status,
 		contentType: "application/json",
@@ -223,10 +222,6 @@ test("announcement waits for the cloud sync unlock flow to settle", async ({ pag
 			);
 			return;
 		}
-		if (path === "/functions/v1/refresh-subscription-allowances") {
-			await route.fulfill(response({ ok: true }));
-			return;
-		}
 		if (path.startsWith("/rest/v1/profiles")) {
 			await route.fulfill(
 				response({ avatar: "", preferredName: "Announcement Tester", systemPromptAddition: "" })
@@ -238,7 +233,7 @@ test("announcement waits for the cloud sync unlock flow to settle", async ({ pag
 				response({
 					user_id: userId,
 					status: "active",
-					price_id: priceId,
+					plan_id: "pro",
 					current_period_end: "2026-12-31T00:00:00.000Z",
 					cancel_at_period_end: false,
 					stripe_customer_id: "cus_announcement_test"
@@ -295,7 +290,7 @@ test("announcement waits for the cloud sync unlock flow to settle", async ({ pag
 	});
 	await seedLocalSettings(page);
 	await page.addInitScript(
-		({ id, subscriptionPriceId }) => {
+		({ id }) => {
 			localStorage.setItem("zodiac-sync-prompt-seen", "true");
 			localStorage.setItem(
 				"sb-hglcltvwunzynnzduauy-auth-token",
@@ -311,18 +306,17 @@ test("announcement waits for the cloud sync unlock flow to settle", async ({ pag
 						aud: "authenticated",
 						role: "authenticated",
 						app_metadata: {},
-						user_metadata: {},
-						subscriptionPriceId
+						user_metadata: {}
 					}
 				})
 			);
 		},
-		{ id: userId, subscriptionPriceId: priceId }
+		{ id: userId }
 	);
 	await page.goto("/");
 
 	await page.evaluate(
-		({ id, subscriptionPriceId }) => {
+		({ id }) => {
 			window.dispatchEvent(
 				new CustomEvent("auth-state-changed", {
 					detail: {
@@ -331,13 +325,13 @@ test("announcement waits for the cloud sync unlock flow to settle", async ({ pag
 						subscription: {
 							user_id: id,
 							status: "active",
-							price_id: subscriptionPriceId
+							plan_id: "pro"
 						}
 					}
 				})
 			);
 		},
-		{ id: userId, subscriptionPriceId: priceId }
+		{ id: userId }
 	);
 
 	await expect(page.locator("#sync-modal")).toBeVisible();

@@ -487,7 +487,7 @@ describe("Message send lifecycle", () => {
 			id: "sub-pro",
 			user_id: "user-pro",
 			status: "active",
-			price_id: "price-pro"
+			plan_id: "pro"
 		} as any);
 		vi.mocked(supabaseService.getSubscriptionTier).mockReturnValue("pro");
 		testState.settings.preferPremiumEndpoint = true;
@@ -1464,7 +1464,7 @@ describe("Message send lifecycle", () => {
 			id: "sub-pro",
 			user_id: "user-pro",
 			status: "active",
-			price_id: "price-pro"
+			plan_id: "pro"
 		} as any);
 		vi.mocked(supabaseService.getSubscriptionTier).mockReturnValue("pro");
 		testState.settings.preferPremiumEndpoint = true;

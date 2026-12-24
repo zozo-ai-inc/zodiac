@@ -133,6 +133,11 @@ export interface ModelCatalogUpdatedDetail {
 	// No detail payload - listeners should read the current catalog
 }
 
+/** What the plans include, or which ones are for sale, was fetched again. */
+export interface PlansUpdatedDetail {
+	// No detail payload - listeners should read the current plans
+}
+
 export type SettingsPage = "api" | "chat" | "groupchat" | "image" | "personalisation" | "data";
 
 export interface OpenSettingsDetail {
@@ -281,6 +286,7 @@ export const EventNames = {
 	SETTINGS_CHANGED: "settings-changed",
 	SETTINGS_LOADED_FROM_STORAGE: "settings-loaded-from-storage",
 	MODEL_CATALOG_UPDATED: "model-catalog-updated",
+	PLANS_UPDATED: "plans-updated",
 	OPEN_SETTINGS: "open-settings",
 	ABOUT_MENU_CLOSED: "about-menu-closed",
 
@@ -360,6 +366,7 @@ export interface AppEventMap {
 	[EventNames.SETTINGS_CHANGED]: SettingsChangedDetail;
 	[EventNames.SETTINGS_LOADED_FROM_STORAGE]: SettingsLoadedFromStorageDetail;
 	[EventNames.MODEL_CATALOG_UPDATED]: ModelCatalogUpdatedDetail;
+	[EventNames.PLANS_UPDATED]: PlansUpdatedDetail;
 	[EventNames.OPEN_SETTINGS]: OpenSettingsDetail;
 	[EventNames.ABOUT_MENU_CLOSED]: AboutMenuClosedDetail;
 
