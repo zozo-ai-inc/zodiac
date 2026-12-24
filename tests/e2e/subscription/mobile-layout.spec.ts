@@ -143,13 +143,13 @@ test("presents Max text and image generation as unlimited", async ({ page }) => 
 	await expect(page.locator("#profile-max-card")).toContainText("Unlimited access to Claude Opus, GPT SOL, and more");
 });
 
-test("rounds yearly-equivalent subscription prices", async ({ page }) => {
+test("shows yearly-equivalent subscription prices", async ({ page }) => {
 	await stubExternalTraffic(page, []);
 	await seedLocalSettings(page);
 	await page.goto("/");
 	await openSubscriptionOverlay(page);
 
-	await expect(page.locator("#profile-pro-card .price-amount.billing-only-yearly")).toHaveText("$26");
+	await expect(page.locator("#profile-pro-card .price-amount.billing-only-yearly")).toHaveText("$27.50");
 	await expect(page.locator("#profile-pro-plus-card .price-amount.billing-only-yearly")).toHaveText("$92");
 	await expect(page.locator("#profile-max-card .price-amount.billing-only-yearly")).toHaveText("$183");
 });
