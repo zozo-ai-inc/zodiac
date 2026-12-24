@@ -1,0 +1,555 @@
+{
+ "recordedWith": "v1.6.0",
+ "schemaVersion": 16,
+ "stores": {
+  "chats": "id, title, timestamp, content, lastModified",
+  "personalities": "id, name, image, prompt, aggressiveness, sensuality, independence, nsfw, internetEnabled, roleplayEnabled, toneExamples, tags, category, syncedFrom, version, localModifications"
+ },
+ "tables": {
+  "chats": [
+   {
+    "id": "96c74fc6-95fa-4ffc-91f5-aba34006bedc",
+    "title": "Picture chat",
+    "timestamp": 1798073306399,
+    "content": [
+     {
+      "role": "model",
+      "parts": [
+       {
+        "text": "__personality_marker__|10000000-0000-4000-8000-00000000000a|2026-12-24T00:48:26.400Z"
+       }
+      ],
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "hidden": true
+     },
+     {
+      "role": "user",
+      "parts": [
+       {
+        "text": "First, hello",
+        "attachments": {
+         "$fileList": []
+        }
+       }
+      ]
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "parts": [
+       {
+        "text": "Hello.",
+        "thoughtSignature": {
+         "$undefined": true
+        }
+       }
+      ],
+      "groundingContent": "",
+      "thinking": {
+       "$undefined": true
+      },
+      "generatedImages": {
+       "$undefined": true
+      }
+     }
+    ],
+    "lastModified": {
+     "$date": "2026-12-24T00:48:26.405Z"
+    }
+   },
+   {
+    "id": "c2cef891-8ce7-49e3-9186-f7669b09d5b9",
+    "title": "Gemini chat",
+    "timestamp": 1798073305459,
+    "content": [
+     {
+      "role": "model",
+      "parts": [
+       {
+        "text": "__personality_marker__|10000000-0000-4000-8000-00000000000a|2026-12-24T00:48:25.460Z"
+       }
+      ],
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "hidden": true
+     },
+     {
+      "role": "user",
+      "parts": [
+       {
+        "text": "Tell me about clocks",
+        "attachments": {
+         "$fileList": []
+        }
+       }
+      ]
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "parts": [
+       {
+        "text": "Clocks tick.",
+        "thoughtSignature": "R2VtaW5pU2ln"
+       }
+      ],
+      "groundingContent": "<div class='carousel'><a href='https://example.test'>clocks</a></div>",
+      "thinking": "Thinking about clocks.",
+      "generatedImages": [
+       {
+        "mimeType": "image/png",
+        "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+        "thoughtSignature": {
+         "$undefined": true
+        },
+        "thought": true
+       },
+       {
+        "mimeType": "image/png",
+        "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+        "thoughtSignature": "SW1hZ2VTaWc=",
+        "thought": {
+         "$undefined": true
+        }
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "parts": [
+       {
+        "text": "Really?",
+        "attachments": {
+         "$fileList": []
+        }
+       }
+      ]
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "parts": [
+       {
+        "text": "Yes.",
+        "thoughtSignature": "U2Vjb25k"
+       }
+      ],
+      "groundingContent": "",
+      "thinking": "Only thought.",
+      "generatedImages": {
+       "$undefined": true
+      }
+     }
+    ],
+    "lastModified": {
+     "$date": "2026-12-24T00:48:25.503Z"
+    }
+   },
+   {
+    "id": "d138c264-fc8c-45e0-913f-184d886b9dcd",
+    "title": "Group: Ada, Bo",
+    "timestamp": 1798073305593,
+    "content": [
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "parts": [
+       {
+        "text": "You called?"
+       }
+      ],
+      "thinking": {
+       "$undefined": true
+      },
+      "roundIndex": 1
+     },
+     {
+      "role": "model",
+      "parts": [
+       {
+        "text": "Error: Unable to get a response from the AI. Please try again by regenerating the response."
+       }
+      ],
+      "personalityid": "10000000-0000-4000-8000-00000000000b",
+      "thinking": {
+       "$undefined": true
+      },
+      "roundIndex": 1
+     }
+    ],
+    "lastModified": {
+     "$date": "2026-12-24T00:48:25.611Z"
+    },
+    "groupChat": {
+     "mode": "dynamic",
+     "participantIds": [
+      "10000000-0000-4000-8000-00000000000a",
+      "10000000-0000-4000-8000-00000000000b"
+     ],
+     "dynamic": {
+      "maxMessageGuardById": {
+       "10000000-0000-4000-8000-00000000000a": 3,
+       "10000000-0000-4000-8000-00000000000b": 3
+      },
+      "allowPings": true
+     }
+    }
+   },
+   {
+    "id": "e5a3d2bd-b8a4-4002-a608-acdd807f0d3c",
+    "title": "Group: Ada, Bo",
+    "timestamp": 1798073305508,
+    "content": [
+     {
+      "role": "model",
+      "personalityid": "__narrator__",
+      "parts": [
+       {
+        "text": "Thunder rolls over the deck."
+       }
+      ],
+      "roundIndex": 1
+     },
+     {
+      "role": "user",
+      "parts": [
+       {
+        "text": "Hold on!",
+        "attachments": {
+         "$fileList": []
+        }
+       }
+      ],
+      "roundIndex": 1
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "parts": [
+       {
+        "text": "We should fix the clock."
+       }
+      ],
+      "thinking": {
+       "$undefined": true
+      },
+      "roundIndex": 1
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000b",
+      "hidden": true,
+      "roundIndex": 1,
+      "parts": [
+       {
+        "text": "__ai_skip_turn__"
+       }
+      ]
+     },
+     {
+      "role": "model",
+      "personalityid": "__narrator__",
+      "parts": [
+       {
+        "text": "The mast creaks."
+       }
+      ],
+      "roundIndex": 1
+     },
+     {
+      "role": "user",
+      "hidden": true,
+      "roundIndex": 2,
+      "parts": [
+       {
+        "text": "__user_skip_turn__"
+       }
+      ]
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "parts": [
+       {
+        "text": "Tick."
+       }
+      ],
+      "thinking": {
+       "$undefined": true
+      },
+      "roundIndex": 2
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000b",
+      "parts": [
+       {
+        "text": "Aye!"
+       }
+      ],
+      "thinking": {
+       "$undefined": true
+      },
+      "roundIndex": 2
+     },
+     {
+      "role": "model",
+      "personalityid": "__narrator__",
+      "parts": [
+       {
+        "text": "Dawn breaks."
+       }
+      ],
+      "roundIndex": 2
+     }
+    ],
+    "lastModified": {
+     "$date": "2026-12-24T00:48:25.587Z"
+    },
+    "groupChat": {
+     "mode": "rpg",
+     "participantIds": [
+      "10000000-0000-4000-8000-00000000000a",
+      "10000000-0000-4000-8000-00000000000b"
+     ],
+     "rpg": {
+      "turnOrder": [
+       "user",
+       "10000000-0000-4000-8000-00000000000a",
+       "10000000-0000-4000-8000-00000000000b"
+      ],
+      "scenarioPrompt": "A storm at sea",
+      "narratorEnabled": true
+     }
+    }
+   },
+   {
+    "id": "f1810f7e-e69b-47ec-a854-652fce776925",
+    "title": "Openrouter chat",
+    "timestamp": 1798073304924,
+    "content": [
+     {
+      "role": "model",
+      "parts": [
+       {
+        "text": "__personality_marker__|10000000-0000-4000-8000-00000000000a|2026-12-24T00:48:24.926Z"
+       }
+      ],
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "hidden": true
+     },
+     {
+      "role": "user",
+      "parts": [
+       {
+        "text": "Good evening, Ada",
+        "attachments": {
+         "$fileList": []
+        }
+       }
+      ]
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "parts": [
+       {
+        "text": "Good evening.\n\n```js\nlet a = 1;\n```",
+        "thoughtSignature": {
+         "$undefined": true
+        }
+       }
+      ],
+      "groundingContent": "",
+      "thinking": {
+       "$undefined": true
+      },
+      "generatedImages": {
+       "$undefined": true
+      }
+     },
+     {
+      "role": "user",
+      "parts": [
+       {
+        "text": "Look at this",
+        "attachments": {
+         "$fileList": [
+          {
+           "$file": {
+            "name": "notes.txt",
+            "type": "text/plain",
+            "lastModified": 1700000000000,
+            "base64": "VGhlIGxhbXAgaXMgYmx1ZS4="
+           }
+          },
+          {
+           "$file": {
+            "name": "lamp.png",
+            "type": "image/png",
+            "lastModified": 1700000001000,
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+           }
+          }
+         ]
+        }
+       }
+      ]
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000a",
+      "parts": [
+       {
+        "text": "A blue lamp.",
+        "thoughtSignature": {
+         "$undefined": true
+        }
+       }
+      ],
+      "groundingContent": "",
+      "thinking": {
+       "$undefined": true
+      },
+      "generatedImages": {
+       "$undefined": true
+      }
+     },
+     {
+      "role": "model",
+      "parts": [
+       {
+        "text": "__personality_marker__|10000000-0000-4000-8000-00000000000b|2026-12-24T00:48:25.025Z"
+       }
+      ],
+      "personalityid": "10000000-0000-4000-8000-00000000000b",
+      "hidden": true
+     },
+     {
+      "role": "user",
+      "parts": [
+       {
+        "text": "And you, Bo?",
+        "attachments": {
+         "$fileList": []
+        }
+       }
+      ]
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000b",
+      "parts": [
+       {
+        "text": "Ahoy!",
+        "thoughtSignature": {
+         "$undefined": true
+        }
+       }
+      ],
+      "groundingContent": "",
+      "thinking": {
+       "$undefined": true
+      },
+      "generatedImages": {
+       "$undefined": true
+      }
+     },
+     {
+      "role": "user",
+      "parts": [
+       {
+        "text": "This one fails",
+        "attachments": {
+         "$fileList": []
+        }
+       }
+      ]
+     },
+     {
+      "role": "model",
+      "parts": [
+       {
+        "text": "Error: Unable to get a response from the AI. Please try again by regenerating the response."
+       }
+      ],
+      "personalityid": "10000000-0000-4000-8000-00000000000b"
+     },
+     {
+      "role": "user",
+      "parts": [
+       {
+        "text": "This one is stopped",
+        "attachments": {
+         "$fileList": []
+        }
+       }
+      ]
+     },
+     {
+      "role": "model",
+      "personalityid": "10000000-0000-4000-8000-00000000000b",
+      "parts": [
+       {
+        "text": "I was about to say",
+        "thoughtSignature": {
+         "$undefined": true
+        }
+       }
+      ],
+      "groundingContent": "",
+      "thinking": {
+       "$undefined": true
+      },
+      "generatedImages": {
+       "$undefined": true
+      }
+     }
+    ],
+    "lastModified": {
+     "$date": "2026-12-24T00:48:25.068Z"
+    }
+   }
+  ],
+  "personalities": [
+   {
+    "name": "Ada",
+    "image": "",
+    "description": "A clockmaker",
+    "prompt": "Speaks precisely.",
+    "aggressiveness": 1,
+    "sensuality": 1,
+    "independence": 0,
+    "nsfw": false,
+    "internetEnabled": false,
+    "roleplayEnabled": true,
+    "toneExamples": [
+     "I measure twice.",
+     "Hm."
+    ],
+    "tags": [],
+    "category": "character",
+    "dateAdded": 1798073304909,
+    "lastModified": 1798073304909,
+    "id": "10000000-0000-4000-8000-00000000000a"
+   },
+   {
+    "name": "Bo",
+    "image": "",
+    "description": "A sailor",
+    "prompt": "Loud.",
+    "aggressiveness": 1,
+    "sensuality": 1,
+    "independence": 0,
+    "nsfw": false,
+    "internetEnabled": false,
+    "roleplayEnabled": true,
+    "toneExamples": [],
+    "tags": [],
+    "category": "character",
+    "dateAdded": 1798073304913,
+    "lastModified": 1798073304913,
+    "id": "10000000-0000-4000-8000-00000000000b"
+   }
+  ]
+ }
+}
