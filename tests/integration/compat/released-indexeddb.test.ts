@@ -92,16 +92,20 @@ describe("databases left by released versions", () => {
 		const sample = await openApp("v1.8.19");
 		const old = sample.tables.chats.find((chat) => chat.content.length > 2 && !chat.groupChat);
 		await localChats.convertStoredChats();
-		await localChats.changeChat(old.id, {
-			add: [
-				{
-					id: crypto.randomUUID(),
-					position: Date.now(),
-					role: "user",
-					content: [{ type: "text", text: "new" }]
-				}
-			]
-		});
+		await localChats.changeChat(
+			old.id,
+			{
+				add: [
+					{
+						id: crypto.randomUUID(),
+						position: Date.now(),
+						role: "user",
+						content: [{ type: "text", text: "new" }]
+					}
+				]
+			},
+			[]
+		);
 
 		// The older tab read the chat before it was converted, and writes the whole chat back.
 		const added = { role: "user", parts: [{ text: "from the old tab" }] };

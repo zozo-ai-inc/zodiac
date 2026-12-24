@@ -6,6 +6,7 @@ import { makePersona } from "../../fixtures/personas";
 import { openFreshTestDb } from "../../helpers/db";
 import { createFakeSyncBackend, FAKE_USER_ID, type FakeSyncBackend } from "../../helpers/fakeSyncBackend";
 import type * as CloudChats from "../../../src/services/CloudChats.service";
+import type * as CloudPersonas from "../../../src/services/CloudPersonas.service";
 import type * as LocalChats from "../../../src/services/LocalChats.service";
 import type * as SyncService from "../../../src/services/Sync.service";
 import type { Db } from "../../../src/types/Db";
@@ -33,6 +34,7 @@ let db: Db;
 let sync: typeof SyncService;
 let localChats: typeof LocalChats;
 let cloudChats: typeof CloudChats;
+let cloudPersonas: typeof CloudPersonas;
 
 async function expectEverythingStillLocal(): Promise<void> {
 	const chats = await localChats.getAllChatsWithMessages();
@@ -69,6 +71,7 @@ describe("Cloud Sync setup keeps local data when the upload does not finish", ()
 
 		localChats = await import("../../../src/services/LocalChats.service");
 		cloudChats = await import("../../../src/services/CloudChats.service");
+		cloudPersonas = await import("../../../src/services/CloudPersonas.service");
 		await localChats.putChats([
 			makeChat({
 				id: FIRST_CHAT,
@@ -100,7 +103,7 @@ describe("Cloud Sync setup keeps local data when the upload does not finish", ()
 		expect(await db.chats.count()).toBe(0);
 		expect((await cloudChats.listChats())?.map((chat) => chat.title)).toEqual(["First chat", "Second chat"]);
 		expect(await cloudChats.loadCompleteMessages(FIRST_CHAT)).toHaveLength(2);
-		expect((await sync.fetchSyncedPersonas()).map((persona) => persona.name)).toEqual(["Local persona"]);
+		expect((await cloudPersonas.listPersonas()).map((persona) => persona.name)).toEqual(["Local persona"]);
 	});
 
 	it("keeps local chats when the storage quota fills up during the upload", async () => {

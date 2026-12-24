@@ -8,7 +8,6 @@ import type { DbPersonality } from "../types/Personality";
 import { runExclusively } from "../utils/exclusive";
 import {
 	canUpload,
-	isSyncActive,
 	isSyncQuotaExceededError,
 	notifyChangeKept,
 	notifyChangeRefused,
@@ -23,6 +22,7 @@ const PERSONAS_LOCK = "zodiac-synced-personas";
  *  the server-side PostgREST max-rows setting (typically 1000 on hosted
  *  Supabase). Cursor-based paging handles lower server caps safely. */
 const READ_PAGE_SIZE = 500;
+const CACHE_TTL_MS = 5000;
 
 interface SyncedPersonaRow extends EncryptedRow {
 	id: string;
@@ -41,7 +41,7 @@ async function fetchPersonaRows(userId: string): Promise<SyncedPersonaRow[]> {
 			.limit(READ_PAGE_SIZE);
 		if (rows.length > 0) query = query.gt("id", rows[rows.length - 1].id);
 		const { data, error } = await query;
-		if (error) throw new Error(`Failed to read synced personas: ${error.message}`);
+		if (error) throw new Error(`Failed to read your cloud personas: ${error.message}`);
 		if (data.length === 0) return rows;
 		rows.push(...data);
 	}
@@ -84,66 +84,92 @@ export async function readPersonas(
 
 const isNewer = (a: DbPersonality, b: DbPersonality) => (Number(a.lastModified) || 0) > (Number(b.lastModified) || 0);
 
-export async function fetchSyncedPersonas(): Promise<DbPersonality[]> {
-	if (!isSyncActive()) return [];
-
-	const user = await getCurrentUser();
+async function getAccess(): Promise<{ userId: string; key: CryptoKey }> {
+	const user = canUpload() ? await getCurrentUser() : null;
 	const key = crypto.getCachedKey();
-	if (!user || !key) return [];
+	if (!user || !key) throw new Error("Cloud Sync is locked. Unlock it and try again.");
+	return { userId: user.id, key };
+}
 
-	try {
-		return (await readPersonas(user.id, key)).personas;
-	} catch (error) {
-		console.error("fetchSyncedPersonas failed to read synced personas", error);
-		return [];
-	}
+/** The personas as last read or saved. Every message and card asks for them, and reading them is a download. */
+let cache: { personas: DbPersonality[]; readAt: number } | null = null;
+let reading: Promise<DbPersonality[]> | null = null;
+
+export function clearCache(): void {
+	cache = null;
+	reading = null;
+}
+
+function updateCache(change: (personas: DbPersonality[]) => DbPersonality[]): void {
+	if (cache) cache = { ...cache, personas: change(cache.personas) };
+	// A read that started before this change does not have it.
+	reading = null;
+}
+
+/** All personas, at most a few seconds old. Throws when they cannot be read, which is different from having none. */
+export async function listPersonas(): Promise<DbPersonality[]> {
+	if (cache && Date.now() - cache.readAt < CACHE_TTL_MS) return cache.personas;
+	if (reading) return await reading;
+
+	const run = getAccess()
+		.then(({ userId, key }) => readPersonas(userId, key))
+		.then(({ personas }) => {
+			if (reading === run) cache = { personas, readAt: Date.now() };
+			return personas;
+		})
+		.finally(() => {
+			if (reading === run) reading = null;
+		});
+	reading = run;
+	return await run;
+}
+
+/** One persona, from the last successful read when the cloud cannot be reached. */
+export async function getPersona(id: string): Promise<DbPersonality | undefined> {
+	const personas = await listPersonas().catch((error) => {
+		if (!cache) throw error;
+		console.warn("Using personas as they were last read", error);
+		return cache.personas;
+	});
+	return personas.find((persona) => persona.id === id);
 }
 
 // ── Writing ────────────────────────────────────────────────────────────────
 
 /**
  * Uploads a persona, replacing the one with its id. With `keepIfFailed`, one that cannot be delivered is kept to be
- * retried and counts as saved; `isNew` says that it does not exist in the cloud yet. Returns whether it was saved.
+ * retried and counts as saved; `isNew` says that it does not exist in the cloud yet.
  */
-export async function pushPersona(
+export async function savePersona(
 	persona: DbPersonality,
 	options: { keepIfFailed?: boolean; isNew?: boolean } = {}
-): Promise<boolean> {
-	if (!canUpload()) return false;
-	const key = crypto.getCachedKey()!;
-	const user = await getCurrentUser();
-	if (!user) return false;
+): Promise<void> {
+	const { userId, key } = await getAccess();
+	const { ciphertext, iv } = await crypto.encrypt(key, JSON.stringify(persona));
+	const row: EncryptedRow = { encrypted_data: crypto.toHex(ciphertext), iv: crypto.toHex(iv) };
 
-	try {
-		const { ciphertext, iv } = await crypto.encrypt(key, JSON.stringify(persona));
-		const row: EncryptedRow = { encrypted_data: crypto.toHex(ciphertext), iv: crypto.toHex(iv) };
-		return await runExclusively(PERSONAS_LOCK, async () => {
-			const { error } = await supabase
-				.from("user_synced_personas")
-				.upsert({ user_id: user.id, id: persona.id, ...row, deleted: false });
-			const [earlier] = (await pendingSaves.list("persona")).filter((save) => save.entityId === persona.id);
-			if (!error) {
-				if (earlier) await pendingSaves.removeAllOf(persona.id);
-				return true;
-			}
+	await runExclusively(PERSONAS_LOCK, async () => {
+		const { error } = await supabase
+			.from("user_synced_personas")
+			.upsert({ user_id: userId, id: persona.id, ...row, deleted: false });
+		const [earlier] = (await pendingSaves.list("persona")).filter((save) => save.entityId === persona.id);
+		if (!error) {
+			if (earlier) await pendingSaves.removeAllOf(persona.id);
+			return;
+		}
 
-			console.error("pushPersona failed:", error);
-			const isKept =
-				!!options.keepIfFailed && (isSyncQuotaExceededError(error) || pendingSaves.isWorthRetrying(error));
-			if (!isKept) {
-				await notifyIfSyncQuotaExceeded(error);
-				return false;
-			}
-			// Only the latest version is worth uploading.
-			if (earlier) await pendingSaves.update({ ...earlier, ...row });
-			else await pendingSaves.add("persona", { entityId: persona.id, isNew: !!options.isNew, ...row });
-			void notifyChangeKept(error);
-			return true;
-		});
-	} catch (err) {
-		console.error("pushPersona error:", err);
-		return false;
-	}
+		const isKept =
+			!!options.keepIfFailed && (isSyncQuotaExceededError(error) || pendingSaves.isWorthRetrying(error));
+		if (!isKept) {
+			await notifyIfSyncQuotaExceeded(error);
+			throw new Error(`Couldn't save this persona to Cloud Sync: ${error.message}`, { cause: error });
+		}
+		// Only the latest version is worth uploading.
+		if (earlier) await pendingSaves.update({ ...earlier, ...row });
+		else await pendingSaves.add("persona", { entityId: persona.id, isNew: !!options.isNew, ...row });
+		void notifyChangeKept(error);
+	});
+	updateCache((personas) => [...personas.filter(({ id }) => id !== persona.id), persona]);
 }
 
 /** Uploads a persona that had to wait. Whatever another device changed later is newer and stays. */
@@ -175,25 +201,21 @@ async function retryPersona(userId: string, key: CryptoKey, pending: PendingPers
 }
 
 /**
- * Mark a persona as deleted on Supabase (soft delete). A failure is not retried: the user is told, and a delete that
- * runs much later could remove something they went on using.
+ * Marks a persona as deleted. A failure is not retried: the user is told, and a delete that runs much later could remove
+ * something they went on using.
  */
-export async function deleteSyncedPersona(personaId: string): Promise<boolean> {
-	if (!isSyncActive()) return false;
-	const user = await getCurrentUser();
-	if (!user) return false;
-
+export async function deletePersona(personaId: string): Promise<void> {
+	const { userId } = await getAccess();
 	const { error } = await supabase
 		.from("user_synced_personas")
 		.update({ deleted: true })
-		.eq("user_id", user.id)
+		.eq("user_id", userId)
 		.eq("id", personaId);
 	if (error) {
-		console.error("deleteSyncedPersona failed:", error);
-		return false;
+		throw new Error("Couldn't delete the persona from the cloud. Try again when you're online.", { cause: error });
 	}
 	await pendingSaves.removeAllOf(personaId);
-	return true;
+	updateCache((personas) => personas.filter(({ id }) => id !== personaId));
 }
 
 /** Uploads the personas that wait. Returns how many there were. */
@@ -201,6 +223,7 @@ export async function retryPersonas(userId: string, key: CryptoKey): Promise<num
 	return await runExclusively(PERSONAS_LOCK, async () => {
 		const pending = await pendingSaves.list("persona");
 		for (const save of pending) await retryPersona(userId, key, save);
+		if (pending.length > 0) clearCache();
 		return pending.length;
 	});
 }

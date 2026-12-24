@@ -4,7 +4,8 @@ import * as cloudChats from "../../../src/services/CloudChats.service";
 import * as localChats from "../../../src/services/LocalChats.service";
 import { exportChat } from "../../../src/services/Chats.service";
 import * as blobStore from "../../../src/services/BlobStore.service";
-import * as syncService from "../../../src/services/Sync.service";
+import * as cloudAccount from "../../../src/services/CloudAccount.service";
+import * as pendingSaves from "../../../src/services/PendingSaves.service";
 import * as toastService from "../../../src/services/Toast.service";
 import type { DbChat } from "../../../src/types/Chat";
 import type { ChatMessage } from "../../../src/types/ChatMessage";
@@ -22,12 +23,15 @@ vi.mock("../../../src/services/CloudChats.service", async (importOriginal) => ({
 	getChat: vi.fn(),
 	loadCompleteMessages: vi.fn()
 }));
-vi.mock("../../../src/services/Sync.service", async (importOriginal) => ({
-	...(await importOriginal<typeof syncService>()),
+vi.mock("../../../src/services/CloudAccount.service", async (importOriginal) => ({
+	...(await importOriginal<typeof cloudAccount>()),
 	isOnlineSyncEnabled: vi.fn(),
 	isSyncActive: vi.fn(),
-	getSyncStatus: vi.fn(),
-	getPendingSyncOperationCount: vi.fn()
+	getSyncStatus: vi.fn()
+}));
+vi.mock("../../../src/services/PendingSaves.service", async (importOriginal) => ({
+	...(await importOriginal<typeof pendingSaves>()),
+	getCount: vi.fn()
 }));
 vi.mock("../../../src/services/BlobStore.service", async (importOriginal) => ({
 	...(await importOriginal<typeof blobStore>()),
@@ -60,10 +64,10 @@ function makeSyncedMessage(): ChatMessage {
 }
 
 function enableCloudSync(chatId: string): void {
-	vi.mocked(syncService.isOnlineSyncEnabled).mockReturnValue(true);
-	vi.mocked(syncService.isSyncActive).mockReturnValue(true);
-	vi.mocked(syncService.getSyncStatus).mockReturnValue("synced");
-	vi.mocked(syncService.getPendingSyncOperationCount).mockReturnValue(0);
+	vi.mocked(cloudAccount.isOnlineSyncEnabled).mockReturnValue(true);
+	vi.mocked(cloudAccount.isSyncActive).mockReturnValue(true);
+	vi.mocked(cloudAccount.getSyncStatus).mockReturnValue("synced");
+	vi.mocked(pendingSaves.getCount).mockReturnValue(0);
 	vi.mocked(cloudChats.getChat).mockResolvedValue(makeChat({ id: chatId, content: [] }));
 	vi.mocked(cloudChats.loadCompleteMessages).mockImplementation(() => cloudChats.loadMedia([makeSyncedMessage()]));
 	vi.mocked(blobStore.downloadDecryptedBlob).mockResolvedValue({
@@ -108,7 +112,7 @@ describe("exportChat", () => {
 	});
 
 	it("writes local attachment bytes into the file so a deleted chat can be restored from it", async () => {
-		vi.mocked(syncService.isOnlineSyncEnabled).mockReturnValue(false);
+		vi.mocked(cloudAccount.isOnlineSyncEnabled).mockReturnValue(false);
 		const attachment = makeTextFile("hello from the attachment", "note.txt");
 		await localChats.putChats([
 			makeChat({
@@ -138,7 +142,7 @@ describe("exportChat", () => {
 	});
 
 	it("leaves the chat id out of the file so importing always creates a new chat", async () => {
-		vi.mocked(syncService.isOnlineSyncEnabled).mockReturnValue(false);
+		vi.mocked(cloudAccount.isOnlineSyncEnabled).mockReturnValue(false);
 		await localChats.putChats([makeChat({ id: "exported-chat" })]);
 
 		const text = await exportedText("exported-chat");
@@ -183,7 +187,7 @@ describe("exportChat", () => {
 
 	it("refuses to export while local changes have not reached the cloud", async () => {
 		enableCloudSync("pending-chat");
-		vi.mocked(syncService.getPendingSyncOperationCount).mockReturnValue(1);
+		vi.mocked(pendingSaves.getCount).mockReturnValue(1);
 
 		await exportChat("pending-chat");
 

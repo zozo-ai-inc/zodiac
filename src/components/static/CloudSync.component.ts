@@ -519,7 +519,10 @@ btnSyncNow?.addEventListener(
 			let chatsRefreshed = false;
 			try {
 				await syncService.pushAll();
-				chatsRefreshed = await chatsService.initialize();
+				chatsRefreshed = await chatsService.initialize().then(
+					() => true,
+					() => false
+				);
 				await personalityService.reloadFromDb();
 			} finally {
 				// Never leave the button stuck on "Syncing…" after a failure.

@@ -2,7 +2,6 @@
  * Cloud Sync service — moves a user's data between this device and the cloud, and retries what could not be uploaded.
  *
  * - Chats are read from and written to the cloud directly, message by message (CloudChats.service.ts)
- * - Write-through: every local persona mutation pushes an encrypted copy to Supabase
  * - Retries: changes to chats and personas that failed to upload are kept encrypted (PendingSaves.service.ts) and
  *   retried after unlocking, on reconnect, and every minute until they are uploaded. Failed settings pushes are too.
  */
@@ -16,6 +15,7 @@ import {
 	fetchSyncQuota,
 	formatBytes,
 	getCachedSyncPreferences,
+	getSyncStatus,
 	isOnlineSyncEnabled,
 	isSyncActive,
 	setCachedSyncPreferences,
@@ -29,15 +29,12 @@ import * as localChats from "./LocalChats.service";
 import * as pendingSaves from "./PendingSaves.service";
 import { db } from "./Db.service";
 import { dispatchAppEvent, onAppEvent } from "../events";
-import type { DbPersonality } from "../types/Personality";
 import { base64Size } from "../utils/messageContent";
 
 export * from "./CloudAccount.service";
 export * from "./CloudMediaMigration.service";
-export { deleteSyncedPersona, fetchSyncedPersonas, pushPersona } from "./CloudPersonas.service";
 export {
 	applySyncedSettingsToLocalStorage,
-	fetchSyncedSettingsObject,
 	pushCurrentSettings,
 	pushSettings,
 	queueSettingsPush,
@@ -52,26 +49,12 @@ export interface EnableSyncOptions {
 export type SyncActionResult = { ok: true } | { ok: false; message: string };
 
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
-let suppressSyncHooksDepth = 0;
 /** What setupSync notices while it uploads. */
 let setupUpload: { localDataChanged: boolean } | null = null;
 
 const RETRY_INTERVAL_MS = 60_000;
 /** AES-GCM tag plus IV, stored with every encrypted row and counted against the quota. */
 const ENCRYPTION_OVERHEAD_BYTES = 28;
-
-function areSyncHooksSuppressed(): boolean {
-	return suppressSyncHooksDepth > 0;
-}
-
-async function withSyncHooksSuppressed<T>(task: () => Promise<T>): Promise<T> {
-	suppressSyncHooksDepth++;
-	try {
-		return await task();
-	} finally {
-		suppressSyncHooksDepth = Math.max(0, suppressSyncHooksDepth - 1);
-	}
-}
 
 export function getPendingSyncOperationCount(): number {
 	return pendingSaves.getCount() + (cloudSettings.hasSettingsToUpload() ? 1 : 0);
@@ -434,10 +417,8 @@ export async function wipeRemoteData(options?: { keepLocalCopy?: boolean }): Pro
 }
 
 export async function clearAllLocalSyncedData(): Promise<void> {
-	await withSyncHooksSuppressed(async () => {
-		await localChats.deleteAllChats();
-		await db.personalities.clear();
-	});
+	await localChats.deleteAllChats();
+	await db.personalities.clear();
 	cloudChats.clearCache();
 }
 
@@ -460,24 +441,22 @@ async function restoreRemoteDataToLocalUnencrypted(): Promise<string | null> {
 	if (!user || !key) return everything;
 
 	try {
-		return await withSyncHooksSuppressed(async () => {
-			const failedChats = await saveCloudChatsLocally();
-			const failedPersonas = await pullPersonas(user.id, key);
-			const settingsOk = await cloudSettings.pullSettings(user.id, key);
+		const failedChats = await saveCloudChatsLocally();
+		const failedPersonas = await pullPersonas(user.id, key);
+		const settingsOk = await pullSettings();
 
-			const unsaved: string[] = [];
-			if (!failedChats) unsaved.push("your chats");
-			else if (failedChats.count > 0) {
-				unsaved.push(describeUnsavedItems("chat", failedChats.count, failedChats.titles));
-			}
-			if (failedPersonas === null) unsaved.push("your personas");
-			else if (failedPersonas > 0) unsaved.push(describeUnsavedItems("persona", failedPersonas));
-			if (!settingsOk) unsaved.push("your settings");
-			if (unsaved.length === 0) return null;
+		const unsaved: string[] = [];
+		if (!failedChats) unsaved.push("your chats");
+		else if (failedChats.count > 0) {
+			unsaved.push(describeUnsavedItems("chat", failedChats.count, failedChats.titles));
+		}
+		if (failedPersonas === null) unsaved.push("your personas");
+		else if (failedPersonas > 0) unsaved.push(describeUnsavedItems("persona", failedPersonas));
+		if (!settingsOk) unsaved.push("your settings");
+		if (unsaved.length === 0) return null;
 
-			const text = unsaved.join(" and ");
-			return text.charAt(0).toUpperCase() + text.slice(1);
-		});
+		const text = unsaved.join(" and ");
+		return text.charAt(0).toUpperCase() + text.slice(1);
 	} catch (error) {
 		console.error("restoreRemoteDataToLocalUnencrypted failed:", error);
 		return everything;
@@ -512,7 +491,13 @@ export async function pushAll(): Promise<boolean> {
 		// Push all personas
 		const personas = await db.personalities.toArray();
 		for (const persona of personas) {
-			const ok = await cloudPersonas.pushPersona(persona);
+			const ok = await cloudPersonas.savePersona(persona).then(
+				() => true,
+				(error) => {
+					console.error(`pushAll: failed to upload persona ${persona.id}`, error);
+					return false;
+				}
+			);
 			if (!ok) personaFailures++;
 			if (!ok && setupUpload) return false;
 		}
@@ -561,13 +546,11 @@ export async function pullAll(): Promise<void> {
 	}
 
 	try {
-		await withSyncHooksSuppressed(async () => {
-			await pullPersonas(user.id, key);
-			await cloudSettings.pullSettings(user.id, key);
-			for (const row of await cloudChats.fetchChatRows()) {
-				if (row.deleted) await localChats.deleteChat(row.id);
-			}
-		});
+		await pullPersonas(user.id, key);
+		await pullSettings();
+		for (const row of await cloudChats.fetchChatRows()) {
+			if (row.deleted) await localChats.deleteChat(row.id);
+		}
 
 		setSyncStatus("synced");
 		dispatchAppEvent("sync-data-pulled", {});
@@ -629,6 +612,17 @@ async function pullPersonas(userId: string, key: CryptoKey): Promise<number | nu
 	return read.failed;
 }
 
+/** Returns false when settings exist in the cloud or might exist but could not be read. */
+async function pullSettings(): Promise<boolean> {
+	return (
+		(await cloudSettings.applySyncedSettingsToLocalStorage()) ||
+		(await cloudSettings.readSettings().then(
+			(settings) => settings === null,
+			() => false
+		))
+	);
+}
+
 // ── Retrying ───────────────────────────────────────────────────────────────
 
 function scheduleRetry(): void {
@@ -671,7 +665,10 @@ export function initialize(): void {
 	onAppEvent("cloud-save-waiting", scheduleRetry);
 
 	// Online/offline listeners
-	window.addEventListener("online", () => void retryUnsyncedChanges());
+	window.addEventListener("online", () => {
+		if (getSyncStatus() === "offline") setSyncStatus(isSyncActive() ? "synced" : "idle");
+		void retryUnsyncedChanges();
+	});
 
 	window.addEventListener("offline", () => {
 		if (isOnlineSyncEnabled()) {
@@ -679,54 +676,18 @@ export function initialize(): void {
 		}
 	});
 
-	// Attach Dexie hooks for automatic sync-on-write.
-	// These fire after every local DB mutation, regardless of which service triggered it.
 	attachDexieHooks();
 }
 
-/**
- * Attach Dexie CRUD hooks so that every local write is automatically
- * pushed to Supabase without modifying every call site.
- */
+/** Notices anything written to this device while setupSync uploads it. */
 function attachDexieHooks(): void {
 	const noteChangeDuringSetup = () => {
 		if (setupUpload) setupUpload.localDataChanged = true;
 	};
 
-	// Synced chats are never written to IndexedDB, so chats have nothing to push.
-	for (const table of [db.chats, db.messages]) {
+	for (const table of [db.chats, db.messages, db.personalities]) {
 		table.hook("creating", noteChangeDuringSetup);
 		table.hook("updating", noteChangeDuringSetup);
 		table.hook("deleting", noteChangeDuringSetup);
 	}
-
-	// ── Personas ───────────────────────────────────────────────────────
-	db.personalities.hook("creating", function (_primKey, obj) {
-		noteChangeDuringSetup();
-		(this as any).onsuccess = () => {
-			if (!isSyncActive() || areSyncHooksSuppressed()) return;
-			cloudPersonas
-				.pushPersona(obj as DbPersonality)
-				.catch((err) => console.warn("Sync hook (persona create):", err));
-		};
-	});
-
-	db.personalities.hook("updating", function (_mods, _primKey, obj) {
-		noteChangeDuringSetup();
-		(this as any).onsuccess = () => {
-			if (!isSyncActive() || areSyncHooksSuppressed()) return;
-			const updated = { ...obj, ..._mods } as DbPersonality;
-			cloudPersonas.pushPersona(updated).catch((err) => console.warn("Sync hook (persona update):", err));
-		};
-	});
-
-	db.personalities.hook("deleting", function (primKey) {
-		noteChangeDuringSetup();
-		(this as any).onsuccess = () => {
-			if (!isSyncActive() || areSyncHooksSuppressed()) return;
-			cloudPersonas
-				.deleteSyncedPersona(String(primKey))
-				.catch((err) => console.warn("Sync hook (persona delete):", err));
-		};
-	});
 }

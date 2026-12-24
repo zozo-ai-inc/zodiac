@@ -51,8 +51,10 @@ describe("synced chat metadata", () => {
 		expect(syncService.isSyncActive()).toBe(true);
 
 		const { listChats } = await import("../../../src/services/CloudChats.service");
-		const chats = await listChats();
 
-		expect(chats, "callers must be able to tell a failed read from an account with no chats").toBeNull();
+		await expect(
+			listChats(),
+			"callers must be able to tell a failed read from an account with no chats"
+		).rejects.toThrow("network request failed");
 	});
 });

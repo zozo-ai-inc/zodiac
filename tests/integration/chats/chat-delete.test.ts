@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { DbChat } from "../../../src/types/Chat";
 import type { Db } from "../../../src/types/Db";
 import { makeChat } from "../../fixtures/chats";
 import { messageText } from "../../../src/utils/messageContent";
 import { makeUserMessage } from "../../fixtures/messages";
 import { readStoredChat, resetIndexedDb } from "../../helpers/db";
 import { bootstrapAppDom } from "../../helpers/dom";
+import { createFakeStorage, type FakeStorage } from "../../helpers/fakeStorage";
 
 vi.mock("highlight.js", () => ({
 	default: {
@@ -70,25 +70,14 @@ vi.mock("../../../src/services/Toast.service", () => ({
 	danger: vi.fn()
 }));
 
-const syncState = vi.hoisted(() => ({ enabled: false }));
+// Where the library is: on this device, or in memory when a test puts it in the cloud.
+const cloud = vi.hoisted(() => ({ current: null as FakeStorage | null }));
 
-vi.mock("../../../src/services/Sync.service", () => ({
-	isOnlineSyncEnabled: vi.fn(() => syncState.enabled),
-	isSyncActive: vi.fn(() => syncState.enabled)
-}));
-
-// The sync boundary: the cloud's chats, in memory.
-const cloud = vi.hoisted(() => new Map<string, DbChat>());
-
-vi.mock("../../../src/services/CloudChats.service", () => ({
-	listChats: vi.fn(async () => [...cloud.values()].map((chat) => ({ ...chat, content: [] }))),
-	getChat: vi.fn(async (id: string) => (cloud.has(id) ? { ...cloud.get(id), content: [] } : null)),
-	loadMessages: vi.fn(async (id: string) => ({ messages: cloud.get(id)?.content ?? [], older: null })),
-	createChat: vi.fn(async (chat: DbChat) => {
-		cloud.set(chat.id, chat);
-		return chat.content;
-	}),
-	deleteChat: vi.fn(async (id: string) => void cloud.delete(id))
+vi.mock("../../../src/services/CloudAccount.service", () => ({ isOnlineSyncEnabled: () => cloud.current !== null }));
+vi.mock("../../../src/services/CloudStorage.service", () => ({
+	get cloudStorage() {
+		return cloud.current?.storage;
+	}
 }));
 
 vi.mock("../../../src/services/Pinning.service", () => ({
@@ -180,8 +169,7 @@ describe("chat deletion behavior", () => {
 		vi.resetModules();
 		await resetIndexedDb();
 		bootstrapChatDom();
-		syncState.enabled = false;
-		cloud.clear();
+		cloud.current = null;
 	});
 
 	afterEach(async () => {
@@ -297,7 +285,7 @@ describe("chat deletion behavior", () => {
 	});
 
 	it("deletes an unselected synced chat without changing the current synced chat", async () => {
-		syncState.enabled = true;
+		cloud.current = createFakeStorage();
 		const { db: testDb, chatsService } = await loadServices();
 		db = testDb;
 
@@ -345,7 +333,7 @@ describe("chat deletion behavior", () => {
 
 		const currentChat = await chatsService.getCurrentChat();
 
-		expect(cloud.has(syncedDeletedChatMetadata.id)).toBe(false);
+		expect(cloud.current.chats.has(syncedDeletedChatMetadata.id)).toBe(false);
 		expect(await testDb.chats.toArray()).toEqual([]);
 		expect(chatsService.getCurrentChatId()).toBe(syncedCurrentChatMetadata.id);
 		expect(currentChat).toMatchObject({
@@ -367,7 +355,7 @@ describe("chat deletion behavior", () => {
 	});
 
 	it("deletes the selected synced chat and returns to the new-chat state", async () => {
-		syncState.enabled = true;
+		cloud.current = createFakeStorage();
 		const { db: testDb, chatsService } = await loadServices();
 		db = testDb;
 
@@ -412,7 +400,7 @@ describe("chat deletion behavior", () => {
 
 		await chatsService.deleteChat(syncedSelectedChatMetadata.id);
 
-		expect(cloud.has(syncedSelectedChatMetadata.id)).toBe(false);
+		expect(cloud.current.chats.has(syncedSelectedChatMetadata.id)).toBe(false);
 		expect(await testDb.chats.toArray()).toEqual([]);
 		expect(chatsService.getCurrentChatId()).toBeNull();
 		expect(await chatsService.getCurrentChat()).toBeNull();

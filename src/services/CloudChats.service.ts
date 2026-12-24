@@ -18,6 +18,7 @@ import { ChatChangeError, type ChatChange, type DbChat } from "../types/Chat";
 import type { ChatMessage, MessagePart } from "../types/ChatMessage";
 import type { Json } from "../types/database.types";
 import type { ChatSaveRequest, EncryptedRow, MessageUpsert, PendingChatSave } from "../types/PendingSave";
+import type { LoadedPage, OlderMessages } from "../types/LibraryStorage";
 import { runExclusively } from "../utils/exclusive";
 import { convertLegacyChatContent } from "../utils/legacyMessage";
 import { hasSameContent } from "../utils/messageContent";
@@ -60,9 +61,6 @@ interface ChatState {
 	details?: DbChat;
 	iv?: string;
 }
-
-/** Where a page of messages ended; the next page has the ones before it. */
-export type OlderMessages = Pick<ChatMessage, "id" | "position">;
 
 interface Upsert {
 	message: ChatMessage;
@@ -118,7 +116,7 @@ export async function fetchChatRows(): Promise<ChatRow[]> {
 			.limit(READ_PAGE_SIZE);
 		if (rows.length > 0) query = query.gt("id", rows[rows.length - 1].id);
 		const { data, error } = await query;
-		if (error) throw new Error(`Failed to read synced chats: ${error.message}`);
+		if (error) throw new Error(`Failed to read your cloud chats: ${error.message}`);
 		if (data.length === 0) break;
 		rows.push(...data);
 	}
@@ -171,20 +169,15 @@ export async function readChatRow(row: ChatRow): Promise<DbChat> {
 	return details;
 }
 
-/** Every chat's details, or null when they could not be read, which is different from having none. */
-export async function listChats(): Promise<DbChat[] | null> {
-	try {
-		const rows = (await fetchChatRows()).filter((row) => !row.deleted);
-		const results = await Promise.allSettled(rows.map(readChatRow));
-		return results.flatMap((result) => {
-			if (result.status === "fulfilled") return result.value;
-			console.error("Failed to decrypt a synced chat", result.reason);
-			return [];
-		});
-	} catch (error) {
-		console.error("Failed to list synced chats", error);
-		return null;
-	}
+/** Every chat's details. Throws when they could not be read, which is different from having none. */
+export async function listChats(): Promise<DbChat[]> {
+	const rows = (await fetchChatRows()).filter((row) => !row.deleted);
+	const results = await Promise.allSettled(rows.map(readChatRow));
+	return results.flatMap((result) => {
+		if (result.status === "fulfilled") return result.value;
+		console.error("Failed to decrypt a synced chat", result.reason);
+		return [];
+	});
 }
 
 /** A chat's details as they are now, or null when the chat does not exist. */
@@ -292,7 +285,7 @@ async function readMessageRow(key: CryptoKey, row: MessageRow): Promise<ChatMess
 export async function loadMessages(
 	chatId: string,
 	options: { before?: OlderMessages; limit?: number; signal?: AbortSignal; requireAll?: boolean } = {}
-): Promise<{ messages: ChatMessage[]; older: OlderMessages | null }> {
+): Promise<LoadedPage> {
 	const { limit = Infinity, signal, requireAll } = options;
 	const { userId, key } = await getAccess();
 	const { format, inlineContent } = await getState(chatId);
@@ -699,7 +692,7 @@ export async function createChat(chat: DbChat, options: { keepIfFailed?: boolean
 	try {
 		const result = await save({
 			chatId: chat.id,
-			details: chat,
+			details: { ...chat, content: [] },
 			create: true,
 			upserts: chat.content.map((message) => ({ message })),
 			keepIfFailed: options.keepIfFailed
@@ -750,6 +743,8 @@ export async function deleteChat(chatId: string): Promise<void> {
 }
 
 async function deleteChatLocked(chatId: string): Promise<void> {
+	// The database would delete it without the key as well, but its media could not be found then.
+	await getAccess();
 	// The references to its media are inside its messages, so they have to be read while those exist.
 	const blobIds = await loadMessages(chatId).then(
 		({ messages }) => blobIdsOf(messages),

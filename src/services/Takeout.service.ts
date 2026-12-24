@@ -1,5 +1,5 @@
-import { TAKEOUT_SETTING_KEYS } from "../constants/Takeout";
 import type { DbChat } from "../types/Chat";
+import type { LibraryStorage } from "../types/LibraryStorage";
 import type { DbPersonality } from "../types/Personality";
 import type {
 	ParsedTakeout,
@@ -8,20 +8,14 @@ import type {
 	TakeoutDestination,
 	ImportPayload,
 	TakeoutDocument,
-	TakeoutImportPlan,
 	TakeoutSource
 } from "../types/Takeout";
 import { createTakeoutDocument, parseImportText, planTakeoutImport } from "../utils/takeout";
-import * as chatsService from "./Chats.service";
-import * as cloudChats from "./CloudChats.service";
-import { assertCloudExportReady } from "./CloudExport.service";
-import { db } from "./Db.service";
-import * as localChats from "./LocalChats.service";
-import * as loraService from "./Lora.service";
-import * as personalityService from "./Personality.service";
-import * as settingsService from "./Settings.service";
+import * as cloudAccount from "./CloudAccount.service";
+import { deviceStorage } from "./DeviceStorage.service";
+import { reloadLibrary } from "./LibraryReload.service";
+import { getStorage } from "./Storage.service";
 import * as supabaseService from "./Supabase.service";
-import * as syncService from "./Sync.service";
 
 export interface TakeoutProgress {
 	phase: "reading" | "media" | "packaging" | "validating" | "importing" | "done";
@@ -112,15 +106,6 @@ interface CommitTakeoutImportOptions {
 	onProgress?: (progress: TakeoutProgress) => void;
 }
 
-function readLocalPortableSettings(): Record<string, string> {
-	const settings: Record<string, string> = {};
-	for (const key of Object.values(TAKEOUT_SETTING_KEYS).flat()) {
-		const value = localStorage.getItem(key);
-		if (value !== null) settings[key] = value;
-	}
-	return settings;
-}
-
 function report(onProgress: ((progress: TakeoutProgress) => void) | undefined, progress: TakeoutProgress): void {
 	onProgress?.(progress);
 }
@@ -134,49 +119,38 @@ export async function buildTakeoutExport(
 	signal?.throwIfAborted();
 	if (categories.length === 0) throw new Error("Select at least one category to export.");
 
-	const source: TakeoutSource = sourceOverride ?? (syncService.isOnlineSyncEnabled() ? "cloud" : "local");
-	if (source === "cloud") assertCloudExportReady();
+	// The move to another domain takes what this browser has, wherever the account's library is.
+	const storage = sourceOverride === "local" ? deviceStorage : getStorage();
+	const source = storage.kind;
+	storage.assertReadyForExport();
 
 	report(onProgress, { phase: "reading", completed: 0, total: 1, message: `Reading ${source} data…` });
 
-	let chats: DbChat[] = [];
-	let personas: DbPersonality[] = [];
-	let settings: Record<string, string> = {};
-
-	if (source === "local") {
-		signal?.throwIfAborted();
-		if (categories.includes("chats")) chats = await localChats.getAllChatsWithMessages();
-		if (categories.includes("personas")) personas = await db.personalities.toArray();
-		settings = readLocalPortableSettings();
-	} else {
-		if (categories.includes("chats")) {
-			const metadata = await cloudChats.listChats();
-			// An export missing every chat would look complete, so a failed read fails the export.
-			if (metadata === null) throw new Error("Failed to read your cloud chats.");
-			const includeMedia = categories.includes("media");
-			for (let index = 0; index < metadata.length; index++) {
-				signal?.throwIfAborted();
-				const chat = metadata[index];
-				report(onProgress, {
-					phase: includeMedia ? "media" : "reading",
-					completed: index,
-					total: metadata.length,
-					message: `Reading chat ${index + 1} of ${metadata.length}…`
+	const chats: DbChat[] = [];
+	if (categories.includes("chats")) {
+		const listed = await storage.listChats();
+		const includeMedia = categories.includes("media");
+		for (const [index, chat] of listed.entries()) {
+			signal?.throwIfAborted();
+			report(onProgress, {
+				phase: includeMedia ? "media" : "reading",
+				completed: index,
+				total: listed.length,
+				message: `Reading chat ${index + 1} of ${listed.length}…`
+			});
+			const content = await storage
+				.loadCompleteMessages(chat.id, { media: includeMedia, signal })
+				.catch((error) => {
+					signal?.throwIfAborted();
+					const name = chat.title || chat.id;
+					throw new Error(`Failed to read complete message history for “${name}”.`, { cause: error });
 				});
-				const content = await cloudChats
-					.loadCompleteMessages(chat.id, { media: includeMedia, signal })
-					.catch((error) => {
-						signal?.throwIfAborted();
-						const name = chat.title || chat.id;
-						throw new Error(`Failed to read complete message history for “${name}”.`, { cause: error });
-					});
-				signal?.throwIfAborted();
-				chats.push({ ...chat, content });
-			}
+			signal?.throwIfAborted();
+			chats.push({ ...chat, content });
 		}
-		if (categories.includes("personas")) personas = await syncService.fetchSyncedPersonas();
-		settings = (await syncService.fetchSyncedSettingsObject()) ?? {};
 	}
+	const personas = categories.includes("personas") ? await storage.listPersonas() : [];
+	const settings = await storage.readSettings();
 
 	report(onProgress, { phase: "packaging", completed: 0, total: 1, message: "Building takeout file…" });
 	signal?.throwIfAborted();
@@ -192,9 +166,9 @@ export async function getTakeoutImportDestinations(): Promise<TakeoutImportDesti
 	const user = await supabaseService.getCurrentUser();
 	// Migration defers sync startup UI, so its preference cache may not be populated yet.
 	if (user) {
-		await syncService.fetchSyncPreferences({ throwOnError: true });
+		await cloudAccount.fetchSyncPreferences({ throwOnError: true });
 	}
-	const syncEnabled = syncService.isOnlineSyncEnabled();
+	const syncEnabled = cloudAccount.isOnlineSyncEnabled();
 	const subscription = user ? await supabaseService.getUserSubscription() : null;
 	const tier = supabaseService.getSubscriptionTier(subscription);
 	const cloudEligible = !!user && (tier === "pro" || tier === "pro_plus" || tier === "max");
@@ -207,7 +181,7 @@ export async function getTakeoutImportDestinations(): Promise<TakeoutImportDesti
 				}
 			: { available: true },
 		cloud: cloudEligible
-			? { available: true, ready: syncService.isSyncActive() }
+			? { available: true, ready: cloudAccount.isSyncActive() }
 			: {
 					available: false,
 					reason: user ? "Cloud Sync requires an eligible plan." : "Sign in to use Cloud Sync."
@@ -246,32 +220,32 @@ async function parseImportFiles(files: readonly File[]): Promise<ParsedTakeout> 
 	return { kind: "legacy", categories: [...categories], payload };
 }
 
-async function readCloudChatsForImport(importedIds: ReadonlySet<string | undefined>): Promise<DbChat[]> {
-	const metadata = await cloudChats.listChats();
-	if (metadata === null) throw new Error("Failed to read your cloud chats.");
+async function readChatsForImport(storage: LibraryStorage, importedIds: ReadonlySet<string | undefined>) {
 	const chats: DbChat[] = [];
-	for (const chat of metadata) {
-		// Metadata is enough to keep IDs unique. Only a conflict compares content, and reading the rest would
+	for (const chat of await storage.listChats()) {
+		// Details are enough to keep IDs unique. Only a conflict compares content, and reading the rest could
 		// download the user's whole media library and fail the import on any unrelated chat's problem.
 		if (!importedIds.has(chat.id)) {
 			chats.push(chat);
 			continue;
 		}
-		const content = await cloudChats.loadCompleteMessages(chat.id, { media: true }).catch((error) => {
-			throw new Error(`Failed to inspect cloud chat “${chat.title || chat.id}”.`, { cause: error });
+		const content = await storage.loadCompleteMessages(chat.id, { media: true }).catch((error) => {
+			throw new Error(`Failed to inspect chat “${chat.title || chat.id}”.`, { cause: error });
 		});
 		chats.push({ ...chat, content });
 	}
 	return chats;
 }
 
-async function assertImportDestinationReady(destination: TakeoutDestination): Promise<void> {
+/** A destination is only offered while the library is there, so it is where the library is once this returns. */
+async function getImportStorage(destination: TakeoutDestination): Promise<LibraryStorage> {
 	const destinations = await getTakeoutImportDestinations();
 	const option = destinations[destination];
 	if (!option.available) throw new Error(option.reason ?? `${destination} import is unavailable.`);
 	if (destination === "cloud" && !option.ready) {
 		throw new Error("Set up or unlock Cloud Sync before importing to it.");
 	}
+	return getStorage();
 }
 
 export async function inspectTakeoutImport(
@@ -279,17 +253,12 @@ export async function inspectTakeoutImport(
 	destination: TakeoutDestination,
 	onProgress?: (progress: TakeoutProgress) => void
 ): Promise<TakeoutImportInspection> {
-	await assertImportDestinationReady(destination);
+	const storage = await getImportStorage(destination);
 	report(onProgress, { phase: "validating", completed: 0, total: files.length, message: "Validating import…" });
 	const parsed = await parseImportFiles(files);
-	const existingChats =
-		destination === "cloud"
-			? await readCloudChatsForImport(new Set(parsed.payload.chats?.map((chat) => chat.id)))
-			: await localChats.getAllChatsWithMessages();
-	const existingPersonas =
-		destination === "cloud" ? await syncService.fetchSyncedPersonas() : await db.personalities.toArray();
-	const existingSettings =
-		destination === "cloud" ? ((await syncService.fetchSyncedSettingsObject()) ?? {}) : readLocalPortableSettings();
+	const existingChats = await readChatsForImport(storage, new Set(parsed.payload.chats?.map((chat) => chat.id)));
+	const existingPersonas = await storage.listPersonas();
+	const existingSettings = await storage.readSettings();
 	const previewPlan = planTakeoutImport({
 		payload: parsed.payload,
 		existingChats,
@@ -317,135 +286,12 @@ export async function inspectTakeoutImport(
 	};
 }
 
-function captureStoredValues(keys: string[]): Map<string, string | null> {
-	return new Map(keys.map((key) => [key, localStorage.getItem(key)]));
-}
-
-function restoreStoredValues(snapshot: Map<string, string | null>): void {
-	for (const [key, value] of snapshot) {
-		if (value === null) localStorage.removeItem(key);
-		else localStorage.setItem(key, value);
-	}
-}
-
-function applySettings(settings: Record<string, string>): void {
-	for (const [key, value] of Object.entries(settings)) localStorage.setItem(key, value);
-}
-
-async function commitLocalImport(plan: TakeoutImportPlan): Promise<void> {
-	const settingKeys = Object.keys(plan.settings);
-	const previousSettings = captureStoredValues(settingKeys);
-	try {
-		await db.transaction("rw", db.chats, db.messages, db.personalities, async () => {
-			if (plan.personas.length > 0) await db.personalities.bulkPut(plan.personas);
-			if (plan.chats.length > 0) await localChats.putChats(plan.chats);
-			applySettings(plan.settings);
-		});
-	} catch (error) {
-		restoreStoredValues(previousSettings);
-		throw error;
-	}
-
-	settingsService.loadSettings();
-	await loraService.initialize();
-	await chatsService.initialize();
-	await personalityService.reloadFromDb();
-}
-
-async function commitCloudImport(
-	plan: TakeoutImportPlan,
-	inspection: TakeoutImportInspection,
-	onProgress?: (progress: TakeoutProgress) => void
-): Promise<TakeoutImportResult> {
-	const result: TakeoutImportResult = {
-		destination: "cloud",
-		categories: inspection.categories,
-		imported: { chats: 0, messages: 0, personas: 0, attachments: 0, generatedImages: 0, settings: 0 },
-		skipped: plan.skipped,
-		failed: { chats: 0, personas: 0, settings: 0 },
-		partial: false,
-		errors: [],
-		warnings: plan.warnings
-	};
-	const total = plan.personas.length + plan.chats.length + (Object.keys(plan.settings).length > 0 ? 1 : 0);
-	let completed = 0;
-	const failedPersonaIds = new Set<string>();
-
-	for (const persona of plan.personas) {
-		const ok = await syncService.pushPersona(persona);
-		if (ok) result.imported.personas++;
-		else {
-			result.failed.personas++;
-			failedPersonaIds.add(persona.id);
-			result.errors.push(`Failed to import persona “${persona.name || persona.id}”.`);
-		}
-		report(onProgress, { phase: "importing", completed: ++completed, total, message: "Importing personas…" });
-	}
-
-	for (const chat of plan.chats) {
-		const personaReferences = new Set<string>();
-		for (const message of chat.content) {
-			if (message.personalityid) personaReferences.add(message.personalityid);
-		}
-		for (const id of chat.groupChat?.participantIds || []) personaReferences.add(id);
-		for (const id of chat.groupChat?.rpg?.turnOrder || []) personaReferences.add(id);
-		for (const id of Object.keys(chat.groupChat?.dynamic?.maxMessageGuardById || {})) personaReferences.add(id);
-		if ([...personaReferences].some((id) => failedPersonaIds.has(id))) {
-			result.failed.chats++;
-			result.errors.push(`Chat “${chat.title || chat.id}” depends on a persona that failed to import.`);
-			report(onProgress, {
-				phase: "importing",
-				completed: ++completed,
-				total,
-				message: "Skipping a chat with a failed dependency…"
-			});
-			continue;
-		}
-		const ok = await cloudChats.uploadChat(chat, { replace: true }).then(
-			() => true,
-			(error) => {
-				console.error(`Failed to import chat ${chat.id}`, error);
-				return false;
-			}
-		);
-		if (ok) {
-			result.imported.chats++;
-			const contentCounts = countImportedChatContent([chat]);
-			result.imported.messages += contentCounts.messages;
-			result.imported.attachments += contentCounts.attachments;
-			result.imported.generatedImages += contentCounts.generatedImages;
-		} else {
-			result.failed.chats++;
-			result.errors.push(`Failed to import chat “${chat.title || chat.id}”.`);
-		}
-		report(onProgress, { phase: "importing", completed: ++completed, total, message: "Importing chats…" });
-	}
-
-	if (Object.keys(plan.settings).length > 0) {
-		const mergedSettings = { ...inspection.existingSettings, ...plan.settings };
-		const ok = await syncService.pushSettings(mergedSettings);
-		if (ok) {
-			applySettings(plan.settings);
-			result.imported.settings = Object.keys(plan.settings).length;
-			settingsService.loadSettings();
-		} else {
-			result.failed.settings = Object.keys(plan.settings).length;
-			result.errors.push("Failed to import settings to Cloud Sync.");
-		}
-		completed++;
-	}
-
-	result.partial = result.failed.chats + result.failed.personas + result.failed.settings > 0;
-	await syncService.pullAll();
-	return result;
-}
-
 export async function commitTakeoutImport(
 	inspection: TakeoutImportInspection,
 	resolution: TakeoutConflictResolution,
 	options: CommitTakeoutImportOptions = {}
 ): Promise<TakeoutImportResult> {
-	await assertImportDestinationReady(inspection.destination);
+	const storage = await getImportStorage(inspection.destination);
 	const plan = planTakeoutImport({
 		payload: inspection.payload,
 		existingChats: inspection.existingChats,
@@ -455,37 +301,33 @@ export async function commitTakeoutImport(
 		createId: options.createId
 	});
 
-	if (inspection.destination === "cloud") {
-		return await commitCloudImport(plan, inspection, options.onProgress);
-	}
+	const outcome = await storage.importLibrary(plan, (completed, total, message) =>
+		report(options.onProgress, { phase: "importing", completed, total, message })
+	);
+	await reloadLibrary();
 
-	report(options.onProgress, {
-		phase: "importing",
-		completed: 0,
-		total: plan.chats.length + plan.personas.length,
-		message: "Restoring data to this browser…"
-	});
-	await commitLocalImport(plan);
-	const contentCounts = countImportedChatContent(plan.chats);
-	const result: TakeoutImportResult = {
-		destination: "local",
-		categories: inspection.categories,
-		imported: {
-			chats: plan.chats.length,
-			messages: contentCounts.messages,
-			personas: plan.personas.length,
-			attachments: contentCounts.attachments,
-			generatedImages: contentCounts.generatedImages,
-			settings: Object.keys(plan.settings).length
-		},
-		skipped: plan.skipped,
-		failed: { chats: 0, personas: 0, settings: 0 },
-		partial: false,
-		errors: [],
-		warnings: plan.warnings
+	const settingsCount = Object.keys(plan.settings).length;
+	const failed = {
+		chats: plan.chats.length - outcome.chats.length,
+		personas: plan.personas.length - outcome.personas.length,
+		settings: outcome.savedSettings ? 0 : settingsCount
 	};
 	report(options.onProgress, { phase: "done", completed: 1, total: 1, message: "Import complete." });
-	return result;
+	return {
+		destination: inspection.destination,
+		categories: inspection.categories,
+		imported: {
+			chats: outcome.chats.length,
+			personas: outcome.personas.length,
+			settings: settingsCount - failed.settings,
+			...countImportedChatContent(outcome.chats)
+		},
+		skipped: plan.skipped,
+		failed,
+		partial: failed.chats + failed.personas + failed.settings > 0,
+		errors: outcome.errors,
+		warnings: plan.warnings
+	};
 }
 
 export function downloadTakeout(takeout: TakeoutDocument, filename: string): void {

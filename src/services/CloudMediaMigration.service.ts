@@ -63,7 +63,6 @@ export async function migrateLegacySyncedMediaToBlobs(
 		throw new Error("Cloud sync is not active. Unlock sync before running migration.");
 	}
 	const chats = await cloudChats.listChats();
-	if (!chats) throw new Error("Failed to read synced chats for migration.");
 
 	let failedChats = 0;
 	for (const [index, chat] of chats.entries()) {

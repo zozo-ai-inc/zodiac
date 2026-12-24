@@ -40,32 +40,28 @@ function setUnsyncedSettings(value: boolean): void {
 	}
 }
 
-export async function fetchSyncedSettingsObject(): Promise<Record<string, string> | null> {
-	if (!isSyncActive()) return null;
-
-	const user = await getCurrentUser();
+/** The settings in the cloud, or null when there are none yet. Throws when they cannot be read. */
+export async function readSettings(): Promise<Record<string, string> | null> {
+	const user = isSyncActive() ? await getCurrentUser() : null;
 	const key = crypto.getCachedKey();
-	if (!user || !key) return null;
+	if (!user || !key) throw new Error("Cloud Sync is locked. Unlock it and try again.");
 
 	const { data, error } = await supabase
 		.from("user_synced_settings")
 		.select("encrypted_data, iv")
 		.eq("user_id", user.id)
 		.maybeSingle();
-
-	if (error || !data) return null;
-
-	try {
-		const plaintext = await crypto.decrypt(key, crypto.fromHex(data.encrypted_data), crypto.fromHex(data.iv));
-		return JSON.parse(plaintext) as Record<string, string>;
-	} catch (decryptError) {
-		console.error("fetchSyncedSettingsObject: failed to decrypt settings", decryptError);
-		return null;
-	}
+	if (error) throw new Error(`Failed to read your cloud settings: ${error.message}`);
+	if (!data) return null;
+	return JSON.parse(await crypto.decrypt(key, crypto.fromHex(data.encrypted_data), crypto.fromHex(data.iv)));
 }
 
+/** Replaces this device's settings with the ones in the cloud. Returns whether it did. */
 export async function applySyncedSettingsToLocalStorage(): Promise<boolean> {
-	const settings = await fetchSyncedSettingsObject();
+	const settings = await readSettings().catch((error) => {
+		console.error("Could not load settings from the cloud", error);
+		return null;
+	});
 	if (!settings) return false;
 
 	for (const [key, value] of Object.entries(settings)) {
@@ -167,31 +163,5 @@ async function drainQueuedSettingsPush(): Promise<void> {
 		}
 	} finally {
 		settingsPushInFlight = false;
-	}
-}
-
-/** Returns false when synced settings exist or might exist but could not be read. */
-export async function pullSettings(userId: string, key: CryptoKey): Promise<boolean> {
-	const { data, error } = await supabase
-		.from("user_synced_settings")
-		.select("encrypted_data, iv, updated_at")
-		.eq("user_id", userId)
-		.maybeSingle();
-
-	if (error) return false;
-	if (!data) return true;
-
-	try {
-		const plaintext = await crypto.decrypt(key, crypto.fromHex(data.encrypted_data), crypto.fromHex(data.iv));
-		const settings: Record<string, string> = JSON.parse(plaintext);
-
-		// Merge into localStorage (remote wins)
-		for (const [k, v] of Object.entries(settings)) {
-			localStorage.setItem(k, v);
-		}
-		return true;
-	} catch (err) {
-		console.error("pullSettings: failed to decrypt settings", err);
-		return false;
 	}
 }
