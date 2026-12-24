@@ -115,6 +115,8 @@ const ENCRYPTION_OVERHEAD_BYTES = 28;
  *  the server-side PostgREST max-rows setting (typically 1000 on hosted
  *  Supabase). Cursor-based paging handles lower server caps safely. */
 const READ_PAGE_SIZE = 500;
+/** Highest value of the integer column `message_index`. */
+const MESSAGE_INDEX_MAX = 2_147_483_647;
 let quotaToastShownAt = 0;
 let settingsPushTimer: ReturnType<typeof setTimeout> | null = null;
 let settingsPushInFlight = false;
@@ -616,13 +618,19 @@ export async function unlock(password: string, options?: { skipFlush?: boolean }
 /**
  * Disable cloud sync. Data remains on server (encrypted) but syncing stops.
  */
-export async function disableSync(options?: { keepLocalCopy?: boolean }): Promise<boolean> {
+export async function disableSync(options?: { keepLocalCopy?: boolean }): Promise<SyncActionResult> {
+	const failed: SyncActionResult = { ok: false, message: "Couldn't turn off Cloud Sync. Please try again." };
 	const user = await getCurrentUser();
-	if (!user) return false;
+	if (!user) return failed;
 
 	if (options?.keepLocalCopy) {
-		const backupOk = await restoreRemoteDataToLocalUnencrypted();
-		if (!backupOk) return false;
+		const unsaved = await restoreRemoteDataToLocalUnencrypted();
+		if (unsaved) {
+			return {
+				ok: false,
+				message: `${unsaved} couldn't be saved to this device, so Cloud Sync is still on. Please try again.`
+			};
+		}
 	} else {
 		await clearAllLocalSyncedData();
 	}
@@ -634,7 +642,7 @@ export async function disableSync(options?: { keepLocalCopy?: boolean }): Promis
 
 	if (error) {
 		console.error("Failed to disable sync:", error);
-		return false;
+		return failed;
 	}
 
 	if (syncPrefsCache) syncPrefsCache.syncEnabled = false;
@@ -642,7 +650,7 @@ export async function disableSync(options?: { keepLocalCopy?: boolean }): Promis
 	blobStore.clearCache();
 	setSyncStatus("idle");
 	dispatchAppEvent("sync-setup-complete", { enabled: false });
-	return true;
+	return { ok: true };
 }
 
 /**
@@ -693,16 +701,22 @@ export async function enableSync(password: string, options?: EnableSyncOptions):
  * Wipe all synced data on the server and reset encryption.
  * Used when the user forgets their encryption password.
  */
-export async function wipeRemoteData(options?: { keepLocalCopy?: boolean }): Promise<boolean> {
+export async function wipeRemoteData(options?: { keepLocalCopy?: boolean }): Promise<SyncActionResult> {
+	const failed: SyncActionResult = { ok: false, message: "Couldn't delete your cloud data. Please try again." };
 	try {
 		if (options?.keepLocalCopy) {
-			const backupOk = await restoreRemoteDataToLocalUnencrypted();
-			if (!backupOk) return false;
+			const unsaved = await restoreRemoteDataToLocalUnencrypted();
+			if (unsaved) {
+				return {
+					ok: false,
+					message: `${unsaved} couldn't be saved to this device, so nothing was deleted from the cloud. Please try again.`
+				};
+			}
 		} else {
 			await clearAllLocalSyncedData();
 		}
 
-		if (!(await purgeRemoteSyncData())) return false;
+		if (!(await purgeRemoteSyncData())) return failed;
 
 		if (options?.keepLocalCopy) {
 			dispatchAppEvent("sync-data-pulled", {});
@@ -713,10 +727,10 @@ export async function wipeRemoteData(options?: { keepLocalCopy?: boolean }): Pro
 		syncPrefsCache = null;
 		setSyncStatus("idle");
 		dispatchAppEvent("sync-setup-complete", { enabled: false });
-		return true;
+		return { ok: true };
 	} catch (err) {
 		console.error("Wipe failed:", err);
-		return false;
+		return failed;
 	}
 }
 
@@ -810,21 +824,46 @@ export async function materializeMessagesForPortableExport(messages: Message[]):
 	return await Promise.all(messages.map((message) => materializeMessageBlobBackedMedia(message)));
 }
 
-export async function restoreRemoteDataToLocalUnencrypted(): Promise<boolean> {
+function describeUnsavedItems(noun: string, count: number, titles: string[] = []): string {
+	const shown = titles.slice(0, 3).map((title) => `“${title}”`);
+	if (titles.length > shown.length) shown.push("…");
+	const amount = `${count} ${noun}${count === 1 ? "" : "s"}`;
+	return shown.length > 0 ? `${amount} (${shown.join(", ")})` : amount;
+}
+
+/**
+ * Saves everything in the cloud to this device, unencrypted. Returns null when the local copy is complete, otherwise
+ * what is missing from it, worded as the start of a sentence for the user. Media that no longer exists in the cloud
+ * does not count as missing, since keeping the cloud copy would not bring it back.
+ */
+async function restoreRemoteDataToLocalUnencrypted(): Promise<string | null> {
+	const everything = "Your synced data";
 	const user = await getCurrentUser();
 	const key = crypto.getCachedKey();
-	if (!user || !key) return false;
+	if (!user || !key) return everything;
 
 	try {
-		await withSyncHooksSuppressed(async () => {
-			await pullChats(user.id, key, { hydrateMessages: true, materializeMedia: true });
-			await pullPersonas(user.id, key);
-			await pullSettings(user.id, key);
+		return await withSyncHooksSuppressed(async () => {
+			const failedChats = await pullChats(user.id, key, { hydrateMessages: true, materializeMedia: true });
+			const failedPersonas = await pullPersonas(user.id, key);
+			const settingsOk = await pullSettings(user.id, key);
+
+			const unsaved: string[] = [];
+			if (!failedChats) unsaved.push("your chats");
+			else if (failedChats.count > 0) {
+				unsaved.push(describeUnsavedItems("chat", failedChats.count, failedChats.titles));
+			}
+			if (failedPersonas === null) unsaved.push("your personas");
+			else if (failedPersonas > 0) unsaved.push(describeUnsavedItems("persona", failedPersonas));
+			if (!settingsOk) unsaved.push("your settings");
+			if (unsaved.length === 0) return null;
+
+			const text = unsaved.join(" and ");
+			return text.charAt(0).toUpperCase() + text.slice(1);
 		});
-		return true;
 	} catch (error) {
 		console.error("restoreRemoteDataToLocalUnencrypted failed:", error);
-		return false;
+		return everything;
 	}
 }
 
@@ -875,7 +914,7 @@ async function fetchAllSyncedChatsPaged(userId: string): Promise<Array<{
 			console.error(
 				`fetchAllSyncedChatsPaged: cursor cannot advance (cursor=${cursorId ?? "∅"} lastId=${String(lastId)}).`
 			);
-			return rows;
+			return null;
 		}
 		cursorId = lastId;
 	}
@@ -930,7 +969,7 @@ async function fetchAllSyncedPersonasPaged(userId: string): Promise<Array<{
 			console.error(
 				`fetchAllSyncedPersonasPaged: cursor cannot advance (cursor=${cursorId ?? "∅"} lastId=${String(lastId)}).`
 			);
-			return rows;
+			return null;
 		}
 		cursorId = lastId;
 	}
@@ -2480,17 +2519,23 @@ export async function pullAll(): Promise<void> {
 	}
 }
 
+/**
+ * Returns how many chats could not be saved locally, with the titles that could still be read, or null when the chat
+ * list itself could not be read.
+ */
 async function pullChats(
 	userId: string,
 	key: CryptoKey,
 	options?: { hydrateMessages?: boolean; materializeMedia?: boolean }
-): Promise<void> {
+): Promise<{ count: number; titles: string[] } | null> {
 	const data = await fetchAllSyncedChatsPaged(userId);
 
 	if (!data) {
 		console.error("pullChats failed to read synced chats");
-		return;
+		return null;
 	}
+
+	const failed = { count: 0, titles: [] as string[] };
 
 	for (const row of data) {
 		if (row.deleted) {
@@ -2505,39 +2550,39 @@ async function pullChats(
 			continue;
 		}
 
+		let title = "";
 		try {
 			const plaintext = await crypto.decrypt(key, crypto.fromHex(row.encrypted_data), crypto.fromHex(row.iv));
 			const parsed = JSON.parse(plaintext);
 			const { chat, messageCount } = parseChatMetadata(row.id, parsed);
+			title = chat.title;
 			const existing = await db.chats.get(row.id);
 			remoteMessageCountByChatId.set(row.id, messageCount);
 
 			let content: Message[] = existing?.content ?? [];
 			if (options?.hydrateMessages) {
-				const totalCount = await getRemoteMessageCount(row.id, userId);
+				// Reads up to the highest possible index: the message count is only a guess when its query fails.
 				const remoteMessages = await fetchRemoteMessageRange({
 					userId,
 					key,
 					chatId: row.id,
 					startIndex: 0,
-					endExclusive: totalCount
+					endExclusive: MESSAGE_INDEX_MAX,
+					requireAll: true
 				});
+				if (remoteMessages === null) throw new Error("Not all messages could be read");
 
-				if (remoteMessages !== null) {
-					if (remoteMessages.length > 0) {
-						content = options?.materializeMedia
-							? await Promise.all(
-									remoteMessages.map((message) => materializeMessageBlobBackedMedia(message))
-								)
-							: remoteMessages;
-					} else if (Array.isArray(parsed?.content)) {
-						content = parsed.content as Message[];
-					} else {
-						content = [];
-					}
-					remoteMessageCountByChatId.set(row.id, content.length);
-					hydratedChats.add(row.id);
+				if (remoteMessages.length > 0) {
+					content = options?.materializeMedia
+						? await Promise.all(remoteMessages.map((message) => materializeMessageBlobBackedMedia(message)))
+						: remoteMessages;
+				} else if (Array.isArray(parsed?.content)) {
+					content = parsed.content as Message[];
+				} else {
+					content = [];
 				}
+				remoteMessageCountByChatId.set(row.id, content.length);
+				hydratedChats.add(row.id);
 			}
 
 			// Preserve current local message cache; messages hydrate on demand.
@@ -2546,14 +2591,19 @@ async function pullChats(
 				content
 			});
 
-			// If this row is still old full-chat format, compact it to metadata-only.
-			if (Array.isArray(parsed?.content)) {
+			// If this row is still old full-chat format, compact it to metadata-only. Not while saving a local copy:
+			// that row holds the only copy of its messages, and has to survive if the rest cannot be saved.
+			if (Array.isArray(parsed?.content) && !options?.hydrateMessages) {
 				await pushChat({ ...chat, content: parsed.content });
 			}
 		} catch (err) {
-			console.error(`pullChats: failed to decrypt chat ${row.id}`, err);
+			console.error(`pullChats: failed to save chat ${row.id}`, err);
+			failed.count += 1;
+			if (title) failed.titles.push(title);
 		}
 	}
+
+	return failed;
 }
 
 async function getRemoteMessageCount(
@@ -2599,8 +2649,10 @@ async function fetchRemoteMessageRange(args: {
 	startIndex: number;
 	endExclusive: number;
 	signal?: AbortSignal;
+	/** Return null when a message cannot be decrypted, instead of leaving it out. */
+	requireAll?: boolean;
 }): Promise<Message[] | null> {
-	const { userId, key, chatId, startIndex, endExclusive, signal } = args;
+	const { userId, key, chatId, startIndex, endExclusive, signal, requireAll } = args;
 	if (endExclusive <= startIndex) return [];
 
 	const allMessages: Message[] = [];
@@ -2685,6 +2737,7 @@ async function fetchRemoteMessageRange(args: {
 		});
 
 		await Promise.all(workers);
+		if (requireAll && pageMessages.includes(null)) return null;
 		allMessages.push(...pageMessages.filter((m): m is Message => m !== null));
 	}
 
@@ -2831,13 +2884,16 @@ export async function fetchAllSyncedChatMessages(
 	});
 }
 
-async function pullPersonas(userId: string, key: CryptoKey): Promise<void> {
+/** Returns how many personas could not be saved locally, or null when the list could not be read. */
+async function pullPersonas(userId: string, key: CryptoKey): Promise<number | null> {
 	const data = await fetchAllSyncedPersonasPaged(userId);
 
 	if (!data) {
 		console.error("pullPersonas failed to read synced personas");
-		return;
+		return null;
 	}
+
+	let failed = 0;
 
 	for (const row of data) {
 		if (row.deleted) {
@@ -2861,19 +2917,24 @@ async function pullPersonas(userId: string, key: CryptoKey): Promise<void> {
 			}
 			await db.personalities.put(persona);
 		} catch (err) {
-			console.error(`pullPersonas: failed to decrypt persona ${row.id}`, err);
+			console.error(`pullPersonas: failed to save persona ${row.id}`, err);
+			failed += 1;
 		}
 	}
+
+	return failed;
 }
 
-async function pullSettings(userId: string, key: CryptoKey): Promise<void> {
+/** Returns false when synced settings exist or might exist but could not be read. */
+async function pullSettings(userId: string, key: CryptoKey): Promise<boolean> {
 	const { data, error } = await supabase
 		.from("user_synced_settings")
 		.select("encrypted_data, iv, updated_at")
 		.eq("user_id", userId)
 		.maybeSingle();
 
-	if (error || !data) return;
+	if (error) return false;
+	if (!data) return true;
 
 	try {
 		const plaintext = await crypto.decrypt(key, crypto.fromHex(data.encrypted_data), crypto.fromHex(data.iv));
@@ -2883,8 +2944,10 @@ async function pullSettings(userId: string, key: CryptoKey): Promise<void> {
 		for (const [k, v] of Object.entries(settings)) {
 			localStorage.setItem(k, v);
 		}
+		return true;
 	} catch (err) {
 		console.error("pullSettings: failed to decrypt settings", err);
+		return false;
 	}
 }
 
