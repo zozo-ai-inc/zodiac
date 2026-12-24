@@ -1544,7 +1544,16 @@ export async function pushChat(chat: DbChat, messageCountOverride?: number): Pro
 	}
 }
 
-async function pushChatMessagesRange(chat: DbChat, startInclusive: number, endExclusive: number): Promise<number> {
+/**
+ * Returns how many messages failed to upload. `isUserChange: false` is for uploads the user did not cause: a failure
+ * then shows no toast about a lost change and queues no retry.
+ */
+async function pushChatMessagesRange(
+	chat: DbChat,
+	startInclusive: number,
+	endExclusive: number,
+	options: { isUserChange: boolean } = { isUserChange: true }
+): Promise<number> {
 	if (!canUpload()) return endExclusive - startInclusive;
 
 	const key = crypto.getCachedKey();
@@ -1552,6 +1561,11 @@ async function pushChatMessagesRange(chat: DbChat, startInclusive: number, endEx
 	if (!key || !user) return endExclusive - startInclusive;
 
 	let failures = 0;
+	const handleFailure = async (error: unknown) => {
+		if (!options.isUserChange) return;
+		await notifyIfSyncQuotaExceeded(error);
+		enqueue({ table: "chats", operation: "upsert", entityId: chat.id });
+	};
 	const clampedStart = Math.max(0, startInclusive);
 	const clampedEnd = Math.min(endExclusive, chat.content.length);
 
@@ -1579,9 +1593,8 @@ async function pushChatMessagesRange(chat: DbChat, startInclusive: number, endEx
 				rangeEnd,
 				JSON.stringify(error)
 			);
-			await notifyIfSyncQuotaExceeded(error);
 			failures += rows.length;
-			enqueue({ table: "chats", operation: "upsert", entityId: chat.id });
+			await handleFailure(error);
 			return false;
 		}
 
@@ -1631,13 +1644,12 @@ async function pushChatMessagesRange(chat: DbChat, startInclusive: number, endEx
 			currentBatchBytes += (rows.length > 1 ? 1 : 0) + rowBytes;
 		} catch (err) {
 			console.error("pushChatMessagesRange error (chat=%s idx=%s):", chat.id, messageIndex, err);
-			await notifyIfSyncQuotaExceeded(err);
 			// Clean up only blobs uploaded while serializing this message.
 			if (uploadedBlobIdsForMessage.length > 0) {
 				blobStore.deleteBlobsBatch(uploadedBlobIdsForMessage).catch(() => {});
 			}
 			failures += 1;
-			enqueue({ table: "chats", operation: "upsert", entityId: chat.id });
+			await handleFailure(err);
 		}
 	}
 
@@ -2556,11 +2568,18 @@ async function pullChats(
 			const parsed = JSON.parse(plaintext);
 			const { chat, messageCount } = parseChatMetadata(row.id, parsed);
 			title = chat.title;
+			// Old format: one row that holds the whole chat instead of separate message rows.
+			const singleRowMessages = Array.isArray(parsed?.content)
+				? (parsed.content as unknown[]).map(deserializeMessage)
+				: null;
 			const existing = await db.chats.get(row.id);
 			remoteMessageCountByChatId.set(row.id, messageCount);
 
 			let content: Message[] = existing?.content ?? [];
-			if (options?.hydrateMessages) {
+			if (options?.hydrateMessages && singleRowMessages) {
+				// Message rows next to an old-format row come from an unfinished conversion, so they may be incomplete.
+				content = singleRowMessages;
+			} else if (options?.hydrateMessages) {
 				// Reads up to the highest possible index: the message count is only a guess when its query fails.
 				const remoteMessages = await fetchRemoteMessageRange({
 					userId,
@@ -2572,15 +2591,9 @@ async function pullChats(
 				});
 				if (remoteMessages === null) throw new Error("Not all messages could be read");
 
-				if (remoteMessages.length > 0) {
-					content = options?.materializeMedia
-						? await Promise.all(remoteMessages.map((message) => materializeMessageBlobBackedMedia(message)))
-						: remoteMessages;
-				} else if (Array.isArray(parsed?.content)) {
-					content = parsed.content as Message[];
-				} else {
-					content = [];
-				}
+				content = options.materializeMedia
+					? await Promise.all(remoteMessages.map((message) => materializeMessageBlobBackedMedia(message)))
+					: remoteMessages;
 				remoteMessageCountByChatId.set(row.id, content.length);
 				hydratedChats.add(row.id);
 			}
@@ -2591,10 +2604,15 @@ async function pullChats(
 				content
 			});
 
-			// If this row is still old full-chat format, compact it to metadata-only. Not while saving a local copy:
-			// that row holds the only copy of its messages, and has to survive if the rest cannot be saved.
-			if (Array.isArray(parsed?.content) && !options?.hydrateMessages) {
-				await pushChat({ ...chat, content: parsed.content });
+			// Convert the old format: message rows first, because replacing the chat row removes the only other copy.
+			// Failures queue no retry, since a retry would replace that row; the next pull converts it instead.
+			// While saving a local copy the row stays as it is, in case the rest cannot be saved.
+			if (singleRowMessages && !options?.hydrateMessages) {
+				const fullChat = { ...chat, content: singleRowMessages };
+				const failures = await pushChatMessagesRange(fullChat, 0, singleRowMessages.length, {
+					isUserChange: false
+				});
+				if (failures === 0) await pushChat(fullChat);
 			}
 		} catch (err) {
 			console.error(`pullChats: failed to save chat ${row.id}`, err);
