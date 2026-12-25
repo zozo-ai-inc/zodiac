@@ -3,6 +3,8 @@ import { isSkipTurnMarker, isUserSkipTurnMarker } from "../../utils/personalityM
 import * as messageService from "../../services/Message.service";
 import * as helpers from "../../utils/helpers";
 import * as personalityService from "../../services/Personality.service";
+import { getComposer, onComposerChange, updateComposer } from "../../services/Composer.service";
+import { abortGeneration, getIsGenerating, onRepliesChange } from "../../services/Replies.service";
 import { attachmentPreviewElement } from "./AttachmentPreview.component";
 import * as toastService from "../../services/Toast.service";
 import {
@@ -16,7 +18,6 @@ import {
 import * as settingsService from "../../services/Settings.service";
 import * as chatsService from "../../services/Chats.service";
 import { getSelectedEditingModel } from "./ImageEditModelSelector.component";
-import { updateImageCreditsLabelVisibility } from "./ImageCreditsLabel.component";
 import { IMAGE_MODELS } from "../../constants/ImageModels";
 import { openCustomerPortal } from "../../services/Supabase.service";
 import type { SubscriptionTier } from "../../types/Supabase";
@@ -27,10 +28,6 @@ import {
 	truncateToCharacterLimit
 } from "../../utils/payloadLimits";
 import { dispatchAppEvent } from "../../events";
-
-interface AttachmentRemovedDetail {
-	signature: string;
-}
 
 const messageInput = document.querySelector<HTMLDivElement>("#messageInput");
 const messageBox = document.querySelector<HTMLDivElement>("#message-box");
@@ -85,11 +82,7 @@ messageBox.setAttribute("aria-label", "Message input and attachment dropzone");
 attachmentsInput.accept = SUPPORTED_ACCEPT_ATTRIBUTE;
 attachmentsInput.multiple = true;
 
-let attachmentState: File[] = Array.from(attachmentsInput.files || []);
-let isInternetSearchEnabled = false;
 let dragDepth = 0;
-let currentHistoryImagePreview: HTMLElement | null = null;
-let isImageEditingModeActive = false;
 let isComposerAllowanceBlocked = false;
 let composerAllowanceBlockTitle = "Request unavailable";
 let composerAllowanceBlockText = "This request is currently unavailable.";
@@ -403,13 +396,13 @@ function updateMessageLimitIndicator(
 }
 
 function syncComposerInteractivity(): void {
-	const canEdit = !isRpgGroupChatContext || (!isCurrentlyGenerating && isUserTurnInRpg);
+	const canEdit = !isRpgGroupChatContext || (!isCurrentlyGenerating() && isUserTurnInRpg);
 	messageInput!.contentEditable = String(canEdit);
 	messageInput!.classList.toggle("disabled", !canEdit);
 
-	const isSendActionBlocked = (isComposerAllowanceBlocked || isMessagePayloadOverLimit) && !isCurrentlyGenerating;
+	const isSendActionBlocked = (isComposerAllowanceBlocked || isMessagePayloadOverLimit) && !isCurrentlyGenerating();
 	const isSendUiDisabled =
-		isSendActionBlocked || (isRpgGroupChatContext && !isUserTurnInRpg && !isCurrentlyGenerating);
+		isSendActionBlocked || (isRpgGroupChatContext && !isUserTurnInRpg && !isCurrentlyGenerating());
 
 	sendMessageButton!.disabled = isSendActionBlocked;
 	sendMessageButton!.classList.toggle("disabled", isSendUiDisabled);
@@ -419,7 +412,7 @@ function syncComposerInteractivity(): void {
 		sendMessageButton!.title = "Message is over the character limit.";
 	} else if (isSendActionBlocked) {
 		sendMessageButton!.title = composerAllowanceBlockTitle;
-	} else if (!isCurrentlyGenerating) {
+	} else if (!isCurrentlyGenerating()) {
 		sendMessageButton!.title = "";
 	}
 }
@@ -433,7 +426,6 @@ function resetComposerContextState(): void {
 	mentionOptions = [];
 
 	closeMentionMenu();
-	clearHistoryPreview();
 	turnControlPanel?.classList.add("hidden");
 	syncComposerInteractivity();
 }
@@ -723,8 +715,10 @@ function serializeMessageInput(): string {
 }
 
 internetSearchToggle.addEventListener("click", () => {
-	isInternetSearchEnabled = !isInternetSearchEnabled;
-	internetSearchToggle.classList.toggle("btn-toggled");
+	updateComposer({ isWebSearchEnabled: !getComposer().isWebSearchEnabled });
+});
+onComposerChange(["isWebSearchEnabled"], ({ isWebSearchEnabled }) => {
+	internetSearchToggle.classList.toggle("btn-toggled", isWebSearchEnabled);
 });
 
 //enter key to send message but support shift+enter for new line on PC only
@@ -900,14 +894,7 @@ attachmentsInput.addEventListener(
 	true
 );
 
-attachmentPreview.addEventListener("attachmentremoved", (event: Event) => {
-	const detail = (event as CustomEvent<AttachmentRemovedDetail>).detail;
-	if (!detail?.signature) {
-		return;
-	}
-	attachmentState = attachmentState.filter((file) => getFileSignature(file) !== detail.signature);
-	syncAttachmentInput();
-});
+onComposerChange(["attachments"], renderAttachments);
 
 messageBox.addEventListener("dragenter", handleDragEnter);
 messageBox.addEventListener("dragover", handleDragOver);
@@ -919,15 +906,14 @@ messageInput.addEventListener("dragover", handleDragOver);
 messageInput.addEventListener("dragleave", handleDragLeave);
 messageInput.addEventListener("drop", handleDrop);
 
-//track if currently generating a response
-let isCurrentlyGenerating = false;
+function isCurrentlyGenerating(): boolean {
+	return getIsGenerating(chatsService.getCurrentChatId());
+}
 
 function syncGenerationUiForCurrentChat(): void {
-	const currentChatId = chatsService.getCurrentChatId();
-	isCurrentlyGenerating = messageService.getIsGenerating(currentChatId);
 	syncComposerInteractivity();
 
-	if (isCurrentlyGenerating) {
+	if (isCurrentlyGenerating()) {
 		sendMessageButton!.textContent = "stop";
 		sendMessageButton!.title = "Stop generating";
 		sendMessageButton!.classList.add("generating");
@@ -953,8 +939,8 @@ sendMessageButton.addEventListener(
 	() =>
 		void (async () => {
 			//if generating, abort instead of send
-			if (isCurrentlyGenerating) {
-				messageService.abortGeneration(chatsService.getCurrentChatId() ?? undefined);
+			if (isCurrentlyGenerating()) {
+				abortGeneration(chatsService.getCurrentChatId());
 				return;
 			}
 
@@ -982,13 +968,9 @@ sendMessageButton.addEventListener(
 			}
 
 			try {
-				if (roleplayActionsMenu.classList.contains("btn-toggled")) {
-					const roleplaySendRequested = new CustomEvent("roleplay-send-requested", { cancelable: true });
-					const wasHandled = !window.dispatchEvent(roleplaySendRequested);
-					if (wasHandled) {
-						return;
-					}
-				}
+				// The roleplay composer takes over the send while it is open.
+				const roleplaySendRequested = new CustomEvent("roleplay-send-requested", { cancelable: true });
+				if (!window.dispatchEvent(roleplaySendRequested)) return;
 
 				const message = serializeMessageInput();
 				const draftHtml = messageInput.innerHTML;
@@ -1010,10 +992,7 @@ sendMessageButton.addEventListener(
 );
 
 //listen for generation state changes to toggle send/stop button
-window.addEventListener("generation-state-changed", (event: any) => {
-	if (!event?.detail?.chatId) return;
-	syncGenerationUiForCurrentChat();
-});
+onRepliesChange(["generating"], syncGenerationUiForCurrentChat);
 
 //listen for round state changes to update UI dynamically
 window.addEventListener("round-state-changed", (event: any) => {
@@ -1028,32 +1007,25 @@ window.addEventListener("round-state-changed", (event: any) => {
 	if (!isUserTurn && settingsService.getSettings().rpgGroupChatsProgressAutomatically) {
 		const roundChatId = currentChatId;
 		const startNextRoundIfIdle = async () => {
-			if (isCurrentlyGenerating) return;
+			if (isCurrentlyGenerating()) return;
 			if (chatsService.getCurrentChatId() !== roundChatId) return;
 			const chat = await chatsService.getCurrentChat();
 			if (chat?.id !== roundChatId || chat.groupChat?.mode !== "rpg") return;
 			await messageService.send("");
 		};
 
-		//round-state-changed is dispatched before generation-state-changed(false),
-		//so wait for generation to finish, then kick off the next round.
-		const onGenerationState = async (e: any) => {
-			if (e?.detail?.chatId !== roundChatId || e?.detail?.isGenerating) return;
-			window.removeEventListener("generation-state-changed", onGenerationState as any);
-			try {
-				// Let the originating send() fully unwind (sendInFlight reset, etc.)
-				// before we trigger the next round.
-				window.setTimeout(() => {
-					void startNextRoundIfIdle();
-				}, 0);
-			} catch (error: any) {
-				toastService.danger({
-					title: "Error starting next round",
-					text: JSON.stringify(error?.message || error)
-				});
-			}
-		};
-		window.addEventListener("generation-state-changed", onGenerationState as any);
+		// Let the originating send() fully unwind before the next round is sent.
+		const startNextRoundSoon = () => window.setTimeout(() => void startNextRoundIfIdle(), 0);
+		// The round's state is announced just before its generation ends, unless that was stopped earlier.
+		if (!getIsGenerating(roundChatId)) {
+			startNextRoundSoon();
+			return;
+		}
+		const stopWaiting = onRepliesChange(["generating"], () => {
+			if (getIsGenerating(roundChatId)) return;
+			stopWaiting();
+			startNextRoundSoon();
+		});
 	}
 });
 
@@ -1062,7 +1034,7 @@ skipTurnBtn?.addEventListener(
 	"click",
 	() =>
 		void (async () => {
-			if (isCurrentlyGenerating) return;
+			if (isCurrentlyGenerating()) return;
 
 			try {
 				await messageService.skipRpgTurn();
@@ -1080,7 +1052,7 @@ startTurnBtn?.addEventListener(
 	"click",
 	() =>
 		void (async () => {
-			if (isCurrentlyGenerating) return;
+			if (isCurrentlyGenerating()) return;
 
 			try {
 				// send empty message to trigger AI turn (participants before user will respond)
@@ -1227,7 +1199,7 @@ window.addEventListener(
 				if (!isUserTurn && settingsService.getSettings().rpgGroupChatsProgressAutomatically) {
 					//avoid double-triggers during initial load
 					syncGenerationUiForCurrentChat();
-					if (!isCurrentlyGenerating) {
+					if (!isCurrentlyGenerating()) {
 						void messageService.send("");
 					}
 				}
@@ -1273,59 +1245,15 @@ const setupBottomBar = async () => {
 	}
 };
 
-document.querySelector<HTMLDivElement>("#personalitiesDiv")!.addEventListener(
-	"change",
-	(e: Event) =>
-		void (async () => {
-			if ((e.target as HTMLSelectElement).name === "personality") {
-				await setupBottomBar();
-			}
-		})()
-);
+personalityService.onPersonasChange(["selectedId"], () => void setupBottomBar());
+// The selected persona itself may have been edited.
+window.addEventListener("persona-list-updated", () => void setupBottomBar());
 
 updateMessageLimitIndicator();
 await setupBottomBar();
 
-// Listen for image editing toggle events
-window.addEventListener(
-	"image-editing-toggled",
-	(event: any) =>
-		void (async () => {
-			isImageEditingModeActive = event.detail.enabled;
-
-			if (!isImageEditingModeActive) {
-				// Clear history preview when editing is disabled
-				clearHistoryPreview();
-			} else {
-				// If toggled ON, enforce model-specific image limit
-				enforceImageLimitForModel();
-			}
-
-			updateImageCreditsLabelVisibility();
-		})()
-);
-
-// Listen for image generation toggle events
-window.addEventListener("image-generation-toggled", () => {
-	updateImageCreditsLabelVisibility();
-});
-
-// Listen for attachment changes
-window.addEventListener(
-	"attachment-added",
-	() =>
-		void (async () => {
-			// Hide history preview when attachments are added
-			if (isImageEditingModeActive) {
-				clearHistoryPreview();
-				enforceImageLimitForModel();
-			}
-		})()
-);
-
-// Listen for history image removal
-window.addEventListener("history-image-removed", () => {
-	currentHistoryImagePreview = null;
+onComposerChange(["imageMode"], ({ imageMode }) => {
+	if (imageMode === "editing") enforceImageLimitForModel();
 });
 
 window.addEventListener("auth-state-changed", (event: any) => {
@@ -1367,17 +1295,12 @@ window.addEventListener("attach-image-from-chat", (event: any) => {
 	addAttachments([file]);
 
 	// Toggle editing mode if requested
-	if (toggleEditing) {
-		const editButton = document.querySelector<HTMLButtonElement>("#btn-edit");
-		if (editButton && !editButton.classList.contains("btn-toggled")) {
-			editButton.click();
-		}
-	}
+	if (toggleEditing) updateComposer({ imageMode: "editing" });
 });
 
 // Listen for edit model changes (model-specific image limit)
 settingsService.onSettingsChange(["imageEditModel"], () => {
-	if (isImageEditingModeActive) {
+	if (getComposer().imageMode === "editing") {
 		enforceImageLimitForModel();
 	}
 });
@@ -1395,6 +1318,7 @@ function addAttachments(rawFiles: File[]): void {
 		return;
 	}
 
+	const { attachments, imageMode } = getComposer();
 	const files = dedupeFiles(rawFiles);
 	const duplicateNames: string[] = [];
 	const oversizedMessages: string[] = [];
@@ -1403,13 +1327,14 @@ function addAttachments(rawFiles: File[]): void {
 	const mimeMismatchMessages: string[] = [];
 	let limitReached = false;
 	const added: File[] = [];
-	const existingSignatures = new Set(attachmentState.map(getFileSignature));
-	const attachmentLimit = isImageEditingModeActive
-		? (IMAGE_MODELS.find((model) => model.id === getSelectedEditingModel())?.maxInputImages ?? MAX_ATTACHMENTS)
-		: MAX_ATTACHMENTS;
+	const existingSignatures = new Set(attachments.map(getFileSignature));
+	const attachmentLimit =
+		imageMode === "editing"
+			? (IMAGE_MODELS.find((model) => model.id === getSelectedEditingModel())?.maxInputImages ?? MAX_ATTACHMENTS)
+			: MAX_ATTACHMENTS;
 
 	for (const file of files) {
-		if (attachmentState.length + added.length >= attachmentLimit) {
+		if (attachments.length + added.length >= attachmentLimit) {
 			limitReached = true;
 			break;
 		}
@@ -1442,11 +1367,11 @@ function addAttachments(rawFiles: File[]): void {
 
 	if (added.length > 0) {
 		let finalAdded = added;
-		if (isImageEditingModeActive) {
+		if (imageMode === "editing") {
 			const editingModel = getSelectedEditingModel();
 			const maxImages = IMAGE_MODELS.find((model) => model.id === editingModel)?.maxInputImages;
 			if (maxImages) {
-				const currentImageCount = attachmentState.filter((f) => f.type.startsWith("image/")).length;
+				const currentImageCount = attachments.filter((f) => f.type.startsWith("image/")).length;
 				const newImageFiles = added.filter((f) => f.type.startsWith("image/"));
 				const slotsRemaining = maxImages - currentImageCount;
 
@@ -1463,16 +1388,10 @@ function addAttachments(rawFiles: File[]): void {
 			}
 		}
 
-		attachmentState = [...attachmentState, ...finalAdded];
-		syncAttachmentInput();
-		for (const file of finalAdded) {
-			const preview = attachmentPreviewElement(file);
-			preview.dataset.attachmentSignature = getFileSignature(file);
-			attachmentPreview!.appendChild(preview);
-		}
+		updateComposer({ attachments: [...attachments, ...finalAdded] });
 	} else {
-		// ensure FileList is in sync even if we only removed/filtered files
-		syncAttachmentInput();
+		// The picked files replaced the ones in the input, also when none of them was added.
+		renderAttachments();
 	}
 
 	if (duplicateNames.length) {
@@ -1521,8 +1440,21 @@ function addAttachments(rawFiles: File[]): void {
 	}
 }
 
-function syncAttachmentInput(): void {
-	attachmentsInput!.files = filesToFileList(attachmentState);
+function renderAttachments(): void {
+	const { attachments } = getComposer();
+	attachmentsInput!.files = filesToFileList([...attachments]);
+
+	const shown = new Map(
+		Array.from(attachmentPreview!.querySelectorAll<HTMLElement>(".attachment-container"), (preview) => [
+			preview.dataset.attachmentSignature,
+			preview
+		])
+	);
+	for (const file of attachments) {
+		const signature = getFileSignature(file);
+		if (!shown.delete(signature)) attachmentPreview!.appendChild(attachmentPreviewElement(file));
+	}
+	for (const preview of shown.values()) preview.remove();
 }
 
 function collectFilesFromClipboard(event: ClipboardEvent): File[] {
@@ -1643,30 +1575,13 @@ function getDisplayName(file: File): string {
 	return file.name?.trim() ? file.name : "Unnamed file";
 }
 
-/**
- * Updates or creates the history image preview based on current chat state
- */
-/**
- * Clears the history image preview
- */
-function clearHistoryPreview(): void {
-	// Remove tracked preview
-	if (currentHistoryImagePreview) {
-		currentHistoryImagePreview.remove();
-		currentHistoryImagePreview = null;
-	}
-
-	// Also remove any orphaned history previews that might exist in the DOM
-	const orphanedPreviews = attachmentPreview?.querySelectorAll(".history-image-preview");
-	orphanedPreviews?.forEach((preview) => preview.remove());
-}
-
 function enforceImageLimitForModel(): void {
 	const editingModel = getSelectedEditingModel();
 	const maxImages = IMAGE_MODELS.find((model) => model.id === editingModel)?.maxInputImages;
 	if (!maxImages) return;
 
-	const imageFiles = attachmentState.filter((file) => file.type.startsWith("image/"));
+	const { attachments } = getComposer();
+	const imageFiles = attachments.filter((file) => file.type.startsWith("image/"));
 	if (imageFiles.length <= maxImages) {
 		return;
 	}
@@ -1675,7 +1590,7 @@ function enforceImageLimitForModel(): void {
 	let removedImages = 0;
 	const nextAttachmentState: File[] = [];
 
-	for (const file of attachmentState) {
+	for (const file of attachments) {
 		if (!file.type.startsWith("image/")) {
 			nextAttachmentState.push(file);
 			continue;
@@ -1689,34 +1604,11 @@ function enforceImageLimitForModel(): void {
 		}
 	}
 
-	attachmentState = nextAttachmentState;
-	syncAttachmentInput();
-
-	// Rebuild attachment previews from state to avoid duplicates
-	const previews = attachmentPreview?.querySelectorAll(".attachment-container:not(.history-image-preview)");
-	previews?.forEach((preview) => preview.remove());
-
-	for (const file of attachmentState) {
-		const preview = attachmentPreviewElement(file);
-		preview.dataset.attachmentSignature = getFileSignature(file);
-		attachmentPreview!.appendChild(preview);
-	}
+	updateComposer({ attachments: nextAttachmentState });
 
 	const modelName = editingModel.charAt(0).toUpperCase() + editingModel.slice(1);
 	toastService.warn({
 		title: `${modelName} supports up to ${maxImages} image${maxImages > 1 ? "s" : ""}`,
 		text: `${removedImages} image${removedImages > 1 ? "s were" : " was"} removed.`
 	});
-}
-
-/**
- * Export function to get current history image data URI
- */
-export function getCurrentHistoryImageDataUri(): string | null {
-	if (!currentHistoryImagePreview) {
-		return null;
-	}
-
-	const img = currentHistoryImagePreview.querySelector<HTMLImageElement>(".history-image-thumbnail");
-	return img?.src || null;
 }

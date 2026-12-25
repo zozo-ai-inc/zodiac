@@ -31,3 +31,17 @@ export interface MessageDebugInfo {
 		imageEditingModel?: string;
 	};
 }
+
+export interface RepliesState {
+	/** The chats a reply is being generated in, with what stops it. */
+	generating: ReadonlyMap<string, AbortController>;
+	/** The chats a message is being sent in. A second one is refused until the first is done. */
+	sending: ReadonlySet<string>;
+}
+
+export interface ComposerState {
+	isWebSearchEnabled: boolean;
+	/** Generate or edit an image instead of asking for a reply. */
+	imageMode: "generation" | "editing" | null;
+	attachments: ReadonlyArray<File>;
+}

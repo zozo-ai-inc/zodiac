@@ -8,7 +8,9 @@
 import type { Session } from "@supabase/supabase-js";
 import type { SubscriptionTier, UserSubscription, ImageGenerationRecord } from "../types/Supabase";
 import type { User } from "../types/User";
-import type { DbChat } from "../types/Chat";
+import type { ChatsState, DbChat } from "../types/Chat";
+import type { ComposerState, RepliesState } from "../types/Message";
+import type { PersonasState } from "../types/Personality";
 import type { SettingsState } from "../types/Settings";
 
 // ================================================================================
@@ -72,14 +74,6 @@ export interface ComposerAllowanceBlockedDetail {
 	blocked: boolean;
 	title?: string;
 	text?: string;
-}
-
-// --- Generation State Events ---
-
-export interface GenerationStateChangedDetail {
-	chatId: string;
-	isGenerating: boolean;
-	anyGenerating: boolean;
 }
 
 // --- Chat Events ---
@@ -147,37 +141,11 @@ export interface OpenSettingsDetail {
 
 export type AboutMenuClosedDetail = Record<string, never>;
 
-// --- Image Mode Events ---
-
-export interface ImageGenerationToggledDetail {
-	enabled: boolean;
-}
-
-export interface ImageEditingToggledDetail {
-	enabled: boolean;
-}
+// --- Attachment Events ---
 
 export interface AttachImageFromChatDetail {
 	file: File;
 	toggleEditing: boolean;
-}
-
-// --- Attachment Events ---
-
-export interface AttachmentRemovedDetail {
-	name: string;
-	size: number;
-	type: string;
-	lastModified: number;
-	signature: string;
-}
-
-export interface AttachmentAddedDetail {
-	count: number;
-}
-
-export interface HistoryImageRemovedDetail {
-	// No detail payload
 }
 
 // --- Personality Form Events ---
@@ -277,8 +245,11 @@ export const EventNames = {
 	INSUFFICIENT_IMAGE_CREDITS: "insufficient-image-credits",
 	COMPOSER_ALLOWANCE_BLOCKED: "composer-allowance-blocked",
 
-	// Generation State
-	GENERATION_STATE_CHANGED: "generation-state-changed",
+	// App state
+	CHATS_CHANGED: "chats-changed",
+	REPLIES_CHANGED: "replies-changed",
+	COMPOSER_CHANGED: "composer-changed",
+	PERSONAS_CHANGED: "personas-changed",
 
 	// Chat
 	CHAT_LOADED: "chat-loaded",
@@ -299,15 +270,8 @@ export const EventNames = {
 	OPEN_SETTINGS: "open-settings",
 	ABOUT_MENU_CLOSED: "about-menu-closed",
 
-	// Image Mode
-	IMAGE_GENERATION_TOGGLED: "image-generation-toggled",
-	IMAGE_EDITING_TOGGLED: "image-editing-toggled",
-	ATTACH_IMAGE_FROM_CHAT: "attach-image-from-chat",
-
 	// Attachments
-	ATTACHMENT_REMOVED: "attachmentremoved",
-	ATTACHMENT_ADDED: "attachment-added",
-	HISTORY_IMAGE_REMOVED: "history-image-removed",
+	ATTACH_IMAGE_FROM_CHAT: "attach-image-from-chat",
 
 	// Personality Form (element-scoped, not window)
 	TONE_EXAMPLES_SET: "toneExamples:set",
@@ -360,8 +324,11 @@ export interface AppEventMap {
 	[EventNames.INSUFFICIENT_IMAGE_CREDITS]: InsufficientImageCreditsDetail;
 	[EventNames.COMPOSER_ALLOWANCE_BLOCKED]: ComposerAllowanceBlockedDetail;
 
-	// Generation State
-	[EventNames.GENERATION_STATE_CHANGED]: GenerationStateChangedDetail;
+	// App state
+	[EventNames.CHATS_CHANGED]: StateChangedDetail<ChatsState>;
+	[EventNames.REPLIES_CHANGED]: StateChangedDetail<RepliesState>;
+	[EventNames.COMPOSER_CHANGED]: StateChangedDetail<ComposerState>;
+	[EventNames.PERSONAS_CHANGED]: StateChangedDetail<PersonasState>;
 
 	// Chat
 	[EventNames.CHAT_LOADED]: ChatLoadedDetail;
@@ -382,15 +349,8 @@ export interface AppEventMap {
 	[EventNames.OPEN_SETTINGS]: OpenSettingsDetail;
 	[EventNames.ABOUT_MENU_CLOSED]: AboutMenuClosedDetail;
 
-	// Image Mode
-	[EventNames.IMAGE_GENERATION_TOGGLED]: ImageGenerationToggledDetail;
-	[EventNames.IMAGE_EDITING_TOGGLED]: ImageEditingToggledDetail;
-	[EventNames.ATTACH_IMAGE_FROM_CHAT]: AttachImageFromChatDetail;
-
 	// Attachments
-	[EventNames.ATTACHMENT_REMOVED]: AttachmentRemovedDetail;
-	[EventNames.ATTACHMENT_ADDED]: AttachmentAddedDetail;
-	[EventNames.HISTORY_IMAGE_REMOVED]: HistoryImageRemovedDetail;
+	[EventNames.ATTACH_IMAGE_FROM_CHAT]: AttachImageFromChatDetail;
 
 	// Personality Form
 	[EventNames.TONE_EXAMPLES_SET]: ToneExamplesSetDetail;
@@ -465,7 +425,7 @@ export function createEmptyEvent<K extends keyof AppEventMap>(
  * Dispatches a typed event on the window object.
  *
  * @example
- * dispatchAppEvent('generation-state-changed', { isGenerating: true });
+ * dispatchAppEvent('chat-loaded', { chat: null });
  */
 export function dispatchAppEvent<K extends keyof AppEventMap>(
 	name: K,
@@ -493,7 +453,7 @@ export function dispatchEmptyAppEvent<K extends keyof AppEventMap>(
  * Useful for events that bubble up from elements.
  *
  * @example
- * dispatchDocumentEvent('attachment-added', { count: 1 });
+ * dispatchDocumentEvent('open-settings', { page: 'api' });
  */
 export function dispatchDocumentEvent<K extends keyof AppEventMap>(
 	name: K,
@@ -552,8 +512,8 @@ export function onAppEvent<K extends keyof AppEventMap>(
  * Returns a cleanup function to remove the listener.
  *
  * @example
- * const cleanup = onDocumentEvent('attachment-added', (event) => {
- *     console.log(event.detail.count);
+ * const cleanup = onDocumentEvent('open-settings', (event) => {
+ *     console.log(event.detail.page);
  * });
  */
 export function onDocumentEvent<K extends keyof AppEventMap>(

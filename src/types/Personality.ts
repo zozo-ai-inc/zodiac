@@ -57,6 +57,11 @@ export interface DbPersonality extends Personality {
 	localModifications?: boolean;
 }
 
+export interface PersonasState {
+	/** The persona that answers in single chats. "-1" is the default one. */
+	selectedId: string;
+}
+
 export type PersonaSortMode = "date_added" | "last_modified" | "alphabetical";
 
 export type SyncStatus = "local" | "up-to-date" | "outdated" | "deleted";

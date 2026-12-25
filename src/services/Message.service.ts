@@ -6,8 +6,6 @@
  * - sendRpgTurn(msg?): Send user turn in RPG group chat mode
  * - skipRpgTurn(): Skip user turn in RPG group chat mode
  * - regenerate(messageId): Regenerate a response
- * - abortGeneration(): Stop current generation
- * - getIsGenerating(): Check if generation is in progress
  * - insertMessage(message): Add a message to the end of the page
  * - ensureRoundBlockUi(block, roundIndex): Ensure round block UI elements
  */
@@ -32,6 +30,17 @@ import {
 import * as settingsService from "./Settings.service";
 import * as personalityService from "./Personality.service";
 import * as chatsService from "./Chats.service";
+import { getComposer, updateComposer } from "./Composer.service";
+import {
+	endGeneration,
+	endGenerationIfCurrent,
+	endSending,
+	getIsGenerating,
+	getIsSending,
+	moveSendingToNewChat,
+	startGeneration,
+	startSending
+} from "./Replies.service";
 import * as supabaseService from "./Supabase.service";
 import * as helpers from "../utils/helpers";
 import { info, warn, danger } from "./Toast.service";
@@ -40,10 +49,6 @@ import { SUPABASE_URL, getAuthHeaders } from "./Supabase.service";
 import { generate, GenerateAbortedError, providerForModel, replySettings } from "./Generate.service";
 import { UNSIGNED_MODEL_CONTENT } from "./generate/gemini";
 import { messageElement } from "../components/dynamic/message";
-import { isImageModeActive } from "../components/static/ImageButton.component";
-import { isImageEditingActive } from "../components/static/ImageEditButton.component";
-import { clearAttachmentPreviews } from "../components/static/AttachmentPreview.component";
-import { getCurrentHistoryImageDataUri } from "../components/static/ChatInput.component";
 import {
 	hasGeminiApiKey,
 	hasOpenRouterApiKey,
@@ -88,97 +93,6 @@ import { OpenRouterFreeLimitError } from "../utils/openRouterFreeLimits";
 
 import { sendGroupChatRpg } from "./RpgGroupChat";
 import { sendGroupChatDynamic, type DynamicInputArgs } from "./DynamicGroupChat";
-
-// ================================================================================
-// GENERATION STATE
-// ================================================================================
-
-const abortControllerByChatId = new Map<string, AbortController>();
-const sendInFlightByChatId = new Map<string, boolean>();
-const NEW_CHAT_SEND_LOCK_KEY = "__new_chat__";
-
-function getAnyGenerating(): boolean {
-	return abortControllerByChatId.size > 0;
-}
-
-export function abortGeneration(chatId?: string): void {
-	const targetChatId = chatId ?? chatsService.getCurrentChatId();
-	if (!targetChatId) return;
-
-	const abortController = abortControllerByChatId.get(targetChatId);
-	if (!abortController) return;
-
-	abortController.abort();
-	abortControllerByChatId.delete(targetChatId);
-	// The aborted handler may fail to save before it can announce the end, so announce it here.
-	dispatchAppEvent("generation-state-changed", {
-		chatId: targetChatId,
-		isGenerating: false,
-		anyGenerating: getAnyGenerating()
-	});
-}
-
-export function getIsGenerating(chatId?: string | null): boolean {
-	if (!chatId) {
-		return false;
-	}
-
-	return abortControllerByChatId.has(chatId);
-}
-
-function getSendLockKey(chatId?: string | null): string {
-	return chatId || chatsService.getCurrentChatId() || NEW_CHAT_SEND_LOCK_KEY;
-}
-
-function isSendInFlight(chatId?: string | null): boolean {
-	return sendInFlightByChatId.get(getSendLockKey(chatId)) === true;
-}
-
-function setSendInFlight(value: boolean, chatId?: string | null): void {
-	const key = getSendLockKey(chatId);
-	if (value) {
-		sendInFlightByChatId.set(key, true);
-		return;
-	}
-
-	sendInFlightByChatId.delete(key);
-}
-
-function moveSendInFlight(fromChatId: string | null | undefined, toChatId: string): void {
-	const fromKey = getSendLockKey(fromChatId);
-	if (fromKey === toChatId) return;
-	if (sendInFlightByChatId.get(fromKey) !== true) return;
-
-	sendInFlightByChatId.delete(fromKey);
-	sendInFlightByChatId.set(toChatId, true);
-}
-
-function startGeneration(chatId: string): AbortController {
-	const currentAbortController = new AbortController();
-	abortControllerByChatId.set(chatId, currentAbortController);
-	dispatchAppEvent("generation-state-changed", { chatId, isGenerating: true, anyGenerating: true });
-	return currentAbortController;
-}
-
-/**
- * Ends a generation only if it is still the chat's current one, so a late cleanup cannot cut off a newer reply.
- * Send paths call this from `finally`, which covers handlers that throw before they reach their own endGeneration.
- */
-function endGenerationIfCurrent(chatId: string, abortController: AbortController): void {
-	if (abortControllerByChatId.get(chatId) === abortController) endGeneration(chatId);
-}
-
-function endGeneration(chatId?: string | null): void {
-	const targetChatId = chatId ?? chatsService.getCurrentChatId();
-	if (!targetChatId) return;
-
-	abortControllerByChatId.delete(targetChatId);
-	dispatchAppEvent("generation-state-changed", {
-		chatId: targetChatId,
-		isGenerating: false,
-		anyGenerating: getAnyGenerating()
-	});
-}
 
 // ================================================================================
 // MESSAGE DOM
@@ -325,12 +239,6 @@ export function ensureRoundBlockUi(block: HTMLDivElement, roundIndex: number): v
 // HELPERS
 // ================================================================================
 
-function getSelectedPersonalityId(): string {
-	const checked = document.querySelector<HTMLInputElement>("input[name='personality']:checked");
-	const parentId = checked?.parentElement?.id ?? "";
-	return parentId.startsWith("personality-") ? parentId.slice("personality-".length) : "-1";
-}
-
 function toFileList(files: Iterable<File>): FileList {
 	const transfer = new DataTransfer();
 	for (const file of files) transfer.items.add(file);
@@ -352,11 +260,11 @@ export function createUserMessage(text: string, files: FileList, debugInfo: Mess
 }
 
 function getPendingOriginModel(settings: ReturnType<typeof settingsService.getSettings>): string {
-	if (isImageEditingActive()) {
+	if (getComposer().imageMode === "editing") {
 		return getSelectedEditingModel();
 	}
 
-	if (isImageModeActive()) {
+	if (getComposer().imageMode === "generation") {
 		return settings.imageModel || DEFAULT_IMAGE_MODEL;
 	}
 
@@ -364,11 +272,11 @@ function getPendingOriginModel(settings: ReturnType<typeof settingsService.getSe
 }
 
 function getCurrentMessageDebugMode(): MessageDebugMode {
-	if (isImageEditingActive()) {
+	if (getComposer().imageMode === "editing") {
 		return "image_editing";
 	}
 
-	if (isImageModeActive()) {
+	if (getComposer().imageMode === "generation") {
 		return "image_generation";
 	}
 
@@ -684,8 +592,6 @@ async function createChatIfAbsent(
 
 	const id = await chatsService.addChat(title || "New Chat");
 	await chatsService.loadChat(id);
-	const chatInput = document.querySelector<HTMLInputElement>(`#chat${id}`);
-	if (chatInput) chatInput.checked = true;
 	return id;
 }
 
@@ -698,10 +604,8 @@ async function createChatIfAbsent(
  */
 export async function send(msg: string, options: SendOptions = {}): Promise<HTMLElement | undefined> {
 	const targetChatId = options.targetChatId ?? chatsService.getCurrentChatId();
-	const sendLockKey = getSendLockKey(targetChatId);
-	let releaseSendLockKey: string | null = targetChatId ?? null;
-	if (isSendInFlight(targetChatId) || getIsGenerating(targetChatId)) return;
-	setSendInFlight(true, sendLockKey);
+	if (getIsSending(targetChatId) || getIsGenerating(targetChatId)) return;
+	startSending(targetChatId);
 	let ctx: SendContext | null = null;
 
 	try {
@@ -710,7 +614,7 @@ export async function send(msg: string, options: SendOptions = {}): Promise<HTML
 
 		// Route to group chat handler if applicable
 		if (validation.isGroupChat) {
-			if (isImageModeActive() || isImageEditingActive()) {
+			if (getComposer().imageMode !== null) {
 				warn({ title: "Not supported", text: "Image mode is not supported in group chats yet." });
 				return;
 			}
@@ -742,23 +646,20 @@ export async function send(msg: string, options: SendOptions = {}): Promise<HTML
 
 		ctx = await buildSendContext(msg, validation, options);
 		if (!ctx) return;
-		releaseSendLockKey = ctx.chatId;
 
 		// Route to appropriate handler
-		if (isImageEditingActive()) {
+		if (getComposer().imageMode === "editing") {
 			return await handleImageEditing(ctx);
 		}
-		if (isImageModeActive()) {
+		if (getComposer().imageMode === "generation") {
 			return await handleImageGeneration(ctx);
 		}
 		return await handleTextChat(ctx);
 	} finally {
 		// A handler that throws while saving never reaches its own endGeneration; never leave the chat stuck.
 		if (ctx) endGenerationIfCurrent(ctx.chatId, ctx.abortController);
-		setSendInFlight(false, sendLockKey);
-		if (releaseSendLockKey) {
-			setSendInFlight(false, releaseSendLockKey);
-		}
+		endSending(targetChatId);
+		if (ctx) endSending(ctx.chatId);
 	}
 }
 
@@ -767,9 +668,8 @@ export async function send(msg: string, options: SendOptions = {}): Promise<HTML
  */
 export async function sendRpgTurn(msg?: string): Promise<HTMLElement | undefined> {
 	const currentChatId = chatsService.getCurrentChatId();
-	const sendLockKey = getSendLockKey(currentChatId);
-	if (isSendInFlight(currentChatId) || getIsGenerating(currentChatId)) return;
-	setSendInFlight(true, sendLockKey);
+	if (getIsSending(currentChatId) || getIsGenerating(currentChatId)) return;
+	startSending(currentChatId);
 
 	try {
 		const validation = await performEarlyValidation(msg || "");
@@ -791,10 +691,7 @@ export async function sendRpgTurn(msg?: string): Promise<HTMLElement | undefined
 			targetChatId: currentChatId ?? undefined
 		});
 	} finally {
-		setSendInFlight(false, sendLockKey);
-		if (currentChatId) {
-			setSendInFlight(false, currentChatId);
-		}
+		endSending(currentChatId);
 	}
 }
 
@@ -803,9 +700,8 @@ export async function sendRpgTurn(msg?: string): Promise<HTMLElement | undefined
  */
 export async function skipRpgTurn(): Promise<HTMLElement | undefined> {
 	const currentChatId = chatsService.getCurrentChatId();
-	const sendLockKey = getSendLockKey(currentChatId);
-	if (isSendInFlight(currentChatId) || getIsGenerating(currentChatId)) return;
-	setSendInFlight(true, sendLockKey);
+	if (getIsSending(currentChatId) || getIsGenerating(currentChatId)) return;
+	startSending(currentChatId);
 
 	try {
 		const validation = await performEarlyValidation("");
@@ -827,10 +723,7 @@ export async function skipRpgTurn(): Promise<HTMLElement | undefined> {
 			targetChatId: currentChatId ?? undefined
 		});
 	} finally {
-		setSendInFlight(false, sendLockKey);
-		if (currentChatId) {
-			setSendInFlight(false, currentChatId);
-		}
+		endSending(currentChatId);
 	}
 }
 
@@ -889,7 +782,7 @@ export async function regenerate(messageId: string): Promise<void> {
 		return;
 	}
 
-	const targetPersonalityId = getSelectedPersonalityId();
+	const targetPersonalityId = personalityService.getSelectedId();
 	const userIndex = messages.findLastIndex(
 		(message, position) => position <= index && message.role === "user" && !message.hidden
 	);
@@ -961,7 +854,6 @@ interface EarlyValidationSuccess {
 	settings: ReturnType<typeof settingsService.getSettings>;
 	selectedPersonalityId: string;
 	attachmentFiles: FileList;
-	historyImageDataUri: string | null;
 	isInternetSearchEnabled: boolean;
 	isPremiumEndpointPreferred: boolean;
 	isImagePremiumEndpointPreferred: boolean;
@@ -979,7 +871,6 @@ interface SendOptions {
 	targetChatId?: string;
 	selectedPersonalityId?: string;
 	attachmentFiles?: FileList;
-	historyImageDataUri?: string | null;
 }
 
 function isViewingChat(chatId: string): boolean {
@@ -1031,7 +922,7 @@ function resolveActiveImageRoute(
 	};
 	const preferEdge = shouldPreferPremiumImageEndpoint();
 
-	if (isImageEditingActive()) {
+	if (getComposer().imageMode === "editing") {
 		const editModel = IMAGE_MODELS.find((model) => model.editing && model.id === getSelectedEditingModel());
 		if (!editModel) {
 			return { resolution: { route: null, reason: "byok-not-supported" }, isEditing: true };
@@ -1039,7 +930,7 @@ function resolveActiveImageRoute(
 		return { resolution: resolveImageModelRoute(editModel, preferEdge, availability), isEditing: true };
 	}
 
-	if (isImageModeActive()) {
+	if (getComposer().imageMode === "generation") {
 		const genModel = IMAGE_MODELS.find((model) => model.generation && model.id === settings.imageModel);
 		if (!genModel) {
 			return { resolution: { route: null, reason: "byok-not-supported" }, isEditing: false };
@@ -1082,20 +973,10 @@ function warnImageRouteUnavailable(reason: ImageRouteUnavailableReason, isEditin
 
 async function performEarlyValidation(msg: string, options: SendOptions = {}): Promise<EarlyValidationResult> {
 	const settings = settingsService.getSettings();
-	const selectedPersonalityId = options.selectedPersonalityId ?? getSelectedPersonalityId();
+	const selectedPersonalityId = options.selectedPersonalityId ?? personalityService.getSelectedId();
 	const selectedPersonality = await personalityService.get(selectedPersonalityId);
-	const isInternetSearchEnabled =
-		document.querySelector<HTMLButtonElement>("#btn-internet")?.classList.contains("btn-toggled") ?? false;
-
-	const attachmentsInput = document.querySelector<HTMLInputElement>("#attachments");
-	if (!attachmentsInput) {
-		console.error("Missing #attachments input in the DOM");
-		throw new Error("Missing DOM element");
-	}
-
-	const historyImageDataUri = options.historyImageDataUri ?? getCurrentHistoryImageDataUri();
-
-	const attachmentFiles: FileList = options.attachmentFiles ?? toFileList(attachmentsInput.files ?? []);
+	const { isWebSearchEnabled: isInternetSearchEnabled, attachments } = getComposer();
+	const attachmentFiles: FileList = options.attachmentFiles ?? toFileList(attachments);
 
 	if (!selectedPersonality) {
 		return { canProceed: false };
@@ -1115,9 +996,10 @@ async function performEarlyValidation(msg: string, options: SendOptions = {}): P
 		return { canProceed: false };
 	}
 
-	const activeEditModel = isImageEditingActive()
-		? IMAGE_MODELS.find((model) => model.id === getSelectedEditingModel())
-		: undefined;
+	const activeEditModel =
+		getComposer().imageMode === "editing"
+			? IMAGE_MODELS.find((model) => model.id === getSelectedEditingModel())
+			: undefined;
 	const attachmentLimit = activeEditModel?.maxInputImages ?? MAX_ATTACHMENTS;
 	const attachmentValidation = getAttachmentValidationSummary(attachmentFiles, attachmentLimit);
 	if (attachmentValidation.tooMany) {
@@ -1140,7 +1022,7 @@ async function performEarlyValidation(msg: string, options: SendOptions = {}): P
 		});
 	}
 	const imageGenerationAvailability = await supabaseService.isImageGenerationAvailable();
-	const isImageRequest = isImageModeActive() || isImageEditingActive();
+	const isImageRequest = getComposer().imageMode !== null;
 
 	// For image requests, the selected image/edit model's provider route decides the
 	// transport (edge credits vs BYOK) and whether the request is permitted at all.
@@ -1191,18 +1073,13 @@ async function performEarlyValidation(msg: string, options: SendOptions = {}): P
 		return { canProceed: false };
 	}
 
-	if (!options.attachmentFiles) {
-		attachmentsInput.value = "";
-		attachmentsInput.files = new DataTransfer().files;
-		clearAttachmentPreviews();
-	}
+	if (!options.attachmentFiles) updateComposer({ attachments: [] });
 
 	return {
 		canProceed: true,
 		settings,
 		selectedPersonalityId,
 		attachmentFiles,
-		historyImageDataUri,
 		isInternetSearchEnabled,
 		isPremiumEndpointPreferred,
 		isImagePremiumEndpointPreferred,
@@ -1227,7 +1104,6 @@ interface SendContext {
 	history: RequestMessage[];
 	isInternetSearchEnabled: boolean;
 	attachmentFiles: FileList;
-	historyImageDataUri: string | null;
 	isPremiumEndpointPreferred: boolean;
 	isImagePremiumEndpointPreferred: boolean;
 	imageRoute?: ImageRoute;
@@ -1248,7 +1124,6 @@ async function buildSendContext(
 		settings,
 		selectedPersonalityId,
 		attachmentFiles,
-		historyImageDataUri,
 		isInternetSearchEnabled,
 		isPremiumEndpointPreferred,
 		isImagePremiumEndpointPreferred,
@@ -1292,7 +1167,7 @@ async function buildSendContext(
 		{ insert, remove }
 	);
 
-	moveSendInFlight(NEW_CHAT_SEND_LOCK_KEY, chatId);
+	moveSendingToNewChat(chatId);
 	const abortController = startGeneration(chatId);
 	// Until the context reaches send(), nothing else will end this generation if building it throws.
 	try {
@@ -1325,7 +1200,6 @@ async function buildSendContext(
 			history,
 			isInternetSearchEnabled,
 			attachmentFiles,
-			historyImageDataUri,
 			isPremiumEndpointPreferred,
 			isImagePremiumEndpointPreferred,
 			imageRoute,
@@ -1609,10 +1483,6 @@ async function handleImageEditing(ctx: SendContext): Promise<HTMLElement | undef
 			const fullDataUri = `data:${file.type};base64,${dataUri}`;
 			imagesToEdit.push(fullDataUri);
 		}
-	} else {
-		if (ctx.historyImageDataUri) {
-			imagesToEdit.push(ctx.historyImageDataUri);
-		}
 	}
 
 	if (imagesToEdit.length === 0) {
@@ -1687,12 +1557,4 @@ async function handleImageEditing(ctx: SendContext): Promise<HTMLElement | undef
 	}
 }
 
-export {
-	startGeneration,
-	endGeneration,
-	endGenerationIfCurrent,
-	createModelErrorMessage,
-	buildMessageDebugInfo,
-	buildUserMessageDebugInfo,
-	showGeminiBlockedToast
-};
+export { createModelErrorMessage, buildMessageDebugInfo, buildUserMessageDebugInfo, showGeminiBlockedToast };

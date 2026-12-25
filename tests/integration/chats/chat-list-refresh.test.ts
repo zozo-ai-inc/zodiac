@@ -105,12 +105,6 @@ vi.mock("../../../src/utils/blobResolver", () => ({
 	loadSignature: vi.fn()
 }));
 
-vi.mock("../../../src/events", () => ({
-	dispatchAppEvent: vi.fn((name: string, detail: unknown) => {
-		window.dispatchEvent(new CustomEvent(name, { detail }));
-	})
-}));
-
 function bootstrapChatDom(): void {
 	bootstrapAppDom();
 }
@@ -118,6 +112,7 @@ function bootstrapChatDom(): void {
 async function loadServices() {
 	const dbService = await import("../../../src/services/Db.service");
 	const chatsService = await import("../../../src/services/Chats.service");
+	await import("../../../src/components/static/ChatList.component");
 	return { db: dbService.db, chatsService };
 }
 
@@ -155,7 +150,6 @@ describe("chat list refresh", () => {
 
 		await chatsService.initialize();
 
-		// The open chat is read from the sidebar, so losing the highlight would also make the app forget the chat.
 		expect(chatsService.getCurrentChatId(), "the app should still know which chat is open").toBe("chat-b");
 		expect(document.querySelector<HTMLInputElement>("input[name='currentChat']:checked")?.id).toBe("chatchat-b");
 	});

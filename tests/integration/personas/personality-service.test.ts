@@ -44,10 +44,6 @@ vi.mock("../../../src/services/Toast.service", () => ({
 	warn: vi.fn()
 }));
 
-vi.mock("../../../src/events", () => ({
-	onAppEvent: vi.fn()
-}));
-
 vi.mock("../../../src/utils/helpers", () => ({
 	showElement: vi.fn()
 }));

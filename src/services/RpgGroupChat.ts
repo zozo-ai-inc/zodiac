@@ -27,6 +27,7 @@ import * as settingsService from "./Settings.service";
 import { generate, providerForModel, replySettings } from "./Generate.service";
 import * as personalityService from "./Personality.service";
 import * as chatsService from "./Chats.service";
+import { endGeneration, endGenerationIfCurrent, startGeneration } from "./Replies.service";
 import * as helpers from "../utils/helpers";
 import { getUserProfile } from "./Supabase.service";
 import { parseMarkdownToHtml } from "./Parser.service";
@@ -55,9 +56,6 @@ import { buildGroupChatHistory } from "../utils/groupChatHistory";
 import { dispatchAppEvent } from "../events";
 
 import {
-	startGeneration,
-	endGeneration,
-	endGenerationIfCurrent,
 	finalizeResponseElement,
 	insertMessage,
 	getSystemPromptText,

@@ -30,6 +30,7 @@ vi.mock("../../../src/services/Message.service", () => ({
 }));
 
 vi.mock("../../../src/services/Personality.service", () => ({
+	onPersonasChange: vi.fn(),
 	getSelected: vi.fn(async () => testState.persona)
 }));
 

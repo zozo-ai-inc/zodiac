@@ -1,5 +1,5 @@
 import * as overlayService from "./Overlay.service";
-import type { DbPersonality, Personality, PersonaSortMode, SyncInfo } from "../types/Personality";
+import type { DbPersonality, Personality, PersonasState, PersonaSortMode, SyncInfo } from "../types/Personality";
 import { v4 as uuidv4 } from "uuid";
 import {
 	getMarketplacePersonaVersion,
@@ -10,10 +10,26 @@ import { info, danger } from "./Toast.service";
 import { getStorage } from "./Storage.service";
 import { onAppEvent } from "../events";
 import * as pinningService from "./Pinning.service";
+import { createStateStore } from "../utils/stateStore";
 
+const DEFAULT_PERSONA_ID = "-1";
 const PERSONA_SORT_MODE_STORAGE_KEY = "persona-sort-mode";
 
 let currentPersonaSortMode: PersonaSortMode | undefined;
+
+const personasStore = createStateStore<PersonasState>("personas-changed", {
+	selectedId: getLastSelectedPersonalityId() ?? DEFAULT_PERSONA_ID
+});
+
+/** Calls back after another persona is selected. Returns a function that stops it. */
+export const onPersonasChange = personasStore.onChange;
+
+personasStore.onChange(["selectedId"], ({ selectedId }) => {
+	const input = document.querySelector<HTMLInputElement>(
+		`#personalitiesDiv input[data-persona-id=${JSON.stringify(selectedId)}]`
+	);
+	if (input) input.checked = true;
+});
 
 function normalizeTimestamp(value: unknown): number | undefined {
 	if (typeof value === "number" && Number.isFinite(value)) {
@@ -224,37 +240,30 @@ export async function reloadFromDb(): Promise<void> {
 		}
 	}
 
-	// After loading, restore last selected personality (if present and still existing)
-	try {
-		const lastId = getLastSelectedPersonalityId();
-		if (lastId) {
-			if (lastId === "-1") {
-				defaultPersonalityCard?.querySelector("input")?.click();
-			} else {
-				const input = document.querySelector<HTMLInputElement>(
-					`#personality-${lastId} input[name='personality']`
-				);
-				if (input) {
-					input.click();
-				}
-			}
-		} else {
-			defaultPersonalityCard?.querySelector("input")?.click();
-		}
-	} catch (e) {
-		console.warn("Failed to restore last selected personality", e);
-	}
+	// Not saved as the user's choice: a persona that is missing for now is selected again once it is back.
+	const chosenId = getLastSelectedPersonalityId() ?? getSelectedId();
+	const isListed = personalitiesArray.some((personality) => personality.id === chosenId);
+	personasStore.set({ selectedId: isListed ? chosenId : DEFAULT_PERSONA_ID });
 
 	window.dispatchEvent(new CustomEvent("persona-list-updated"));
 }
 
 export async function getSelected(): Promise<Personality | undefined> {
-	const parentId = document.querySelector("input[name='personality']:checked")?.parentElement?.id;
-	const selectedID = parentId?.startsWith("personality-") ? parentId.slice("personality-".length) : undefined;
-	if (!selectedID) {
-		return getDefault();
-	}
-	return await get(selectedID);
+	return await get(getSelectedId());
+}
+
+export function getSelectedId(): string {
+	return personasStore.get().selectedId;
+}
+
+export function select(id: string): void {
+	setLastSelectedPersonalityId(id);
+	personasStore.set({ selectedId: id });
+}
+
+/** Whether a persona can be selected. One from an old message may have been deleted since. */
+export async function isAvailable(id: string): Promise<boolean> {
+	return id === DEFAULT_PERSONA_ID || (await getAll()).some((persona) => persona.id === id);
 }
 
 export function getDefault(): Personality {
@@ -312,6 +321,7 @@ export async function remove(id: string): Promise<boolean> {
 		reportFailure("Delete failed", "Couldn't delete the persona.", error);
 		return false;
 	}
+	if (getSelectedId() === id) select(DEFAULT_PERSONA_ID);
 	await pinningService.removePersonaPin(id);
 	return true;
 }
@@ -366,6 +376,7 @@ export async function removeAll() {
 		await reloadFromDb();
 		return;
 	}
+	select(DEFAULT_PERSONA_ID);
 	await pinningService.clearPersonaPins();
 	const personalityElements = document.querySelector<HTMLDivElement>("#personalitiesDiv")!.children;
 	for (let i = personalityElements.length - 1; i >= 0; i--) {
@@ -453,9 +464,8 @@ export async function edit(id: string, personality: Personality): Promise<boolea
 	}
 
 	await reloadFromDb();
-
-	//reselect the personality if it was selected prior
-	document.querySelector(`#personality-${id}`)?.querySelector("input")?.click();
+	// The persona that was just edited is the one the user means to chat with.
+	select(id);
 	return true;
 }
 
@@ -537,15 +547,9 @@ export function generateCard(personality: Personality, id: string, syncInfo?: Sy
 				void (async () => {
 					e.preventDefault();
 					e.stopPropagation();
-					const wasSelected = !!input?.checked;
 					await pinningService.togglePersonaPinned(id);
 					updatePinButtonUi();
 					await reloadFromDb();
-					if (wasSelected) {
-						document
-							.querySelector<HTMLInputElement>(`#personality-${id} input[name='personality']`)
-							?.click();
-					}
 				})()
 		);
 	}
@@ -558,16 +562,8 @@ export function generateCard(personality: Personality, id: string, syncInfo?: Sy
 			"click",
 			() =>
 				void (async () => {
-					// Only change the card and the selection once the persona is really gone.
-					if (id && id != "-1" && !(await remove(id))) return;
-					//if the deleted personality was the selected one, fall back to the default personality
-					if (input?.checked) {
-						document
-							.querySelector<HTMLInputElement>(
-								"#personalitiesDiv .card-personality:not([id]) input[name='personality']"
-							)
-							?.click();
-					}
+					// Only take the card away once the persona is really gone.
+					if (id && id !== DEFAULT_PERSONA_ID && !(await remove(id))) return;
 					card.remove();
 				})()
 		);
@@ -598,12 +594,12 @@ export function generateCard(personality: Personality, id: string, syncInfo?: Sy
 			}
 		});
 	}
-	// Persist selection when user changes personality
 	if (input) {
+		const personaId = id || DEFAULT_PERSONA_ID;
+		input.dataset.personaId = personaId;
+		input.checked = personaId === getSelectedId();
 		input.addEventListener("change", () => {
-			if (input.checked) {
-				setLastSelectedPersonalityId(id || "-1");
-			}
+			if (input.checked) select(personaId);
 		});
 	}
 	return card;
