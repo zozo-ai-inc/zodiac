@@ -8,6 +8,7 @@
 import { dispatchAppEvent } from "../events";
 import type { DbChat } from "../types/Chat";
 import type { DbPersonality } from "../types/Personality";
+import { forEachLimited } from "../utils/forEachLimited";
 import { mergeChats } from "../utils/mergeChats";
 import { runExclusively } from "../utils/exclusive";
 import { base64Size } from "../utils/messageContent";
@@ -43,6 +44,9 @@ const ENCRYPTION_OVERHEAD_BYTES = 28;
 /** How often a library that keeps changing is copied again before giving up. */
 const MAX_COPY_ROUNDS = 10;
 
+/** How many chats are moved at a time. Each can hold all of its media in memory, so this is no higher than it helps. */
+const CHATS_AT_ONCE = 6;
+
 const MOVE_LOCK = "zodiac-library-move";
 const WRONG_PASSWORD = "Incorrect password. Please try again.";
 const STILL_ON_DEVICE = "Cloud Storage is off, and all your data is still on this device.";
@@ -67,6 +71,20 @@ async function runMove(task: () => Promise<MoveResult>): Promise<MoveResult> {
 }
 
 class AccountChangedError extends Error {}
+
+/** Runs `move` for several chats at a time and tells the user which one it is at. */
+async function moveChats<T>(chats: T[], move: (chat: T) => Promise<void>): Promise<void> {
+	let done = 0;
+	const report = () => {
+		if (done < chats.length) dispatchAppEvent("library-move-progress", { current: done + 1, total: chats.length });
+	};
+	report();
+	await forEachLimited(chats, CHATS_AT_ONCE, async (chat) => {
+		await move(chat);
+		done++;
+		report();
+	});
+}
 
 /**
  * Throws unless the library is still in the cloud and encrypted with the key in memory. Another tab or device can have
@@ -113,18 +131,30 @@ async function uploadDeviceLibrary(commit?: () => Promise<void>, onDelete?: () =
 	await localChats.convertStoredChats();
 	const library = await readDeviceLibrary();
 
-	const inCloud = new Set((await cloudChats.fetchChatRows()).filter((row) => !row.deleted).map((row) => row.id));
-	for (const { id } of library.chats) {
-		const chat = await localChats.readChat(id);
-		if (!chat) throw new LibraryChangedError();
-		if (inCloud.has(id)) await cloudChats.uploadChat(chat);
-		else await cloudChats.createChat(chat);
-	}
+	const readCloudRows = async () =>
+		new Map((await cloudChats.fetchChatRows()).filter((row) => !row.deleted).map((row) => [row.id, row]));
+	const rows = await readCloudRows();
+	await moveChats(library.chats, async (details) => {
+		const read = async () => {
+			const chat = await localChats.readChat(details.id);
+			if (!chat) throw new LibraryChangedError();
+			return chat;
+		};
+		const row = rows.get(details.id);
+		if (!row) await cloudChats.createChat(await read());
+		else {
+			const messageIds = await localChats.listMessageIds(details.id);
+			await cloudChats.uploadStoredChat(row, { details, messageIds, read });
+		}
+	});
 	const known = new Map((await cloudPersonas.listPersonas()).map((persona) => [persona.id, persona]));
 	for (const persona of library.personas) {
 		const other = known.get(persona.id);
 		if (!other || cloudPersonas.isNewer(persona, other)) await cloudPersonas.savePersona(persona);
 	}
+	// A chat that was already there may have been deleted on another device since, and is about to be deleted here.
+	const uploaded = await readCloudRows();
+	if (library.chats.some(({ id }) => !uploaded.has(id))) throw new AccountChangedError();
 	await commit?.();
 
 	// Checking and deleting in one transaction leaves no gap for something to be saved in between and lost.
@@ -470,20 +500,24 @@ function createCloudCopy(): CloudCopy {
 			return null;
 		});
 		if (!rows) return null;
-		const changed = rows.filter((row) => !row.deleted && handled.get(row.id) !== row.iv);
-		for (const row of changed) {
-			handled.set(row.id, row.iv);
+		// A chat can also move to the new message format without its row's version changing. Read from where its messages
+		// were before, it would be missing the ones that changed since.
+		const versionOf = (row: cloudChats.ChatRow) => `${row.iv} ${row.message_format}`;
+		const changed = rows.filter((row) => !row.deleted && handled.get(row.id) !== versionOf(row));
+		await moveChats(changed, async (row) => {
+			handled.set(row.id, versionOf(row));
 			failedChats.delete(row.id);
 			let title = "";
 			try {
 				const chat = await cloudChats.readChatRow(row);
 				title = chat.title;
-				await saveChat({ ...chat, content: await cloudChats.loadCompleteMessages(row.id, { media: true }) });
+				const content = await cloudChats.loadCompleteMessages(row.id, { media: true, isRowRead: true });
+				await saveChat({ ...chat, content });
 			} catch (error) {
 				console.error(`Failed to save chat ${row.id} to this device`, error);
 				failedChats.set(row.id, title);
 			}
-		}
+		});
 		const deletedIds = rows.filter((row) => row.deleted).map((row) => row.id);
 		return { count: rows.length, deletedIds, hasChanged: changed.length > 0 };
 	};

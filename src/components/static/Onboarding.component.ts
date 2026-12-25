@@ -5,7 +5,7 @@
 import { OnboardingPath, OnboardingStep } from "../../types/Onboarding";
 import type { SubscriptionPurchaseType } from "../../types/Price";
 import type { ColorTheme, ThemeMode } from "../../types/Theme";
-import { dispatchAppEvent } from "../../events";
+import { dispatchAppEvent, onAppEvent } from "../../events";
 import * as onboardingService from "../../services/Onboarding.service";
 import * as supabaseService from "../../services/Supabase.service";
 import * as cloudAccount from "../../services/CloudAccount.service";
@@ -1569,6 +1569,12 @@ function setupCloudStorageSetup(): void {
 				}
 			})()
 	);
+
+	onAppEvent("library-move-progress", ({ detail }) => {
+		if (cloudStorageContinueButton!.disabled) {
+			showCloudStorageStatus(`Moving chat ${detail.current} of ${detail.total}...`, "loading");
+		}
+	});
 
 	applyCloudStorageModeUi(onboardingCloudStorageMode);
 	updateCloudStorageInputState();

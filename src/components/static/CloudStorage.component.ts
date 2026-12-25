@@ -812,6 +812,13 @@ onAppEvent("cloud-quota-updated", (event) => {
 // Settings from the cloud replaced the ones on this device. Settings.service.ts reads the rest itself.
 onAppEvent("cloud-settings-applied", () => void reloadLoras());
 
+// Shown on whichever button started the move, which stays disabled until it is done
+onAppEvent("library-move-progress", (event) => {
+	for (const button of [btnCloudConfirm, btnCloudMoveToDevice, btnCloudMoveLeft]) {
+		if (button?.disabled) button.textContent = `Moving chat ${event.detail.current} of ${event.detail.total}…`;
+	}
+});
+
 // The library moved, or the account's cloud data was deleted
 onAppEvent(
 	"library-moved",
