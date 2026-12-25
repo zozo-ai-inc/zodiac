@@ -52,7 +52,7 @@ class ThemeService {
 
 	/**
 	 * Rehydrate theme settings from localStorage and apply them immediately.
-	 * Useful after cloud sync pulls settings into localStorage.
+	 * Useful after settings from the cloud were written to localStorage.
 	 */
 	public reloadFromStorage(): void {
 		this.currentSettings = this.loadSettings();

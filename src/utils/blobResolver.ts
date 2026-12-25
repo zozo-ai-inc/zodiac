@@ -1,5 +1,5 @@
 /**
- * Loads the parts of a message that Cloud Sync keeps in encrypted storage. Everything returned was either in the message
+ * Loads the parts of a message that Cloud Storage keeps in encrypted storage. Everything returned was either in the message
  * already or is downloaded and decrypted; BlobStore caches it, so loading something twice is cheap.
  */
 import { downloadDecryptedBlob, uint8ArrayToBase64 } from "../services/BlobStore.service";

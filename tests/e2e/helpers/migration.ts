@@ -35,7 +35,7 @@ export async function observeMigrationBeforeRedirect(page: Page): Promise<string
 // are stubbed; the entrypoint, components, storage, download, and navigation run.
 export async function serveApp(
 	page: Page,
-	options: { syncEnabled?: boolean; failPreference?: boolean; server?: string } = {}
+	options: { cloudStorageOn?: boolean; failPreference?: boolean; server?: string } = {}
 ) {
 	const requests: string[] = [];
 	await installBrowserImport(page);
@@ -48,10 +48,10 @@ export async function serveApp(
 			if (url.pathname === "/auth/v1/user") body = user;
 			if (url.pathname.endsWith("/user_sync_preferences")) {
 				body =
-					options.syncEnabled === undefined
+					options.cloudStorageOn === undefined
 						? null
 						: {
-								sync_enabled: options.syncEnabled,
+								sync_enabled: options.cloudStorageOn,
 								encryption_salt: "ab".repeat(16),
 								key_verification: "cd".repeat(16),
 								key_verification_iv: "ef".repeat(12)

@@ -582,6 +582,12 @@ function setupMessageRegeneration(messageElement: HTMLElement, messageId: string
 		console.error("Refresh button not found");
 		return;
 	}
+	const { chats, currentChatId } = chatsService.getChatsState();
+	if (chats.get(currentChatId ?? "")?.groupChat?.mode === "dynamic") {
+		// Dynamic group chats cannot regenerate.
+		refreshButton.remove();
+		return;
+	}
 
 	refreshButton.addEventListener(
 		"click",
@@ -808,7 +814,7 @@ function setupPersonaSwitching(container: HTMLElement, message: ChatMessage): vo
 
 	const handleClick = (event: Event) => {
 		event.stopPropagation();
-		attemptPersonaSwitch(String(personalityId), personaName);
+		void attemptPersonaSwitch(String(personalityId), personaName);
 	};
 
 	triggerElements.forEach((element) => {
@@ -818,9 +824,12 @@ function setupPersonaSwitching(container: HTMLElement, message: ChatMessage): vo
 	});
 }
 
-function attemptPersonaSwitch(personalityId: string, personaName: string): void {
-	const targetInput = findPersonaInput(personalityId);
-	if (!targetInput) {
+async function attemptPersonaSwitch(personalityId: string, personaName: string): Promise<void> {
+	const isAvailable = await personalityService.isAvailable(personalityId).catch((error) => {
+		console.error("Could not read the personas", error);
+		return false;
+	});
+	if (!isAvailable) {
 		toastService.warn({
 			title: "Persona unavailable",
 			text: "This persona is no longer available in your library."
@@ -828,7 +837,7 @@ function attemptPersonaSwitch(personalityId: string, personaName: string): void 
 		return;
 	}
 
-	if (targetInput.checked) {
+	if (personalityService.getSelectedId() === personalityId) {
 		toastService.info({
 			title: "Persona already active",
 			text: `${personaName} is already selected.`
@@ -836,33 +845,11 @@ function attemptPersonaSwitch(personalityId: string, personaName: string): void 
 		return;
 	}
 
-	targetInput.click();
+	personalityService.select(personalityId);
 	toastService.info({
 		title: "Persona switched",
 		text: `Now chatting as ${personaName}.`
 	});
-}
-
-function findPersonaInput(personalityId: string): HTMLInputElement | null {
-	if (personalityId && personalityId !== "-1") {
-		const existing = document.querySelector<HTMLInputElement>(
-			`#personality-${personalityId} input[name='personality']`
-		);
-		if (existing) {
-			return existing;
-		}
-	}
-
-	if (personalityId === "-1") {
-		const defaultCardInput = document
-			.querySelector<HTMLDivElement>("#personalitiesDiv")
-			?.querySelector<HTMLInputElement>("input[name='personality']");
-		if (defaultCardInput) {
-			return defaultCardInput;
-		}
-	}
-
-	return null;
 }
 
 function isScrolledToBottom(): boolean {

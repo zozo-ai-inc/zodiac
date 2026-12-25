@@ -4,6 +4,7 @@ import type { Db } from "../../../src/services/Db.service";
 import { makeChat } from "../../fixtures/chats";
 import { resetIndexedDb } from "../../helpers/db";
 import { bootstrapAppDom } from "../../helpers/dom";
+import { createFakeStorage, type FakeStorage } from "../../helpers/fakeStorage";
 
 vi.mock("highlight.js", () => ({
 	default: {
@@ -67,18 +68,15 @@ vi.mock("../../../src/services/Toast.service", () => ({
 	danger: vi.fn()
 }));
 
-// The sync boundary: tests switch cloud sync on and decide what reading synced chats returns.
-const syncState = vi.hoisted(() => ({
-	enabled: false,
-	listChats: vi.fn()
-}));
+// Where the library is: on this device, or in memory when a test puts it in the cloud.
+const cloud = vi.hoisted(() => ({ current: null as FakeStorage | null }));
 
-vi.mock("../../../src/services/Sync.service", () => ({
-	isOnlineSyncEnabled: vi.fn(() => syncState.enabled),
-	isSyncActive: vi.fn(() => syncState.enabled)
+vi.mock("../../../src/services/CloudAccount.service", () => ({ isCloudStorageOn: () => cloud.current !== null }));
+vi.mock("../../../src/services/CloudStorage.service", () => ({
+	get cloudStorage() {
+		return cloud.current?.storage;
+	}
 }));
-
-vi.mock("../../../src/services/CloudChats.service", () => ({ listChats: syncState.listChats }));
 
 vi.mock("../../../src/services/Pinning.service", () => ({
 	getPinnedChatIds: vi.fn(() => []),
@@ -107,12 +105,6 @@ vi.mock("../../../src/utils/blobResolver", () => ({
 	loadSignature: vi.fn()
 }));
 
-vi.mock("../../../src/events", () => ({
-	dispatchAppEvent: vi.fn((name: string, detail: unknown) => {
-		window.dispatchEvent(new CustomEvent(name, { detail }));
-	})
-}));
-
 function bootstrapChatDom(): void {
 	bootstrapAppDom();
 }
@@ -120,6 +112,7 @@ function bootstrapChatDom(): void {
 async function loadServices() {
 	const dbService = await import("../../../src/services/Db.service");
 	const chatsService = await import("../../../src/services/Chats.service");
+	await import("../../../src/components/static/ChatList.component");
 	return { db: dbService.db, chatsService };
 }
 
@@ -136,8 +129,7 @@ describe("chat list refresh", () => {
 		vi.resetModules();
 		await resetIndexedDb();
 		bootstrapChatDom();
-		syncState.enabled = false;
-		syncState.listChats.mockReset();
+		cloud.current = null;
 	});
 
 	afterEach(async () => {
@@ -158,26 +150,41 @@ describe("chat list refresh", () => {
 
 		await chatsService.initialize();
 
-		// The open chat is read from the sidebar, so losing the highlight would also make the app forget the chat.
 		expect(chatsService.getCurrentChatId(), "the app should still know which chat is open").toBe("chat-b");
 		expect(document.querySelector<HTMLInputElement>("input[name='currentChat']:checked")?.id).toBe("chatchat-b");
 	});
 
-	it("keeps the synced chat list when reading it from the cloud fails", async () => {
-		syncState.enabled = true;
-		syncState.listChats
-			.mockResolvedValueOnce([
-				makeChat({ id: "chat-a", title: "Alpha", content: [] }),
-				makeChat({ id: "chat-b", title: "Beta", content: [] })
-			])
-			// The read fails, for example because the device went offline before "Sync Now".
-			.mockResolvedValueOnce(null);
+	it("lets a deleted chat be used again once it is back", async () => {
+		cloud.current = createFakeStorage();
+		const { db: testDb, chatsService } = await loadServices();
+		db = testDb;
+		const chat = makeChat({ id: "chat-a", title: "Alpha", content: [] });
+		await chatsService.addChatRecord(chat);
+		await chatsService.deleteChat("chat-a");
+		// Merging two libraries removes nothing, so a chat deleted in one of them returns.
+		cloud.current.chats.set("chat-a", chat);
+		await chatsService.reload();
+
+		await chatsService.editChat("chat-a", "Renamed");
+
+		expect(cloud.current.chats.get("chat-a")?.title).toBe("Renamed");
+	});
+
+	it("keeps the cloud chat list when reading it from the cloud fails", async () => {
+		cloud.current = createFakeStorage();
+		const { storage, chats } = cloud.current;
+		chats.set("chat-a", makeChat({ id: "chat-a", title: "Alpha", content: [] }));
+		chats.set("chat-b", makeChat({ id: "chat-b", title: "Beta", content: [] }));
 		const { db: testDb, chatsService } = await loadServices();
 		db = testDb;
 		await chatsService.initialize();
 		expect(listedChatTitles().sort()).toEqual(["Alpha", "Beta"]);
 
-		await chatsService.initialize().catch(() => undefined);
+		// The device went offline, for example.
+		storage.listChats = async () => {
+			throw new Error("network request failed");
+		};
+		await expect(chatsService.initialize(), "the caller has to know that nothing was refreshed").rejects.toThrow();
 
 		expect(listedChatTitles().sort(), "a failed refresh should not empty the sidebar").toEqual(["Alpha", "Beta"]);
 	});

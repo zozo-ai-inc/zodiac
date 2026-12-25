@@ -12,6 +12,7 @@ vi.mock("../../../src/services/Message.service", () => ({
 }));
 
 vi.mock("../../../src/services/Personality.service", () => ({
+	onPersonasChange: vi.fn(),
 	getSelected: vi.fn(async () => null)
 }));
 
@@ -22,8 +23,8 @@ vi.mock("../../../src/services/Supabase.service", () => ({
 	getAuthHeaders: vi.fn(async () => ({}))
 }));
 
-vi.mock("../../../src/services/Sync.service", () => ({
-	isSyncActive: vi.fn(() => false),
+vi.mock("../../../src/services/CloudSettings.service", () => ({
+	isCloudStorageOpen: vi.fn(() => false),
 	queueSettingsPush: vi.fn()
 }));
 

@@ -2,11 +2,12 @@ import { messageText } from "../../utils/messageContent";
 import { onAppEvent } from "../../events";
 import { SETTINGS_STORAGE_KEYS } from "../../constants/SettingsStorageKeys";
 import * as chatsService from "../../services/Chats.service";
+import { getIsGenerating, onRepliesChange } from "../../services/Replies.service";
 import * as messageService from "../../services/Message.service";
 import * as personalityService from "../../services/Personality.service";
 import * as settingsService from "../../services/Settings.service";
 import * as supabaseService from "../../services/Supabase.service";
-import * as syncService from "../../services/Sync.service";
+import * as cloudSettings from "../../services/CloudSettings.service";
 import * as toastService from "../../services/Toast.service";
 import * as surfaceService from "../../services/Surface.service";
 import { confirmDialogDanger } from "../../utils/helpers";
@@ -418,7 +419,7 @@ function persistFavoriteActions(): void {
 }
 
 function queueRoleplaySettingsSync(): void {
-	syncService.queueSettingsPush({ label: "roleplay settings" });
+	cloudSettings.queueSettingsPush({ label: "roleplay settings" });
 }
 
 function discardActionState(actionIds: Iterable<string>): void {
@@ -1340,11 +1341,10 @@ window.addEventListener("roleplay-send-requested", (event) => {
 	})();
 });
 
-window.addEventListener("generation-state-changed", (event: Event) => {
+onRepliesChange(["generating"], () => {
 	void (async () => {
-		const detail = (event as CustomEvent<{ isGenerating: boolean }>).detail;
 		const wasGenerating = isGenerating;
-		isGenerating = !!detail?.isGenerating;
+		isGenerating = getIsGenerating(chatsService.getCurrentChatId());
 
 		if (composerEnabled) {
 			syncSuggestionControls();
@@ -1364,7 +1364,7 @@ onAppEvent("chat-loaded", () => {
 settingsService.onSettingsChange(["roleplaySuggestionModels", "isPremiumMode"], renderSuggestionModelOptions);
 settingsService.onSettingsChange(["roleplaySuggestionModel"], renderSelectedSuggestionModel);
 
-onAppEvent("sync-data-pulled", () => {
+onAppEvent("cloud-settings-applied", () => {
 	loadActionState();
 	renderActions();
 	updateSelectedActionsSummary();
@@ -1376,9 +1376,9 @@ onAppEvent("settings-loaded-from-storage", () => {
 	updateSelectedActionsSummary();
 });
 
-document.querySelector<HTMLDivElement>("#personalitiesDiv")?.addEventListener("change", () => {
-	void refreshComposerAvailability();
-});
+personalityService.onPersonasChange(["selectedId"], () => void refreshComposerAvailability());
+// The selected persona itself may have been edited.
+window.addEventListener("persona-list-updated", () => void refreshComposerAvailability());
 
 ensuredRoleplaySuggestionModelSelect.addEventListener("change", () => {
 	settingsService.updateSettings({ roleplaySuggestionModel: ensuredRoleplaySuggestionModelSelect.value });

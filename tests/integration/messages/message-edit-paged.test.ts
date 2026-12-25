@@ -73,11 +73,6 @@ vi.mock("../../../src/services/Toast.service", () => ({
 	danger: vi.fn()
 }));
 
-vi.mock("../../../src/services/Sync.service", () => ({
-	isOnlineSyncEnabled: vi.fn(() => false),
-	isSyncActive: vi.fn(() => false)
-}));
-
 vi.mock("../../../src/services/Pinning.service", () => ({
 	getPinnedChatIds: vi.fn(() => []),
 	isChatPinned: vi.fn(() => false),
@@ -105,12 +100,6 @@ vi.mock("../../../src/utils/blobResolver", () => ({
 	loadSignature: vi.fn()
 }));
 
-vi.mock("../../../src/events", () => ({
-	dispatchAppEvent: vi.fn((name: string, detail: unknown) => {
-		window.dispatchEvent(new CustomEvent(name, { detail }));
-	})
-}));
-
 /** Message n has a fixed id, so elements can be found by it. */
 const idOf = (index: number | string) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
 
@@ -130,6 +119,7 @@ function makeLongChatMessageContent(total: number): ReturnType<typeof makeUserMe
 async function loadServices() {
 	const dbService = await import("../../../src/services/Db.service");
 	const chatsService = await import("../../../src/services/Chats.service");
+	await import("../../../src/components/static/ChatList.component");
 
 	return {
 		db: dbService.db,

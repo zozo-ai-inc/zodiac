@@ -43,6 +43,7 @@ type MockSettings = {
 
 const testState = vi.hoisted(() => ({
 	personas: new Map<string, Personality>(),
+	selectedPersonaId: "-1",
 	replies: [] as MockReply[],
 	settings: {
 		geminiApiKey: "",
@@ -94,7 +95,8 @@ vi.mock("../../../src/services/Personality.service", () => ({
 		id,
 		...(testState.personas.get(id) ?? defaultPersona)
 	})),
-	getDefault: vi.fn(() => defaultPersona)
+	getDefault: vi.fn(() => defaultPersona),
+	getSelectedId: vi.fn(() => testState.selectedPersonaId)
 }));
 
 vi.mock("../../../src/services/Supabase.service", () => ({
@@ -106,11 +108,6 @@ vi.mock("../../../src/services/Supabase.service", () => ({
 	isImageGenerationAvailable: vi.fn(async () => ({ type: "none" })),
 	getUserProfile: vi.fn(async () => ({ preferredName: "Tester" })),
 	refreshImageGenerationRecord: vi.fn()
-}));
-
-vi.mock("../../../src/services/Sync.service", () => ({
-	isOnlineSyncEnabled: vi.fn(() => false),
-	isSyncActive: vi.fn(() => false)
 }));
 
 vi.mock("../../../src/services/Toast.service", () => ({
@@ -150,22 +147,6 @@ vi.mock("../../../src/services/Lora.service", () => ({
 	getLoraState: vi.fn(() => [])
 }));
 
-vi.mock("../../../src/components/static/ImageButton.component", () => ({
-	isImageModeActive: vi.fn(() => false)
-}));
-
-vi.mock("../../../src/components/static/ImageEditButton.component", () => ({
-	isImageEditingActive: vi.fn(() => false)
-}));
-
-vi.mock("../../../src/components/static/AttachmentPreview.component", () => ({
-	clearAttachmentPreviews: vi.fn()
-}));
-
-vi.mock("../../../src/components/static/ChatInput.component", () => ({
-	getCurrentHistoryImageDataUri: vi.fn(() => null)
-}));
-
 vi.mock("../../../src/components/static/ApiKeyInput.component", () => ({
 	hasGeminiApiKey: vi.fn(() => false),
 	hasOpenRouterApiKey: vi.fn(() => false),
@@ -202,16 +183,6 @@ vi.mock("../../../src/utils/mentions", () => ({
 		const matches = Array.from(text.matchAll(/@([A-Za-z0-9_-]+)/g)).map((match) => match[1]);
 		return matches.filter((id) => participants.includes(id));
 	})
-}));
-
-vi.mock("../../../src/events", () => ({
-	dispatchAppEvent: vi.fn((name: string, detail: unknown) => {
-		window.dispatchEvent(new CustomEvent(name, { detail }));
-	}),
-	dispatchEmptyAppEvent: vi.fn((name: string) => {
-		window.dispatchEvent(new CustomEvent(name));
-	}),
-	onAppEvent: vi.fn()
 }));
 
 function bootstrapMessagingDom(): void {
@@ -253,28 +224,19 @@ function seedMockPersonas(personas: Array<{ id: string; persona: Partial<Persona
 	}
 }
 
-function selectPersonality(personalityId: string): void {
-	const card = document.createElement("label");
-	card.id = `personality-${personalityId}`;
-
-	const input = document.createElement("input");
-	input.type = "radio";
-	input.name = "personality";
-	input.checked = true;
-
-	card.append(input);
-	document.body.append(card);
-}
-
 async function loadServices() {
 	const dbService = await import("../../../src/services/Db.service");
 	const chatsService = await import("../../../src/services/Chats.service");
 	const messageService = await import("../../../src/services/Message.service");
+	const repliesService = await import("../../../src/services/Replies.service");
+	// The sidebar list, where the tests open their chats.
+	await import("../../../src/components/static/ChatList.component");
 
 	return {
 		db: dbService.db,
 		chatsService,
-		messageService
+		messageService,
+		repliesService
 	};
 }
 
@@ -324,20 +286,12 @@ describe("Message send lifecycle", () => {
 		vi.resetModules();
 		await resetIndexedDb();
 		bootstrapMessagingDom();
-		const attachmentsInput = document.querySelector<HTMLInputElement>("#attachments");
-		if (!attachmentsInput) {
-			throw new Error("Missing attachments input in test DOM");
-		}
-		Object.defineProperty(attachmentsInput, "files", {
-			value: makeEmptyFileList(),
-			writable: true,
-			configurable: true
-		});
 		Object.defineProperty(globalThis, "DataTransfer", {
 			value: MockDataTransfer,
 			configurable: true
 		});
 		testState.personas.clear();
+		testState.selectedPersonaId = "-1";
 		testState.replies.length = 0;
 		testState.settings.model = "openai/gpt-5.4";
 		testState.settings.streamResponses = false;
@@ -369,7 +323,7 @@ describe("Message send lifecycle", () => {
 
 		queueReply("Mocked assistant reply", "Mocked thinking");
 
-		const { db: testDb, chatsService, messageService } = await loadServices();
+		const { db: testDb, chatsService, messageService, repliesService } = await loadServices();
 		db = testDb;
 
 		const chatId = await createAndLoadChat({
@@ -408,7 +362,7 @@ describe("Message send lifecycle", () => {
 		const visibleCurrentMessages = (currentChat?.content ?? []).filter((message) => !message.hidden);
 		expect(currentChat?.id).toBe(chatId);
 		expect(visibleCurrentMessages.map((message) => message.role)).toEqual(["user", "assistant"]);
-		expect(messageService.getIsGenerating(chatId)).toBe(false);
+		expect(repliesService.getIsGenerating(chatId)).toBe(false);
 
 		const visibleDomMessages = getVisibleMessageElements();
 		expect(visibleDomMessages).toHaveLength(2);
@@ -478,7 +432,7 @@ describe("Message send lifecycle", () => {
 			}
 		]);
 
-		const { db: testDb, chatsService, messageService } = await loadServices();
+		const { db: testDb, chatsService, messageService, repliesService } = await loadServices();
 		db = testDb;
 		const supabaseService = await import("../../../src/services/Supabase.service");
 		const toastService = await import("../../../src/services/Toast.service");
@@ -524,7 +478,7 @@ describe("Message send lifecycle", () => {
 		const persistedChat = await readStoredChat(testDb, chatId);
 		expect(persistedChat?.content ?? []).toHaveLength(0);
 		expect(getVisibleMessageElements()).toHaveLength(0);
-		expect(messageService.getIsGenerating(chatId)).toBe(false);
+		expect(repliesService.getIsGenerating(chatId)).toBe(false);
 	});
 
 	it("blocks image generation and warns when out of image credits while preferring credits", async () => {
@@ -550,10 +504,8 @@ describe("Message send lifecycle", () => {
 			chat: makeChat({ id: "chat-no-credits", title: "No Credits Chat", content: [] })
 		});
 
-		const imageButton = await import("../../../src/components/static/ImageButton.component");
-		const imageEditButton = await import("../../../src/components/static/ImageEditButton.component");
-		vi.mocked(imageButton.isImageModeActive).mockReturnValue(true);
-		vi.mocked(imageEditButton.isImageEditingActive).mockReturnValue(false);
+		const composerService = await import("../../../src/services/Composer.service");
+		composerService.updateComposer({ imageMode: "generation" });
 
 		const supabaseService = await import("../../../src/services/Supabase.service");
 		// Prefer image credits (default) but the account has none (type "google_only").
@@ -614,10 +566,8 @@ describe("Message send lifecycle", () => {
 			})
 		});
 
-		const imageButton = await import("../../../src/components/static/ImageButton.component");
-		const imageEditButton = await import("../../../src/components/static/ImageEditButton.component");
-		vi.mocked(imageButton.isImageModeActive).mockReturnValue(true);
-		vi.mocked(imageEditButton.isImageEditingActive).mockReturnValue(false);
+		const composerService = await import("../../../src/services/Composer.service");
+		composerService.updateComposer({ imageMode: "generation" });
 
 		const supabaseService = await import("../../../src/services/Supabase.service");
 		vi.mocked(supabaseService.isImageGenerationAvailable).mockResolvedValue({
@@ -688,12 +638,10 @@ describe("Message send lifecycle", () => {
 			chat: makeChat({ id: "chat-openrouter-image", title: "OpenRouter Image Chat", content: [] })
 		});
 
-		const imageButton = await import("../../../src/components/static/ImageButton.component");
-		const imageEditButton = await import("../../../src/components/static/ImageEditButton.component");
+		const composerService = await import("../../../src/services/Composer.service");
 		const apiKeyInput = await import("../../../src/components/static/ApiKeyInput.component");
 		const supabaseService = await import("../../../src/services/Supabase.service");
-		vi.mocked(imageButton.isImageModeActive).mockReturnValue(true);
-		vi.mocked(imageEditButton.isImageEditingActive).mockReturnValue(false);
+		composerService.updateComposer({ imageMode: "generation" });
 		vi.mocked(apiKeyInput.shouldPreferPremiumImageEndpoint).mockReturnValue(false);
 		vi.mocked(apiKeyInput.hasOpenRouterApiKey).mockReturnValue(true);
 		vi.mocked(supabaseService.isImageGenerationAvailable).mockResolvedValue({ enabled: true, type: "google_only" });
@@ -731,12 +679,10 @@ describe("Message send lifecycle", () => {
 			chat: makeChat({ id: "chat-google-image", title: "Google Image Chat", content: [] })
 		});
 
-		const imageButton = await import("../../../src/components/static/ImageButton.component");
-		const imageEditButton = await import("../../../src/components/static/ImageEditButton.component");
+		const composerService = await import("../../../src/services/Composer.service");
 		const apiKeyInput = await import("../../../src/components/static/ApiKeyInput.component");
 		const supabaseService = await import("../../../src/services/Supabase.service");
-		vi.mocked(imageButton.isImageModeActive).mockReturnValue(true);
-		vi.mocked(imageEditButton.isImageEditingActive).mockReturnValue(false);
+		composerService.updateComposer({ imageMode: "generation" });
 		vi.mocked(apiKeyInput.shouldPreferPremiumImageEndpoint).mockReturnValue(false);
 		vi.mocked(apiKeyInput.hasGeminiApiKey).mockReturnValue(true);
 		vi.mocked(supabaseService.isImageGenerationAvailable).mockResolvedValue({ enabled: true, type: "google_only" });
@@ -778,7 +724,7 @@ describe("Message send lifecycle", () => {
 		queueReply('{"kind":"reply","text":"Alpha takes the lead."}');
 		queueReply('{"kind":"reply","text":"Beta follows up."}');
 
-		const { db: testDb, chatsService, messageService } = await loadServices();
+		const { db: testDb, chatsService, messageService, repliesService } = await loadServices();
 		db = testDb;
 
 		const groupChat: GroupChatConfig = {
@@ -824,7 +770,7 @@ describe("Message send lifecycle", () => {
 
 		const currentChat = await chatsService.getCurrentChat();
 		expect(currentChat?.groupChat?.mode).toBe("rpg");
-		expect(messageService.getIsGenerating(chatId)).toBe(false);
+		expect(repliesService.getIsGenerating(chatId)).toBe(false);
 
 		const roundBlock = document.querySelector<HTMLElement>(".round-block[data-round-index='1']");
 		expect(roundBlock).not.toBeNull();
@@ -863,7 +809,7 @@ describe("Message send lifecycle", () => {
 
 		queueReply("Dynamic Alpha replies to the ping.");
 
-		const { db: testDb, chatsService, messageService } = await loadServices();
+		const { db: testDb, chatsService, repliesService } = await loadServices();
 		db = testDb;
 		const dynamicGroupChatService = await import("../../../src/services/DynamicGroupChat");
 
@@ -925,7 +871,7 @@ describe("Message send lifecycle", () => {
 		const currentChat = await chatsService.getCurrentChat();
 		expect(currentChat?.groupChat?.mode).toBe("dynamic");
 		expect(chatsService.getCurrentChatId()).toBe(chatId);
-		expect(messageService.getIsGenerating(chatId)).toBe(false);
+		expect(repliesService.getIsGenerating(chatId)).toBe(false);
 
 		await waitForCondition(
 			async () => getVisibleMessageElements().length === 2,
@@ -947,7 +893,7 @@ describe("Message send lifecycle", () => {
 
 		testState.settings.streamResponses = true;
 
-		const { db: testDb, chatsService, messageService } = await loadServices();
+		const { db: testDb, chatsService, messageService, repliesService } = await loadServices();
 		db = testDb;
 
 		const chatId = await createAndLoadChat({
@@ -963,7 +909,7 @@ describe("Message send lifecycle", () => {
 		vi.mocked(generate).mockImplementationOnce(async ({ onUpdate }) => {
 			const partial = makeReply({ text: "Partial assistant reply", thinking: "Partial thinking trace" });
 			await onUpdate?.(partial);
-			messageService.abortGeneration(chatId);
+			repliesService.abortGeneration(chatId);
 			throw new GenerateAbortedError(partial);
 		});
 
@@ -1002,7 +948,7 @@ describe("Message send lifecycle", () => {
 				{ type: "text", text: "Partial assistant reply" }
 			]
 		});
-		expect(messageService.getIsGenerating(chatId)).toBe(false);
+		expect(repliesService.getIsGenerating(chatId)).toBe(false);
 
 		await waitForCondition(
 			async () => getVisibleMessageElements().length === 2,
@@ -1025,11 +971,11 @@ describe("Message send lifecycle", () => {
 				}
 			}
 		]);
-		selectPersonality("persona-regen");
+		testState.selectedPersonaId = "persona-regen";
 
 		queueReply("Regenerated second reply", "Regenerated thinking");
 
-		const { db: testDb, chatsService, messageService } = await loadServices();
+		const { db: testDb, chatsService, messageService, repliesService } = await loadServices();
 		db = testDb;
 
 		const chatId = await createAndLoadChat({
@@ -1099,7 +1045,7 @@ describe("Message send lifecycle", () => {
 		).toEqual(["First prompt", "First reply", "Second prompt", "Regenerated second reply"]);
 		expect((currentChat?.content ?? []).some((message) => messageText(message) === "Third prompt")).toBe(false);
 		expect((currentChat?.content ?? []).some((message) => messageText(message) === "Third reply")).toBe(false);
-		expect(messageService.getIsGenerating(chatId)).toBe(false);
+		expect(repliesService.getIsGenerating(chatId)).toBe(false);
 
 		await waitForCondition(
 			async () => getVisibleMessageElements().length === 4,
@@ -1132,11 +1078,11 @@ describe("Message send lifecycle", () => {
 				}
 			}
 		]);
-		selectPersonality("persona-selected");
+		testState.selectedPersonaId = "persona-selected";
 
 		queueReply("Regenerated with selected persona");
 
-		const { db: testDb, chatsService, messageService } = await loadServices();
+		const { db: testDb, chatsService, messageService, repliesService } = await loadServices();
 		db = testDb;
 
 		const chatId = await createAndLoadChat({
@@ -1173,7 +1119,7 @@ describe("Message send lifecycle", () => {
 			role: "assistant",
 			personalityid: "persona-selected"
 		});
-		expect(messageService.getIsGenerating(chatId)).toBe(false);
+		expect(repliesService.getIsGenerating(chatId)).toBe(false);
 
 		await waitForCondition(
 			async () => getVisibleMessageTexts().length === 2,
@@ -1183,6 +1129,29 @@ describe("Message send lifecycle", () => {
 		expect(document.querySelector<HTMLElement>(".message:last-of-type .message-role")?.textContent).toBe(
 			"Selected Persona"
 		);
+	});
+
+	it("regenerating in a dynamic group chat, which is not supported, deletes no messages", async () => {
+		seedMockPersonas([{ id: "persona-dyn", persona: { name: "Dynamic Alpha" } }]);
+		const { db: testDb, chatsService, messageService } = await loadServices();
+		db = testDb;
+		const texts = ["One", "Reply one", "Two", "Reply two"];
+		const chatId = await createAndLoadChat({
+			chatsService,
+			chat: makeChat({
+				id: "chat-dynamic-regenerate",
+				title: "Dynamic Group Chat",
+				content: texts.map((text, index) =>
+					index % 2 === 0 ? makeUserMessage(text) : makeModelMessage(text, { personalityid: "persona-dyn" })
+				),
+				groupChat: { mode: "dynamic", participantIds: ["persona-dyn"], dynamic: { allowPings: false } }
+			})
+		});
+
+		await messageService.regenerate(await getMessageId("Reply one"));
+
+		expect(getVisibleMessageTexts()).toEqual(texts);
+		expect((await readStoredChat(testDb, chatId))?.content.map(messageText)).toEqual(texts);
 	});
 
 	it("regeneration in an RPG group chat round prunes later round DOM and state consistently", async () => {
@@ -1225,7 +1194,7 @@ describe("Message send lifecycle", () => {
 		queueReply('{"kind":"reply","text":"Gamma regenerated."}');
 		queueReply('{"kind":"reply","text":"Delta regenerated."}');
 
-		const { db: testDb, chatsService, messageService } = await loadServices();
+		const { db: testDb, chatsService, messageService, repliesService } = await loadServices();
 		db = testDb;
 
 		const groupChat: GroupChatConfig = {
@@ -1280,7 +1249,7 @@ describe("Message send lifecycle", () => {
 		refreshButton?.click();
 
 		await waitForCondition(
-			async () => (await generateRequests()).length === 3 && !messageService.getIsGenerating(chatId),
+			async () => (await generateRequests()).length === 3 && !repliesService.getIsGenerating(chatId),
 			"Timed out waiting for the regenerated RPG round"
 		);
 
@@ -1353,7 +1322,7 @@ describe("Message send lifecycle", () => {
 					message.roundIndex === 1
 			)
 		).toBe(false);
-		expect(messageService.getIsGenerating(chatId)).toBe(false);
+		expect(repliesService.getIsGenerating(chatId)).toBe(false);
 
 		await waitForCondition(
 			async () => getVisibleMessageElements().length >= 4,
@@ -1390,7 +1359,7 @@ describe("Message send lifecycle", () => {
 		["the reply succeeds", {}]
 	])("ends generation when the chat cannot be saved after %s", async (_case, outcome) => {
 		seedMockPersonas([{ id: "persona-normal", persona: { name: "Normal Persona" } }]);
-		const { db: testDb, chatsService, messageService } = await loadServices();
+		const { db: testDb, chatsService, messageService, repliesService } = await loadServices();
 		db = testDb;
 		const chatId = await createAndLoadChat({
 			chatsService,
@@ -1399,14 +1368,14 @@ describe("Message send lifecycle", () => {
 		testState.replies.push({
 			text: "Reply that never gets saved",
 			...outcome,
-			// Storage starts refusing writes mid-reply, as a full disk or a failed sync push would.
+			// Storage starts refusing writes mid-reply, as a full disk or a failed upload would.
 			whileInFlight: () => {
 				vi.spyOn(testDb.messages, "bulkPut").mockRejectedValue(new Error("QuotaExceededError"));
 			}
 		});
-		const generationEvents: Array<{ chatId: string; isGenerating: boolean }> = [];
-		window.addEventListener("generation-state-changed", (event) => {
-			generationEvents.push((event as CustomEvent).detail);
+		const announced: boolean[] = [];
+		repliesService.onRepliesChange(["generating"], () => {
+			announced.push(repliesService.getIsGenerating(chatId));
 		});
 
 		await messageService
@@ -1417,15 +1386,15 @@ describe("Message send lifecycle", () => {
 			})
 			.catch(() => undefined);
 
-		expect(messageService.getIsGenerating(chatId), "the chat should not stay stuck generating").toBe(false);
-		expect(generationEvents.at(-1)).toMatchObject({ chatId, isGenerating: false });
+		expect(repliesService.getIsGenerating(chatId), "the chat should not stay stuck generating").toBe(false);
+		expect(announced).toEqual([true, false]);
 	});
 	it("ends generation when an RPG round cannot be saved", async () => {
 		seedMockPersonas([
 			{ id: "persona-rpg-a", persona: { name: "RPG Alpha" } },
 			{ id: "persona-rpg-b", persona: { name: "RPG Beta" } }
 		]);
-		const { db: testDb, chatsService, messageService } = await loadServices();
+		const { db: testDb, chatsService, messageService, repliesService } = await loadServices();
 		db = testDb;
 		const chatId = await createAndLoadChat({
 			chatsService,
@@ -1455,7 +1424,7 @@ describe("Message send lifecycle", () => {
 			})
 			.catch(() => undefined);
 
-		expect(messageService.getIsGenerating(chatId), "the RPG chat should not stay stuck generating").toBe(false);
+		expect(repliesService.getIsGenerating(chatId), "the RPG chat should not stay stuck generating").toBe(false);
 	});
 
 	async function preferPremiumEndpoint(): Promise<void> {

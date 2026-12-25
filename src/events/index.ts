@@ -8,7 +8,9 @@
 import type { Session } from "@supabase/supabase-js";
 import type { SubscriptionTier, UserSubscription, ImageGenerationRecord } from "../types/Supabase";
 import type { User } from "../types/User";
-import type { DbChat } from "../types/Chat";
+import type { ChatsState, DbChat } from "../types/Chat";
+import type { ComposerState, RepliesState } from "../types/Message";
+import type { PersonasState } from "../types/Personality";
 import type { SettingsState } from "../types/Settings";
 
 // ================================================================================
@@ -72,14 +74,6 @@ export interface ComposerAllowanceBlockedDetail {
 	blocked: boolean;
 	title?: string;
 	text?: string;
-}
-
-// --- Generation State Events ---
-
-export interface GenerationStateChangedDetail {
-	chatId: string;
-	isGenerating: boolean;
-	anyGenerating: boolean;
 }
 
 // --- Chat Events ---
@@ -147,37 +141,11 @@ export interface OpenSettingsDetail {
 
 export type AboutMenuClosedDetail = Record<string, never>;
 
-// --- Image Mode Events ---
-
-export interface ImageGenerationToggledDetail {
-	enabled: boolean;
-}
-
-export interface ImageEditingToggledDetail {
-	enabled: boolean;
-}
+// --- Attachment Events ---
 
 export interface AttachImageFromChatDetail {
 	file: File;
 	toggleEditing: boolean;
-}
-
-// --- Attachment Events ---
-
-export interface AttachmentRemovedDetail {
-	name: string;
-	size: number;
-	type: string;
-	lastModified: number;
-	signature: string;
-}
-
-export interface AttachmentAddedDetail {
-	count: number;
-}
-
-export interface HistoryImageRemovedDetail {
-	// No detail payload
 }
 
 // --- Personality Form Events ---
@@ -209,41 +177,50 @@ export interface LoraListRefreshedDetail {
 	removedDuplicateCount: number;
 }
 
-// --- Cloud Sync Events ---
+// --- Cloud Storage Events ---
 
-export type SyncStatus = "idle" | "syncing" | "synced" | "error" | "offline";
+export type CloudStatus = "idle" | "busy" | "ready" | "error" | "offline";
 
-export interface SyncUnlockRequiredDetail {
+export interface CloudUnlockRequiredDetail {
 	/** True if this is a first-time setup (no encryption material yet). */
 	isFirstSetup: boolean;
 	/** Optional explicit mode for consumers that need to distinguish enable vs unlock vs setup. */
 	mode?: "setup" | "unlock" | "enable" | "final-download";
 }
 
-export interface SyncStateChangedDetail {
-	status: SyncStatus;
+export interface CloudStateChangedDetail {
+	status: CloudStatus;
 	error?: string;
 }
 
-export interface SyncQuotaUpdatedDetail {
+export interface CloudQuotaUpdatedDetail {
 	usedBytes: number;
 	quotaBytes: number;
 }
 
-export interface SyncSetupCompleteDetail {
+/** The library moved between this device and the cloud, or the account's cloud data was deleted. */
+export interface LibraryMovedDetail {
+	/** Whether the library is in the cloud now. */
 	enabled: boolean;
 }
 
+/** Which chat a move of the library is at. */
+export interface LibraryMoveProgressDetail {
+	current: number;
+	total: number;
+}
+
 /** What another device changed took the place of what this one showed. */
-export interface SyncedChatChangedDetail {
+export interface CloudChatChangedDetail {
 	chatId: string;
 }
 
-export interface SyncDataPulledDetail {
+/** Settings from the cloud replaced the ones on this device. */
+export interface CloudSettingsAppliedDetail {
 	// No detail payload
 }
 
-export interface SyncStartupSettledDetail {
+export interface CloudStartupSettledDetail {
 	userId: string;
 }
 
@@ -268,8 +245,11 @@ export const EventNames = {
 	INSUFFICIENT_IMAGE_CREDITS: "insufficient-image-credits",
 	COMPOSER_ALLOWANCE_BLOCKED: "composer-allowance-blocked",
 
-	// Generation State
-	GENERATION_STATE_CHANGED: "generation-state-changed",
+	// App state
+	CHATS_CHANGED: "chats-changed",
+	REPLIES_CHANGED: "replies-changed",
+	COMPOSER_CHANGED: "composer-changed",
+	PERSONAS_CHANGED: "personas-changed",
 
 	// Chat
 	CHAT_LOADED: "chat-loaded",
@@ -290,15 +270,8 @@ export const EventNames = {
 	OPEN_SETTINGS: "open-settings",
 	ABOUT_MENU_CLOSED: "about-menu-closed",
 
-	// Image Mode
-	IMAGE_GENERATION_TOGGLED: "image-generation-toggled",
-	IMAGE_EDITING_TOGGLED: "image-editing-toggled",
-	ATTACH_IMAGE_FROM_CHAT: "attach-image-from-chat",
-
 	// Attachments
-	ATTACHMENT_REMOVED: "attachmentremoved",
-	ATTACHMENT_ADDED: "attachment-added",
-	HISTORY_IMAGE_REMOVED: "history-image-removed",
+	ATTACH_IMAGE_FROM_CHAT: "attach-image-from-chat",
 
 	// Personality Form (element-scoped, not window)
 	TONE_EXAMPLES_SET: "toneExamples:set",
@@ -310,15 +283,18 @@ export const EventNames = {
 	LORA_STATE_CHANGED: "lora-state-changed",
 	LORA_LIST_REFRESHED: "lora-list-refreshed",
 
-	// Cloud Sync
-	SYNC_UNLOCK_REQUIRED: "sync-unlock-required",
-	SYNC_STATE_CHANGED: "sync-state-changed",
-	SYNC_QUOTA_UPDATED: "sync-quota-updated",
-	SYNC_SETUP_COMPLETE: "sync-setup-complete",
-	SYNC_DATA_PULLED: "sync-data-pulled",
-	SYNCED_CHAT_CHANGED: "synced-chat-changed",
-	SYNCED_PERSONAS_CHANGED: "synced-personas-changed",
-	SYNC_STARTUP_SETTLED: "sync-startup-settled"
+	// Cloud Storage
+	CLOUD_UNLOCK_REQUIRED: "cloud-unlock-required",
+	CLOUD_STATE_CHANGED: "cloud-state-changed",
+	CLOUD_QUOTA_UPDATED: "cloud-quota-updated",
+	LIBRARY_MOVED: "library-moved",
+	LIBRARY_MOVE_PROGRESS: "library-move-progress",
+	CLOUD_SETTINGS_APPLIED: "cloud-settings-applied",
+	CLOUD_CHAT_CHANGED: "cloud-chat-changed",
+	CLOUD_PERSONAS_CHANGED: "cloud-personas-changed",
+	CLOUD_STARTUP_SETTLED: "cloud-startup-settled",
+	/** Something could not be uploaded and has to be tried again. */
+	CLOUD_SAVE_WAITING: "cloud-save-waiting"
 } as const;
 
 export type EventName = (typeof EventNames)[keyof typeof EventNames];
@@ -348,8 +324,11 @@ export interface AppEventMap {
 	[EventNames.INSUFFICIENT_IMAGE_CREDITS]: InsufficientImageCreditsDetail;
 	[EventNames.COMPOSER_ALLOWANCE_BLOCKED]: ComposerAllowanceBlockedDetail;
 
-	// Generation State
-	[EventNames.GENERATION_STATE_CHANGED]: GenerationStateChangedDetail;
+	// App state
+	[EventNames.CHATS_CHANGED]: StateChangedDetail<ChatsState>;
+	[EventNames.REPLIES_CHANGED]: StateChangedDetail<RepliesState>;
+	[EventNames.COMPOSER_CHANGED]: StateChangedDetail<ComposerState>;
+	[EventNames.PERSONAS_CHANGED]: StateChangedDetail<PersonasState>;
 
 	// Chat
 	[EventNames.CHAT_LOADED]: ChatLoadedDetail;
@@ -370,15 +349,8 @@ export interface AppEventMap {
 	[EventNames.OPEN_SETTINGS]: OpenSettingsDetail;
 	[EventNames.ABOUT_MENU_CLOSED]: AboutMenuClosedDetail;
 
-	// Image Mode
-	[EventNames.IMAGE_GENERATION_TOGGLED]: ImageGenerationToggledDetail;
-	[EventNames.IMAGE_EDITING_TOGGLED]: ImageEditingToggledDetail;
-	[EventNames.ATTACH_IMAGE_FROM_CHAT]: AttachImageFromChatDetail;
-
 	// Attachments
-	[EventNames.ATTACHMENT_REMOVED]: AttachmentRemovedDetail;
-	[EventNames.ATTACHMENT_ADDED]: AttachmentAddedDetail;
-	[EventNames.HISTORY_IMAGE_REMOVED]: HistoryImageRemovedDetail;
+	[EventNames.ATTACH_IMAGE_FROM_CHAT]: AttachImageFromChatDetail;
 
 	// Personality Form
 	[EventNames.TONE_EXAMPLES_SET]: ToneExamplesSetDetail;
@@ -390,15 +362,17 @@ export interface AppEventMap {
 	[EventNames.LORA_STATE_CHANGED]: LoraStateChangedDetail;
 	[EventNames.LORA_LIST_REFRESHED]: LoraListRefreshedDetail;
 
-	// Cloud Sync
-	[EventNames.SYNC_UNLOCK_REQUIRED]: SyncUnlockRequiredDetail;
-	[EventNames.SYNC_STATE_CHANGED]: SyncStateChangedDetail;
-	[EventNames.SYNC_QUOTA_UPDATED]: SyncQuotaUpdatedDetail;
-	[EventNames.SYNC_SETUP_COMPLETE]: SyncSetupCompleteDetail;
-	[EventNames.SYNC_DATA_PULLED]: SyncDataPulledDetail;
-	[EventNames.SYNCED_CHAT_CHANGED]: SyncedChatChangedDetail;
-	[EventNames.SYNCED_PERSONAS_CHANGED]: Record<string, never>;
-	[EventNames.SYNC_STARTUP_SETTLED]: SyncStartupSettledDetail;
+	// Cloud Storage
+	[EventNames.CLOUD_UNLOCK_REQUIRED]: CloudUnlockRequiredDetail;
+	[EventNames.CLOUD_STATE_CHANGED]: CloudStateChangedDetail;
+	[EventNames.CLOUD_QUOTA_UPDATED]: CloudQuotaUpdatedDetail;
+	[EventNames.LIBRARY_MOVED]: LibraryMovedDetail;
+	[EventNames.LIBRARY_MOVE_PROGRESS]: LibraryMoveProgressDetail;
+	[EventNames.CLOUD_SETTINGS_APPLIED]: CloudSettingsAppliedDetail;
+	[EventNames.CLOUD_CHAT_CHANGED]: CloudChatChangedDetail;
+	[EventNames.CLOUD_PERSONAS_CHANGED]: Record<string, never>;
+	[EventNames.CLOUD_STARTUP_SETTLED]: CloudStartupSettledDetail;
+	[EventNames.CLOUD_SAVE_WAITING]: Record<string, never>;
 }
 
 // ================================================================================
@@ -451,7 +425,7 @@ export function createEmptyEvent<K extends keyof AppEventMap>(
  * Dispatches a typed event on the window object.
  *
  * @example
- * dispatchAppEvent('generation-state-changed', { isGenerating: true });
+ * dispatchAppEvent('chat-loaded', { chat: null });
  */
 export function dispatchAppEvent<K extends keyof AppEventMap>(
 	name: K,
@@ -479,7 +453,7 @@ export function dispatchEmptyAppEvent<K extends keyof AppEventMap>(
  * Useful for events that bubble up from elements.
  *
  * @example
- * dispatchDocumentEvent('attachment-added', { count: 1 });
+ * dispatchDocumentEvent('open-settings', { page: 'api' });
  */
 export function dispatchDocumentEvent<K extends keyof AppEventMap>(
 	name: K,
@@ -538,8 +512,8 @@ export function onAppEvent<K extends keyof AppEventMap>(
  * Returns a cleanup function to remove the listener.
  *
  * @example
- * const cleanup = onDocumentEvent('attachment-added', (event) => {
- *     console.log(event.detail.count);
+ * const cleanup = onDocumentEvent('open-settings', (event) => {
+ *     console.log(event.detail.page);
  * });
  */
 export function onDocumentEvent<K extends keyof AppEventMap>(

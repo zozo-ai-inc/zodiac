@@ -6,8 +6,10 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import Dexie from "dexie";
 
+import type { FakeCloudBackend } from "./fakeCloudBackend";
+
 export const INDEXEDDB_SAMPLES = ["v1.1.0", "v1.6.0", "v1.7.3", "v1.8.4", "v1.8.19"] as const;
-export const CLOUD_SYNC_SAMPLES = ["v1.6.0", "v1.7.3", "v1.8.19"] as const;
+export const CLOUD_SAMPLES = ["v1.6.0", "v1.7.3", "v1.8.19"] as const;
 
 interface IndexedDbSample {
 	schemaVersion: number;
@@ -15,7 +17,7 @@ interface IndexedDbSample {
 	tables: Record<string, any[]>;
 }
 
-export interface CloudSyncSample {
+export interface CloudSample {
 	password: string;
 	userId: string;
 	rows: Record<string, any[]>;
@@ -49,8 +51,22 @@ export function readIndexedDbSample(version: string): IndexedDbSample {
 	return { ...sample, tables: revive(sample.tables) };
 }
 
-export function readCloudSyncSample(version: string): CloudSyncSample {
+export function readCloudSample(version: string): CloudSample {
 	return readFixture("cloud-sync", version);
+}
+
+/** Fills the cloud as that version left it: with messages in one row per position, which is `message_format` 2. */
+export function installCloudSample(backend: FakeCloudBackend, version: string): CloudSample {
+	const sample = readCloudSample(version);
+	for (const [table, rows] of Object.entries(sample.rows)) {
+		for (const row of rows) {
+			backend.rowsOf(table).push(table === "user_synced_chats" ? { ...row, message_format: 2 } : { ...row });
+		}
+	}
+	for (const [path, base64] of Object.entries(sample.blobs)) {
+		backend.state.blobs.set(path, new Blob([base64Bytes(base64)]));
+	}
+	return sample;
 }
 
 /** Leaves the browser's database as that version left it, with its schema. */

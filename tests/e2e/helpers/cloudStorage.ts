@@ -1,12 +1,12 @@
 import type { Page, Route } from "@playwright/test";
 
 import { BUNDLED_MODEL_CATALOG } from "../../../src/backend-contract/bundled-model-catalog";
-import { createFakeSyncBackend, FAKE_USER_ID, type FakeSyncBackend } from "../../helpers/fakeSyncBackend";
+import { createFakeCloudBackend, FAKE_USER_ID, type FakeCloudBackend } from "../../helpers/fakeCloudBackend";
 
 const PROJECT = "hglcltvwunzynnzduauy";
 const USER = {
 	id: FAKE_USER_ID,
-	email: "cloud-sync@example.test",
+	email: "cloud-storage@example.test",
 	aud: "authenticated",
 	role: "authenticated",
 	app_metadata: {},
@@ -25,7 +25,7 @@ const parseValue = (value: string): unknown => {
 };
 
 /** Answers a request supabase-js made, by asking the in-memory backend for the same thing. */
-async function answerRest(backend: FakeSyncBackend, route: Route): Promise<{ status: number; body: unknown }> {
+async function answerRest(backend: FakeCloudBackend, route: Route): Promise<{ status: number; body: unknown }> {
 	const request = route.request();
 	const url = new URL(request.url());
 	const name = url.pathname.replace("/rest/v1/", "");
@@ -67,11 +67,11 @@ async function answerRest(backend: FakeSyncBackend, route: Route): Promise<{ sta
 }
 
 /**
- * Signs the page in to an account with Cloud Sync, whose data is in memory. Saves can be made to fail by answering
+ * Signs the page in to an account with Cloud Storage, whose data is in memory. Saves can be made to fail by answering
  * `isOffline`, as if the network dropped them.
  */
-export async function serveCloudSync(page: Page, isOffline: (path: string) => boolean): Promise<FakeSyncBackend> {
-	const backend = createFakeSyncBackend();
+export async function serveCloudStorage(page: Page, isOffline: (path: string) => boolean): Promise<FakeCloudBackend> {
+	const backend = createFakeCloudBackend();
 	await page.route(`https://${PROJECT}.supabase.co/**/*`, async (route) => {
 		const { pathname } = new URL(route.request().url());
 		const answer = (body: unknown, status = 200) =>
@@ -84,7 +84,7 @@ export async function serveCloudSync(page: Page, isOffline: (path: string) => bo
 		if (pathname.startsWith("/rest/v1/user_subscriptions")) {
 			return await answer({
 				user_id: USER.id,
-				status: "active",
+				status: backend.state.plan === "active" ? "active" : "canceled",
 				plan_id: "pro",
 				stripe_account: "zozoai-prod",
 				current_period_end: "2099-12-31T00:00:00.000Z",
@@ -93,6 +93,9 @@ export async function serveCloudSync(page: Page, isOffline: (path: string) => bo
 		}
 		if (pathname.startsWith("/rest/v1/profiles")) {
 			return await answer({ avatar: "", preferredName: "Tester", systemPromptAddition: "" });
+		}
+		if (pathname === "/functions/v1/purge-my-sync-data") {
+			return await answer((await backend.supabase.functions.invoke()).data);
 		}
 		if (/^\/rest\/v1\/(user_sync|rpc\/)/.test(pathname)) {
 			const { status, body } = await answerRest(backend, route);

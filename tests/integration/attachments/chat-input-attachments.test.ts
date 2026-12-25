@@ -6,8 +6,6 @@ import { MockDataTransfer, makeEmptyFileList } from "../../helpers/files";
 
 vi.mock("../../../src/services/Message.service", () => ({
 	send: vi.fn(async () => {}),
-	abortGeneration: vi.fn(),
-	getIsGenerating: vi.fn(() => false),
 	skipRpgTurn: vi.fn(async () => {}),
 	USER_SKIP_TURN_MARKER_TEXT: "__user_skip_turn__"
 }));
@@ -19,6 +17,7 @@ vi.mock("../../../src/utils/helpers", () => ({
 }));
 
 vi.mock("../../../src/services/Personality.service", () => ({
+	onPersonasChange: vi.fn(),
 	getSelected: vi.fn(async () => ({
 		name: "Mock Persona",
 		roleplayEnabled: false,
@@ -56,20 +55,8 @@ vi.mock("../../../src/services/Db.service", () => ({
 	db: {}
 }));
 
-vi.mock("../../../src/components/dynamic/HistoryImagePreview", () => ({
-	historyImagePreviewElement: vi.fn(() => {
-		const element = document.createElement("div");
-		element.className = "history-image-preview";
-		return element;
-	})
-}));
-
 vi.mock("../../../src/components/static/ImageEditModelSelector.component", () => ({
 	getSelectedEditingModel: vi.fn(() => "qwen")
-}));
-
-vi.mock("../../../src/components/static/ImageCreditsLabel.component", () => ({
-	updateImageCreditsLabelVisibility: vi.fn()
 }));
 
 function bootstrapAttachmentDom(): void {
@@ -234,7 +221,8 @@ describe("ChatInput attachment drop workflow", () => {
 	it("enforces the selected image editor's five image input limit", async () => {
 		const imageEditSelector = await import("../../../src/components/static/ImageEditModelSelector.component");
 		vi.mocked(imageEditSelector.getSelectedEditingModel).mockReturnValue("gemini-3-pro-image-preview" as any);
-		window.dispatchEvent(new CustomEvent("image-editing-toggled", { detail: { enabled: true } }));
+		const composerService = await import("../../../src/services/Composer.service");
+		composerService.updateComposer({ imageMode: "editing" });
 
 		const files = Array.from({ length: 6 }, (_, index) =>
 			createFile(`image-${index + 1}.png`, "image/png", "image")

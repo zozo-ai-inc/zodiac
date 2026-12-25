@@ -4,18 +4,18 @@ import { makeChat } from "../../fixtures/chats";
 import { makeModelMessage, makeUserMessage } from "../../fixtures/messages";
 import { useCloneableFiles } from "../../helpers/cloneableFiles";
 import { openFreshTestDb } from "../../helpers/db";
-import { createFakeSyncBackend, FAKE_USER_ID, type FakeSyncBackend } from "../../helpers/fakeSyncBackend";
+import { createFakeCloudBackend, FAKE_USER_ID, type FakeCloudBackend } from "../../helpers/fakeCloudBackend";
 import { describeMessage } from "../../helpers/messageFacts";
-import { base64Bytes, CLOUD_SYNC_SAMPLES, describeOldMessage, readCloudSyncSample } from "../../helpers/storedSamples";
+import { CLOUD_SAMPLES, describeOldMessage, installCloudSample } from "../../helpers/storedSamples";
 import type * as CloudChats from "../../../src/services/CloudChats.service";
-import type * as SyncService from "../../../src/services/Sync.service";
+import type * as LibraryMove from "../../../src/services/LibraryMove.service";
 import type { ChatMessage } from "../../../src/types/ChatMessage";
 import { legacyMessageId } from "../../../src/utils/messageIds";
 import { messageText } from "../../../src/utils/messageContent";
 
-// Sync-implementation test: real encryption, conversion and paging code against an in-memory Supabase. What the
+// Cloud implementation test: real encryption, conversion and paging code against an in-memory Supabase. What the
 // database functions do, including under real concurrency, is tested in the backend's repository.
-const backendRef = vi.hoisted(() => ({ current: null as FakeSyncBackend | null }));
+const backendRef = vi.hoisted(() => ({ current: null as FakeCloudBackend | null }));
 
 vi.mock("../../../src/services/Supabase.service", () => ({
 	get supabase() {
@@ -32,23 +32,25 @@ const PASSWORD = "correct horse battery";
 /** Above the size at which media moves out of the message into the encrypted bucket. */
 const LARGE_IMAGE = "A".repeat(80_000);
 
-let backend: FakeSyncBackend;
+let backend: FakeCloudBackend;
 
-type Device = { sync: typeof SyncService; chats: typeof CloudChats };
+type Device = { move: typeof LibraryMove; chats: typeof CloudChats };
 
 /** Another browser of the same user: its own memory, the same cloud. */
 async function openDevice(password = PASSWORD): Promise<Device> {
 	vi.resetModules();
-	const sync = await import("../../../src/services/Sync.service");
+	const account = await import("../../../src/services/CloudAccount.service");
+	const { unlock } = await import("../../../src/services/CloudStorage.service");
+	const move = await import("../../../src/services/LibraryMove.service");
 	const chats = await import("../../../src/services/CloudChats.service");
-	await sync.fetchSyncPreferences();
-	if (sync.isOnlineSyncEnabled()) expect(await sync.unlock(password)).toBe(true);
-	return { sync, chats };
+	await account.fetchCloudPreferences();
+	if (account.isCloudStorageOn()) expect(await unlock(password)).toBe(true);
+	return { move, chats };
 }
 
 async function openDeviceWithChat(content: ChatMessage[]): Promise<Device> {
 	const device = await openDevice();
-	expect(await device.sync.setupSync(PASSWORD)).toEqual({ ok: true });
+	expect(await device.move.moveToCloud(PASSWORD)).toEqual({ ok: true });
 	await device.chats.createChat(makeChat({ id: CHAT, title: "Shared", content }));
 	backend.state.requests = [];
 	return device;
@@ -69,24 +71,13 @@ afterAll(() => {
 beforeEach(async () => {
 	vi.spyOn(console, "error").mockImplementation(() => undefined);
 	vi.spyOn(console, "warn").mockImplementation(() => undefined);
-	backend = createFakeSyncBackend();
+	backend = createFakeCloudBackend();
 	backendRef.current = backend;
 	await openFreshTestDb().then((db) => db.close());
 });
 
-describe("chats synced by released versions", () => {
-	async function openSample(version: string) {
-		const sample = readCloudSyncSample(version);
-		for (const [table, rows] of Object.entries(sample.rows)) {
-			for (const row of rows) {
-				backend.rowsOf(table).push(table === "user_synced_chats" ? { ...row, message_format: 2 } : { ...row });
-			}
-		}
-		for (const [path, base64] of Object.entries(sample.blobs)) {
-			backend.state.blobs.set(path, new Blob([base64Bytes(base64)]));
-		}
-		return await openDevice(sample.password);
-	}
+describe("chats uploaded by released versions", () => {
+	const openSample = (version: string) => openDevice(installCloudSample(backend, version).password);
 
 	/** What the rows say, decrypted here instead of by the code under test. */
 	async function readOldMessages(): Promise<any[]> {
@@ -107,7 +98,7 @@ describe("chats synced by released versions", () => {
 		);
 	}
 
-	it.each(CLOUD_SYNC_SAMPLES)("reads one from %s, and still does once it has been changed", async (version) => {
+	it.each(CLOUD_SAMPLES)("reads one from %s, and still does once it has been changed", async (version) => {
 		const device = await openSample(version);
 		const [chat] = (await device.chats.listChats())!;
 		const old = await readOldMessages();
@@ -117,7 +108,7 @@ describe("chats synced by released versions", () => {
 		const facts = await Promise.all(messages.map(describeMessage));
 		const expected = await Promise.all(
 			old.map(async (message) => {
-				// A synced attachment is JSON, so its bytes or reference are compared as they are.
+				// An attachment in the cloud is JSON, so its bytes or reference are compared as they are.
 				const parts = message.parts.map((part: any) => ({ ...part, attachments: [] }));
 				const files = message.parts.flatMap((part: any) => part.attachments ?? []);
 				const describedFiles = files.map(({ name, type, lastModified, base64 }: any) => ({
@@ -182,7 +173,7 @@ describe("chats synced by released versions", () => {
 	});
 });
 
-describe("saving synced messages", () => {
+describe("saving cloud messages", () => {
 	it("writes only the messages that changed", async () => {
 		const messages = Array.from({ length: 60 }, (_, index) => makeUserMessage(`Message ${index}`));
 		const device = await openDeviceWithChat(messages);
@@ -337,7 +328,7 @@ describe("uploading a chat that is already in the cloud", () => {
 			makeUserMessage(text)
 		);
 		const device = await openDevice();
-		await device.sync.setupSync(PASSWORD);
+		await device.move.moveToCloud(PASSWORD);
 		const chat = makeChat({ id: CHAT, title: "Cloud title", lastModified: at(2000) });
 		await device.chats.createChat({ ...chat, content: [shared, edited, cloudOnly] });
 		const localOnly = makeUserMessage("Only here");

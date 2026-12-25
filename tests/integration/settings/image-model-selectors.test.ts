@@ -8,7 +8,7 @@ vi.mock("../../../src/services/Supabase.service", () => ({
 	isImageGenerationAvailable: vi.fn(async () => ({ enabled: true, type: "all" }))
 }));
 
-vi.mock("../../../src/services/Sync.service", () => ({
+vi.mock("../../../src/services/CloudSettings.service", () => ({
 	SETTINGS_PUSH_DEBOUNCE_MS: 0,
 	queueSettingsPush: vi.fn()
 }));

@@ -44,12 +44,21 @@ export interface ChatDetails {
 }
 
 export interface Chat extends ChatDetails {
-	/** In order. A list of chats leaves it empty, and a synced chat may only have its latest messages loaded. */
+	/** In order. A list of chats leaves it empty, and an open chat may only have its latest messages loaded. */
 	content: ChatMessage[];
 }
 
 export interface DbChat extends Chat {
 	id: string;
+}
+
+export interface ChatsState {
+	/** Details of all chats by id, as last read or saved. */
+	chats: ReadonlyMap<string, DbChat>;
+	currentChatId: string | null;
+	/** The open chat while its messages are being read. */
+	loadingChatId: string | null;
+	sortMode: ChatSortMode;
 }
 
 export interface MessageEdit {

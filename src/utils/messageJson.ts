@@ -1,4 +1,4 @@
-/** The JSON form of a message, used for synced rows and takeouts. Media is base64, or a reference to encrypted storage. */
+/** The JSON form of a message, used for rows in the cloud and takeouts. Media is base64, or a reference to encrypted storage. */
 import { isBlobReference, type BlobReference } from "../types/BlobReference";
 import type { ChatMessage, FilePart, MessagePart } from "../types/ChatMessage";
 import { base64ToBlob, convertLegacyMessage, type ConvertOptions } from "./legacyMessage";

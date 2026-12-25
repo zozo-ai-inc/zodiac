@@ -13,8 +13,8 @@ vi.mock("../../../src/services/ApiKeyValidation.service", () => ({
 	validateOpenRouterApiKey: vi.fn()
 }));
 
-vi.mock("../../../src/services/Sync.service", () => ({
-	isSyncActive: vi.fn(() => true),
+vi.mock("../../../src/services/CloudSettings.service", () => ({
+	isCloudStorageOpen: vi.fn(() => true),
 	applySyncedSettingsToLocalStorage: vi.fn(async () => {
 		localStorage.setItem(SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_ENDPOINT, "false");
 		return true;
@@ -39,13 +39,13 @@ describe("premium endpoint synced settings", () => {
 
 		const apiKeyInputComponent = await import("../../../src/components/static/ApiKeyInput.component");
 		const settingsService = await import("../../../src/services/Settings.service");
-		const syncService = await import("../../../src/services/Sync.service");
+		const cloudSettings = await import("../../../src/services/CloudSettings.service");
 		const toggle = document.querySelector<HTMLInputElement>("#preferPremiumEndpoint");
 
 		expect(toggle?.checked).toBe(true);
 		expect(apiKeyInputComponent.shouldPreferPremiumEndpoint()).toBe(true);
 
-		await syncService.applySyncedSettingsToLocalStorage();
+		await cloudSettings.applySyncedSettingsToLocalStorage();
 		settingsService.loadSettings();
 
 		expect(apiKeyInputComponent.shouldPreferPremiumEndpoint()).toBe(false);
@@ -54,7 +54,7 @@ describe("premium endpoint synced settings", () => {
 
 	it("pushes synced settings when the user changes the premium endpoint toggle", async () => {
 		const apiKeyInputComponent = await import("../../../src/components/static/ApiKeyInput.component");
-		const syncService = await import("../../../src/services/Sync.service");
+		const cloudSettings = await import("../../../src/services/CloudSettings.service");
 		const toggle = document.querySelector<HTMLInputElement>("#preferPremiumEndpoint");
 
 		expect(apiKeyInputComponent.shouldPreferPremiumEndpoint()).toBe(true);
@@ -63,38 +63,38 @@ describe("premium endpoint synced settings", () => {
 		toggle!.dispatchEvent(new Event("change", { bubbles: true }));
 
 		expect(apiKeyInputComponent.shouldPreferPremiumEndpoint()).toBe(false);
-		expect(syncService.queueSettingsPush).toHaveBeenCalledTimes(1);
-		expect(syncService.queueSettingsPush).toHaveBeenLastCalledWith({ label: "premium endpoint settings" });
+		expect(cloudSettings.queueSettingsPush).toHaveBeenCalledTimes(1);
+		expect(cloudSettings.queueSettingsPush).toHaveBeenLastCalledWith({ label: "premium endpoint settings" });
 	});
 
 	it("waits for synced settings to pull before pushing a paid account premium endpoint default", async () => {
 		const apiKeyInputComponent = await import("../../../src/components/static/ApiKeyInput.component");
-		const syncService = await import("../../../src/services/Sync.service");
+		const cloudSettings = await import("../../../src/services/CloudSettings.service");
 
 		window.dispatchEvent(new CustomEvent("auth-state-changed", { detail: { loggedIn: true, subscription: {} } }));
 
 		expect(apiKeyInputComponent.shouldPreferPremiumEndpoint()).toBe(true);
 		expect(localStorage.getItem(SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_ENDPOINT)).toBeNull();
-		expect(syncService.queueSettingsPush).not.toHaveBeenCalled();
+		expect(cloudSettings.queueSettingsPush).not.toHaveBeenCalled();
 
-		window.dispatchEvent(new CustomEvent("sync-data-pulled", { detail: {} }));
+		window.dispatchEvent(new CustomEvent("cloud-settings-applied", { detail: {} }));
 
 		expect(apiKeyInputComponent.shouldPreferPremiumEndpoint()).toBe(true);
 		expect(localStorage.getItem(SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_ENDPOINT)).toBe("true");
-		expect(syncService.queueSettingsPush).toHaveBeenCalledTimes(1);
-		expect(syncService.queueSettingsPush).toHaveBeenLastCalledWith({ label: "premium endpoint settings" });
+		expect(cloudSettings.queueSettingsPush).toHaveBeenCalledTimes(1);
+		expect(cloudSettings.queueSettingsPush).toHaveBeenLastCalledWith({ label: "premium endpoint settings" });
 	});
 
 	it("does not overwrite a pulled premium endpoint preference with the paid account default", async () => {
 		const apiKeyInputComponent = await import("../../../src/components/static/ApiKeyInput.component");
-		const syncService = await import("../../../src/services/Sync.service");
+		const cloudSettings = await import("../../../src/services/CloudSettings.service");
 
 		window.dispatchEvent(new CustomEvent("auth-state-changed", { detail: { loggedIn: true, subscription: {} } }));
 		localStorage.setItem(SETTINGS_STORAGE_KEYS.PREFER_PREMIUM_ENDPOINT, "false");
-		window.dispatchEvent(new CustomEvent("sync-data-pulled", { detail: {} }));
+		window.dispatchEvent(new CustomEvent("cloud-settings-applied", { detail: {} }));
 
 		expect(apiKeyInputComponent.shouldPreferPremiumEndpoint()).toBe(false);
-		expect(syncService.queueSettingsPush).not.toHaveBeenCalled();
+		expect(cloudSettings.queueSettingsPush).not.toHaveBeenCalled();
 	});
 
 	it("treats the image endpoint preference as off without hosted access so image routing falls to BYOK", async () => {

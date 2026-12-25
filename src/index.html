@@ -125,81 +125,90 @@
 		</div>
 
 		<div id="main-container" aria-busy="true">
-			<!-- Cloud Sync: Encryption Password Modal -->
-			<div id="sync-modal" class="dialog hidden">
-				<div id="sync-modal-content">
-					<h3 id="sync-modal-title">Cloud Sync</h3>
-					<p id="sync-modal-description" class="sync-modal-description"></p>
-					<div id="sync-modal-fields">
+			<!-- Cloud Storage: Encryption Password Modal -->
+			<div id="cloud-storage-modal" class="dialog hidden">
+				<div id="cloud-storage-modal-content">
+					<h3 id="cloud-storage-modal-title">Cloud Storage</h3>
+					<p id="cloud-storage-modal-description" class="cloud-storage-modal-description"></p>
+					<div id="cloud-storage-modal-fields">
 						<input
 							type="password"
-							id="sync-password"
+							id="cloud-storage-password"
 							class="input-field"
 							placeholder="Encryption password"
 							autocomplete="off"
 						/>
 						<input
 							type="password"
-							id="sync-password-confirm"
+							id="cloud-storage-password-confirm"
 							class="input-field hidden"
 							placeholder="Confirm password"
 							autocomplete="off"
 						/>
-						<p id="sync-modal-error" class="sync-modal-error hidden"></p>
+						<p id="cloud-storage-modal-error" class="cloud-storage-modal-error hidden"></p>
 					</div>
-					<button id="btn-sync-forgot-password" class="btn-link hidden">
+					<button id="btn-cloud-storage-forgot-password" class="btn-link hidden">
 						Forgot your encryption password?
 					</button>
 					<div class="btn-array">
-						<button class="btn btn-primary" id="btn-sync-confirm">Confirm</button>
-						<button class="btn btn-neutral" id="btn-sync-skip">Skip</button>
+						<button class="btn btn-primary" id="btn-cloud-storage-confirm">Confirm</button>
+						<button class="btn btn-neutral" id="btn-cloud-storage-skip">Skip</button>
 					</div>
 				</div>
 			</div>
 
-			<!-- Cloud Sync: First-time Prompt Modal -->
-			<div id="sync-prompt-modal" class="dialog hidden">
-				<div id="sync-prompt-content">
-					<span class="material-symbols-outlined sync-prompt-icon">cloud_sync</span>
-					<h3>Cloud Sync Available</h3>
-					<p class="sync-modal-description">
-						Your subscription includes encrypted cloud backup. Keep your data local only, or enable cloud
-						sync across devices?
+			<!-- Cloud Storage: First-time Prompt Modal -->
+			<div id="cloud-storage-prompt-modal" class="dialog hidden">
+				<div id="cloud-storage-prompt-content">
+					<span class="material-symbols-outlined cloud-storage-prompt-icon">cloud_upload</span>
+					<h3>Cloud Storage is included</h3>
+					<p class="cloud-storage-modal-description">
+						Your subscription includes encrypted storage in the cloud. Move your chats and personas there to
+						open them on any device, or keep them in this browser?
 					</p>
-					<p class="sync-modal-description sync-modal-disclaimer">
+					<p class="cloud-storage-modal-description cloud-storage-modal-disclaimer">
 						Your data is encrypted on your device before it leaves. Only you can read it.
 					</p>
 					<div class="btn-array">
-						<button class="btn btn-primary" id="btn-sync-prompt-enable">Enable Cloud Sync</button>
-						<button class="btn btn-neutral" id="btn-sync-prompt-local">Keep Local</button>
+						<button class="btn btn-primary" id="btn-cloud-storage-prompt-enable">
+							Move to Cloud Storage
+						</button>
+						<button class="btn btn-neutral" id="btn-cloud-storage-prompt-local">Keep on this device</button>
 					</div>
 				</div>
 			</div>
 
-			<!-- Cloud Sync: One-time media migration modal -->
-			<div id="sync-media-migration-modal" class="dialog hidden">
-				<div id="sync-media-migration-content">
-					<span class="material-symbols-outlined sync-prompt-icon">construction</span>
+			<!-- Cloud Storage: One-time media migration modal -->
+			<div id="cloud-storage-media-migration-modal" class="dialog hidden">
+				<div id="cloud-storage-media-migration-content">
+					<span class="material-symbols-outlined cloud-storage-prompt-icon">construction</span>
 					<h3>Quick Account Maintenance</h3>
-					<p id="sync-media-migration-description" class="sync-modal-description">
-						We need to move your older synced media to a faster storage layout. This is a one-time process.
-						Please keep this tab open until it finishes.
+					<p id="cloud-storage-media-migration-description" class="cloud-storage-modal-description">
+						We need to move your older media in the cloud to a faster storage layout. This is a one-time
+						process. Please keep this tab open until it finishes.
 					</p>
 
-					<div id="sync-media-migration-progress-wrapper" class="hidden">
-						<div class="cloud-sync-quota-bar sync-media-migration-progress-bar">
-							<div id="sync-media-migration-progress-fill" class="cloud-sync-quota-fill"></div>
+					<div id="cloud-storage-media-migration-progress-wrapper" class="hidden">
+						<div class="cloud-storage-quota-bar cloud-storage-media-migration-progress-bar">
+							<div
+								id="cloud-storage-media-migration-progress-fill"
+								class="cloud-storage-quota-fill"
+							></div>
 						</div>
-						<span id="sync-media-migration-progress-label" class="cloud-sync-quota-label">Preparing…</span>
-						<span id="sync-media-migration-row-label" class="cloud-sync-quota-label"
+						<span id="cloud-storage-media-migration-progress-label" class="cloud-storage-quota-label"
+							>Preparing…</span
+						>
+						<span id="cloud-storage-media-migration-row-label" class="cloud-storage-quota-label"
 							>0 / 0 messages scanned</span
 						>
 					</div>
 
-					<p id="sync-media-migration-error" class="sync-modal-error hidden"></p>
+					<p id="cloud-storage-media-migration-error" class="cloud-storage-modal-error hidden"></p>
 
 					<div class="btn-array">
-						<button class="btn btn-primary" id="btn-sync-media-migration-start">Start Maintenance</button>
+						<button class="btn btn-primary" id="btn-cloud-storage-media-migration-start">
+							Start Maintenance
+						</button>
 					</div>
 				</div>
 			</div>
@@ -1389,57 +1398,73 @@
 
 							<div class="settings-page" data-settings-page="data" data-settings-title="Data Management">
 								<div class="settings-page-content">
-									<!-- Cloud Sync Section (Pro/Max only) -->
-									<div id="cloud-sync-section" class="hidden">
+									<!-- Cloud Storage Section (Pro/Max only) -->
+									<div id="cloud-storage-section" class="hidden">
 										<label class="setting-label">
-											<span class="material-symbols-outlined">cloud_sync</span>
-											<span>Cloud Sync</span>
+											<span class="material-symbols-outlined">cloud</span>
+											<span>Cloud Storage</span>
 											<span
 												class="material-symbols-outlined tooltip"
 												style="font-size: 0.885rem; opacity: 0.6; cursor: default"
-												info="Sync chats and personas to the cloud when you have an eligible subscription."
+												info="Keep your chats and personas encrypted in the cloud instead of in this browser, and open them on any device."
 												>info</span
 											>
 										</label>
-										<div class="cloud-sync-card settings-item">
-											<div class="cloud-sync-header">
-												<div class="cloud-sync-status">
-													<span id="sync-status-label">Disabled</span>
-													<span
-														id="sync-status-indicator"
-														class="sync-status-dot sync-status-idle"
-													></span>
-												</div>
-												<label class="uxtoggle">
-													<input type="checkbox" id="sync-toggle" />
-													<span class="uxtoggle-slider"></span>
-												</label>
+										<div class="cloud-storage-card settings-item">
+											<div class="cloud-storage-status">
+												<span
+													id="cloud-storage-status-indicator"
+													class="cloud-storage-status-dot cloud-storage-status-idle"
+												></span>
+												<span id="cloud-storage-status-label"
+													>Your chats and personas are on this device.</span
+												>
 											</div>
-											<div id="sync-details" class="cloud-sync-details hidden">
-												<div class="cloud-sync-quota">
-													<div class="cloud-sync-quota-bar">
-														<div id="sync-quota-fill" class="cloud-sync-quota-fill"></div>
-													</div>
-													<span id="sync-quota-label" class="cloud-sync-quota-label">—</span>
+											<div id="cloud-storage-quota" class="cloud-storage-quota hidden">
+												<div class="cloud-storage-quota-bar">
+													<div
+														id="cloud-storage-quota-fill"
+														class="cloud-storage-quota-fill"
+													></div>
 												</div>
-												<div class="cloud-sync-actions">
-													<div class="btn-array cloud-sync-actions-main">
-														<button class="btn btn-primary" id="btn-sync-now">
-															<span class="material-symbols-outlined">sync</span>
-															Sync Now
-														</button>
-														<button class="btn btn-danger" id="btn-sync-wipe">
-															<span class="material-symbols-outlined"
-																>delete_forever</span
-															>
-															Wipe Data
-														</button>
-													</div>
-												</div>
+												<span id="cloud-storage-quota-label" class="cloud-storage-quota-label"
+													>—</span
+												>
+											</div>
+											<div id="cloud-storage-left-on-device" class="cloud-storage-left hidden">
+												<span id="cloud-storage-left-on-device-label"></span>
+												<button class="btn btn-neutral" id="btn-cloud-storage-move-left">
+													Move
+												</button>
+											</div>
+											<div class="cloud-storage-actions">
+												<button class="btn btn-primary" id="btn-cloud-storage-move-to-cloud">
+													<span class="material-symbols-outlined">cloud_upload</span>
+													Move to Cloud Storage
+												</button>
+												<button class="btn btn-primary hidden" id="btn-cloud-storage-unlock">
+													<span class="material-symbols-outlined">lock_open</span>
+													Unlock
+												</button>
+												<button class="btn btn-primary hidden" id="btn-cloud-storage-refresh">
+													<span class="material-symbols-outlined">refresh</span>
+													Refresh
+												</button>
+												<button
+													class="btn btn-neutral hidden"
+													id="btn-cloud-storage-move-to-device"
+												>
+													<span class="material-symbols-outlined">cloud_download</span>
+													Move back to this device
+												</button>
+												<button class="btn btn-danger hidden" id="btn-cloud-storage-delete">
+													<span class="material-symbols-outlined">delete_forever</span>
+													Delete cloud data
+												</button>
 											</div>
 										</div>
-										<p id="sync-upgrade-hint" class="sync-upgrade-hint hidden">
-											Cloud sync is available with a Pro, Pro Plus, or Max subscription.
+										<p id="cloud-storage-upgrade-hint" class="cloud-storage-upgrade-hint hidden">
+											Cloud Storage is available with a Pro, Pro Plus, or Max subscription.
 										</p>
 									</div>
 
@@ -1899,20 +1924,20 @@
 					<h1 id="header-version">What's New in</h1>
 					<ul id="changelog">
 						<li>
-							<b>Mega Credits:</b> you get the credit back when a request fails before any reply arrives
+							<b>Cloud Storage:</b> this is the new name for Cloud Sync. Your chats and personas are now
+							in one place, either on your device or encrypted in the cloud
 						</li>
 						<li>
-							<b>Upgrading mid-month:</b> you keep the credits you have and get the difference between the
-							two plans for the rest of the month. The full monthly amount starts with the next month
+							<b>Moving your library:</b> move it to the cloud or back to your device in Settings → Data
+							Management. The app shows how far it is, and it's much faster
 						</li>
 						<li>
-							<b>Renewals:</b> new monthly credits arrive once the payment goes through, usually within
-							about an hour. Credits you have left work until then
+							<b>Moving back to your device:</b> this saves a readable copy in that browser and turns
+							Cloud Storage off. The encrypted copy stays in the cloud until you delete it or it's removed
+							after your plan ends
 						</li>
-						<li>
-							<b>Plans:</b> the plan cards always show the credits and storage each plan includes right
-							now
-						</li>
+						<li><b>Group chats:</b> regenerating in a dynamic group chat no longer deletes messages</li>
+						<li><b>Personas:</b> a message always goes to the persona you picked</li>
 					</ul>
 				</div>
 
@@ -2364,7 +2389,7 @@ Your Max plan no longer has a monthly usage limit.</textarea
 										</li>
 										<li class="feature-item">
 											<span class="feature-icon">✓</span
-											><span class="feature-text">Cloud Sync</span>
+											><span class="feature-text">Cloud Storage</span>
 										</li>
 										<li class="feature-item">
 											<span class="feature-icon">✓</span
@@ -2441,7 +2466,7 @@ Your Max plan no longer has a monthly usage limit.</textarea
 										</li>
 										<li class="feature-item">
 											<span class="feature-icon">✓</span
-											><span class="feature-text">More generous Cloud Sync</span>
+											><span class="feature-text">More generous Cloud Storage</span>
 										</li>
 										<li class="feature-item">
 											<span class="feature-icon">✓</span
@@ -2528,7 +2553,7 @@ Your Max plan no longer has a monthly usage limit.</textarea
 										</li>
 										<li class="feature-item">
 											<span class="feature-icon">✓</span
-											><span class="feature-text">Largest Cloud Sync Quotas</span>
+											><span class="feature-text">Largest Cloud Storage Quotas</span>
 										</li>
 										<li class="feature-item">
 											<span class="feature-icon">✓</span
@@ -3251,68 +3276,69 @@ Your Max plan no longer has a monthly usage limit.</textarea
 					</div>
 				</div>
 
-				<!-- Step 5.4: Cloud Sync Setup (Pro users only, when sync is disabled) -->
-				<div id="onboarding-cloud-sync-setup" class="onboarding-step hidden">
+				<!-- Step 5.4: Cloud Storage Setup (Pro users only, when it is off) -->
+				<div id="onboarding-cloud-storage-setup" class="onboarding-step hidden">
 					<div class="onboarding-content">
-						<h1 id="onboarding-cloud-sync-title" class="onboarding-title">Enable Cloud Sync</h1>
-						<p id="onboarding-cloud-sync-subtitle" class="onboarding-subtitle">
+						<h1 id="onboarding-cloud-storage-title" class="onboarding-title">Use Cloud Storage</h1>
+						<p id="onboarding-cloud-storage-subtitle" class="onboarding-subtitle">
 							Included with Pro, Pro Plus, and Max — set it up now or keep data local
 						</p>
 
 						<div class="onboarding-form onboarding-settings-form">
-							<div id="onboarding-cloud-sync-enable-group" class="onboarding-setting-group">
+							<div id="onboarding-cloud-storage-enable-group" class="onboarding-setting-group">
 								<label class="onboarding-checkbox-label">
-									<input type="checkbox" id="onboarding-cloud-sync-enable" checked />
+									<input type="checkbox" id="onboarding-cloud-storage-enable" checked />
 									<span class="onboarding-checkbox-custom"></span>
 									<div class="onboarding-checkbox-text">
-										<span class="material-symbols-outlined setting-icon">cloud_sync</span>
-										<span>Enable Cloud Sync</span>
+										<span class="material-symbols-outlined setting-icon">cloud</span>
+										<span>Use Cloud Storage</span>
 									</div>
 								</label>
 								<p class="setting-hint">
-									If enabled, your chats/personas are encrypted on-device before syncing.
+									If enabled, your chats and personas are encrypted on this device and moved to the
+									cloud.
 								</p>
 							</div>
 
 							<div class="onboarding-setting-group">
-								<label for="onboarding-cloud-sync-password" class="setting-label">
+								<label for="onboarding-cloud-storage-password" class="setting-label">
 									<span class="material-symbols-outlined setting-icon">lock</span>
 									Encryption Password
 								</label>
 								<input
 									type="password"
-									id="onboarding-cloud-sync-password"
+									id="onboarding-cloud-storage-password"
 									class="onboarding-select"
 									autocomplete="new-password"
 									placeholder="At least 8 characters"
 								/>
 							</div>
 
-							<div id="onboarding-cloud-sync-password-confirm-group" class="onboarding-setting-group">
-								<label for="onboarding-cloud-sync-password-confirm" class="setting-label">
+							<div id="onboarding-cloud-storage-password-confirm-group" class="onboarding-setting-group">
+								<label for="onboarding-cloud-storage-password-confirm" class="setting-label">
 									<span class="material-symbols-outlined setting-icon">verified_user</span>
 									Confirm Encryption Password
 								</label>
 								<input
 									type="password"
-									id="onboarding-cloud-sync-password-confirm"
+									id="onboarding-cloud-storage-password-confirm"
 									class="onboarding-select"
 									autocomplete="new-password"
 									placeholder="Re-enter password"
 								/>
 							</div>
 
-							<div id="onboarding-cloud-sync-status" class="onboarding-status hidden"></div>
+							<div id="onboarding-cloud-storage-status" class="onboarding-status hidden"></div>
 						</div>
 
 						<div class="onboarding-actions onboarding-actions-column">
 							<button
-								id="onboarding-btn-cloud-sync-continue"
+								id="onboarding-btn-cloud-storage-continue"
 								class="onboarding-btn-primary onboarding-btn-large"
 							>
 								Continue
 							</button>
-							<button id="onboarding-btn-cloud-sync-skip" class="onboarding-btn-text">
+							<button id="onboarding-btn-cloud-storage-skip" class="onboarding-btn-text">
 								Keep Data Local
 							</button>
 						</div>
@@ -3535,7 +3561,7 @@ Your Max plan no longer has a monthly usage limit.</textarea
 								You'll be redirected to checkout to complete your subscription.
 							</p>
 							<p id="summary-subscription-selection" class="onboarding-summary-selection">
-								Encrypted cloud sync is included with your subscription.
+								Encrypted Cloud Storage is included with your subscription.
 							</p>
 
 							<div class="onboarding-summary-features">
@@ -3838,7 +3864,7 @@ Your Max plan no longer has a monthly usage limit.</textarea
 								type="radio"
 								value="cloud"
 							/><span class="takeout-option__copy"
-								><strong>Cloud Sync</strong
+								><strong>Cloud Storage</strong
 								><small id="takeout-destination-cloud-note"
 									>Checks eligibility and unlock state</small
 								></span
@@ -3846,7 +3872,7 @@ Your Max plan no longer has a monthly usage limit.</textarea
 						>
 					</fieldset>
 					<button id="btn-takeout-prepare-cloud" class="btn btn-secondary hidden" type="button">
-						Set up or unlock Cloud Sync
+						Set up or unlock Cloud Storage
 					</button>
 					<div
 						id="takeout-conflicts"

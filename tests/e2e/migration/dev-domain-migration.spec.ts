@@ -66,8 +66,8 @@ test("an empty dev browser returns once to the same origin without a redirect lo
 	expect(arrivals.every((url) => new URL(url).origin === devServer)).toBe(true);
 });
 
-test("enabled Cloud Sync in dev returns to the same origin and retains its session", async ({ page }) => {
-	await serveApp(page, { server: devServer, syncEnabled: true });
+test("enabled Cloud Storage in dev returns to the same origin and retains its session", async ({ page }) => {
+	await serveApp(page, { server: devServer, cloudStorageOn: true });
 	await seed(page, { origin: devServer, signedIn: true, settings: { onboardingCompleted: "true" } });
 	const arrivals: string[] = [];
 	page.on("framenavigated", (frame) => {

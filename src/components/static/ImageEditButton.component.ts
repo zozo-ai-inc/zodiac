@@ -1,5 +1,6 @@
 import { isImageGenerationAvailable } from "../../services/Supabase.service";
-import { dispatchAppEvent, onAppEvent } from "../../events";
+import { getComposer, onComposerChange, updateComposer } from "../../services/Composer.service";
+import { onAppEvent } from "../../events";
 
 const imageEditingButton = document.querySelector<HTMLButtonElement>("#btn-edit");
 if (!imageEditingButton) {
@@ -7,34 +8,12 @@ if (!imageEditingButton) {
 	throw new Error("Missing DOM element: #btn-edit");
 }
 
-let imageEditingEnabled = false;
-
-function setImageEditingEnabled(enabled: boolean): void {
-	if (imageEditingEnabled === enabled) {
-		return;
-	}
-
-	imageEditingEnabled = enabled;
-	imageEditingButton!.classList.toggle("btn-toggled", enabled);
-	dispatchAppEvent("image-editing-toggled", { enabled });
-}
+const isActive = () => getComposer().imageMode === "editing";
 
 imageEditingButton.addEventListener("click", () => {
-	if (imageEditingButton.disabled) return;
-
-	setImageEditingEnabled(!imageEditingEnabled);
+	updateComposer({ imageMode: isActive() ? null : "editing" });
 });
-
-//listen for image-toggled event to disable button if needed
-onAppEvent("image-generation-toggled", (event) => {
-	if (event.detail.enabled && imageEditingEnabled) {
-		setImageEditingEnabled(false);
-	}
-});
-
-onAppEvent("composer-state-reset", () => {
-	setImageEditingEnabled(false);
-});
+onComposerChange(["imageMode"], () => imageEditingButton.classList.toggle("btn-toggled", isActive()));
 
 // Listen for auth and subscription changes
 onAppEvent("auth-state-changed", () => {
@@ -53,16 +32,12 @@ async function updateImageEditingState() {
 			imageEditingButton.style.display = "";
 		} else {
 			imageEditingButton.style.display = "none";
-			setImageEditingEnabled(false);
+			if (isActive()) updateComposer({ imageMode: null });
 		}
 	} catch {
 		// If not logged in or error, hide by default
 		imageEditingButton.style.display = "none";
 	}
-}
-
-export function isImageEditingActive(): boolean {
-	return imageEditingEnabled;
 }
 
 // Update state on initialization

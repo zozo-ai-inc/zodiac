@@ -1,5 +1,5 @@
-import { isImageEditingActive } from "./ImageEditButton.component";
-import { isImageModeActive } from "./ImageButton.component";
+import { getComposer, onComposerChange } from "../../services/Composer.service";
+import { getIsAnyGenerating, onRepliesChange } from "../../services/Replies.service";
 import { getLoraState } from "../../services/Lora.service";
 import {
 	getCurrentUser,
@@ -97,16 +97,7 @@ window.addEventListener(
 		})()
 );
 
-// Listen for image mode toggles
-window.addEventListener("image-generation-toggled", () => {
-	updateImageCreditsLabelVisibility();
-	renderLabel();
-});
-
-window.addEventListener("image-editing-toggled", () => {
-	updateImageCreditsLabelVisibility();
-	renderLabel();
-});
+onComposerChange(["imageMode"], refreshLabel);
 
 // Listen for LoRA state changes
 window.addEventListener("lora-state-changed", () => {
@@ -137,15 +128,9 @@ window.addEventListener("model-catalog-updated", refreshLabel);
 
 window.addEventListener("subscription-updated", () => void refreshSupplementalAllowanceState());
 
-window.addEventListener(
-	"generation-state-changed",
-	(event: any) =>
-		void (async () => {
-			if (event.detail?.anyGenerating === false) {
-				await refreshSupplementalAllowanceState();
-			}
-		})()
-);
+onRepliesChange(["generating"], () => {
+	if (!getIsAnyGenerating()) void refreshSupplementalAllowanceState();
+});
 
 function selectedChatModelConsumesImageCredits(): boolean {
 	if (subscriptionTier === "free" || hasUnlimitedImageCredits || !shouldPreferPremiumEndpoint()) {
@@ -156,11 +141,11 @@ function selectedChatModelConsumesImageCredits(): boolean {
 }
 
 function getActiveImageModel() {
-	if (isImageEditingActive()) {
+	if (getComposer().imageMode === "editing") {
 		return IMAGE_MODELS.find((model) => model.id === getSettings().imageEditModel && model.editing);
 	}
 
-	if (isImageModeActive()) {
+	if (getComposer().imageMode === "generation") {
 		return IMAGE_MODELS.find((model) => model.id === getSettings().imageModel && model.generation);
 	}
 
@@ -186,7 +171,7 @@ function getCompatibleActiveLoraCount(): number {
 }
 
 function getAllowanceMode(): AllowanceMode {
-	if (isImageEditingActive() || isImageModeActive()) {
+	if (getComposer().imageMode !== null) {
 		if (hasUnlimitedImageCredits) return null;
 		return getActiveImageRoute()?.route === "edge" ? "image" : null;
 	}
@@ -238,8 +223,8 @@ async function refreshSupplementalAllowanceState(): Promise<void> {
 }
 
 function calculateCreditsNeeded(): number {
-	const isEditing = isImageEditingActive();
-	const isGenerating = isImageModeActive();
+	const isEditing = getComposer().imageMode === "editing";
+	const isGenerating = getComposer().imageMode === "generation";
 
 	if (selectedChatModelConsumesImageCredits() && !isEditing && !isGenerating) {
 		return 1;
@@ -281,8 +266,8 @@ function hasInsufficientMegaCredits(): boolean {
 function checkAndDispatchInsufficientCreditsState(): void {
 	const allowanceMode = getAllowanceMode();
 	const isInsufficient = hasInsufficientCredits();
-	const isEditing = isImageEditingActive();
-	const isGenerating = isImageModeActive();
+	const isEditing = getComposer().imageMode === "editing";
+	const isGenerating = getComposer().imageMode === "generation";
 
 	const shouldBlock = isInsufficient && (isEditing || isGenerating);
 
@@ -370,8 +355,8 @@ function renderPopoverContent(): void {
 		return;
 	}
 
-	const isEditing = isImageEditingActive();
-	const isGenerating = isImageModeActive();
+	const isEditing = getComposer().imageMode === "editing";
+	const isGenerating = getComposer().imageMode === "generation";
 	const activeLorasCount = getCompatibleActiveLoraCount();
 	const creditsNeeded = calculateCreditsNeeded();
 	const totalCredits = imageCredits ?? 0;

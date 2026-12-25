@@ -4,19 +4,21 @@ import { makeChat } from "../../fixtures/chats";
 import { makeModelMessage, makeUserMessage } from "../../fixtures/messages";
 import { makePersona } from "../../fixtures/personas";
 import { useCloneableFiles } from "../../helpers/cloneableFiles";
-import { openFreshTestDb } from "../../helpers/db";
-import { createFakeSyncBackend, FAKE_USER_ID, type FakeSyncBackend } from "../../helpers/fakeSyncBackend";
+import { openFreshTestDb, readAllChats } from "../../helpers/db";
+import { createFakeCloudBackend, FAKE_USER_ID, type FakeCloudBackend } from "../../helpers/fakeCloudBackend";
 import type * as CloudChats from "../../../src/services/CloudChats.service";
+import type * as CloudPersonas from "../../../src/services/CloudPersonas.service";
 import type * as LocalChats from "../../../src/services/LocalChats.service";
-import type * as SyncService from "../../../src/services/Sync.service";
+import type * as CloudStorage from "../../../src/services/CloudStorage.service";
+import type * as LibraryMove from "../../../src/services/LibraryMove.service";
 import type { ChatMessage } from "../../../src/types/ChatMessage";
 import type { Db } from "../../../src/types/Db";
 import type { ToastOptions } from "../../../src/types/Toast";
 import { messageText } from "../../../src/utils/messageContent";
 
-// Sync-implementation test: changes that could not be uploaded, with real encryption and IndexedDB against an in-memory
+// Cloud implementation test: changes that could not be uploaded, with real encryption and IndexedDB against an in-memory
 // Supabase. How the app shows them is covered by tests/e2e/messages/pending-saves.spec.ts.
-const backendRef = vi.hoisted(() => ({ current: null as FakeSyncBackend | null }));
+const backendRef = vi.hoisted(() => ({ current: null as FakeCloudBackend | null }));
 const toasts = vi.hoisted(() => [] as Array<Omit<ToastOptions, "severity">>);
 
 vi.mock("../../../src/services/Supabase.service", () => ({
@@ -35,29 +37,39 @@ const CHAT = "00000000-0000-4000-8000-00000000000a";
 const PERSONA = "00000000-0000-4000-8000-00000000000b";
 const PASSWORD = "correct horse battery";
 
-let backend: FakeSyncBackend;
+let backend: FakeCloudBackend;
 
-type Device = { sync: typeof SyncService; chats: typeof CloudChats; localChats: typeof LocalChats; db: Db };
+type Device = {
+	storage: typeof CloudStorage;
+	move: typeof LibraryMove;
+	chats: typeof CloudChats;
+	personas: typeof CloudPersonas;
+	localChats: typeof LocalChats;
+	db: Db;
+};
 
 /** Opens the app again, or on another device: nothing is left in memory. */
 async function openDevice(): Promise<Device> {
 	vi.resetModules();
 	const { db } = await import("../../../src/services/Db.service");
-	const sync = await import("../../../src/services/Sync.service");
+	const account = await import("../../../src/services/CloudAccount.service");
+	const storage = await import("../../../src/services/CloudStorage.service");
+	const move = await import("../../../src/services/LibraryMove.service");
 	const chats = await import("../../../src/services/CloudChats.service");
+	const personas = await import("../../../src/services/CloudPersonas.service");
 	const localChats = await import("../../../src/services/LocalChats.service");
-	sync.initialize();
-	await sync.fetchSyncPreferences();
-	if (sync.isOnlineSyncEnabled()) expect(await sync.unlock(PASSWORD)).toBe(true);
-	return { sync, chats, localChats, db };
+	storage.initialize();
+	await account.fetchCloudPreferences();
+	if (account.isCloudStorageOn()) expect(await storage.unlock(PASSWORD)).toBe(true);
+	return { storage, move, chats, personas, localChats, db };
 }
 
 /** A device whose cloud holds a chat with the given messages and one persona. */
 async function openDeviceWithData(content: ChatMessage[]): Promise<Device> {
 	const device = await openDevice();
-	expect(await device.sync.setupSync(PASSWORD)).toEqual({ ok: true });
+	expect(await device.move.moveToCloud(PASSWORD)).toEqual({ ok: true });
 	await device.chats.createChat(makeChat({ id: CHAT, title: "Original title", content }));
-	expect(await device.sync.pushPersona(makePersona({ id: PERSONA, name: "Ada", lastModified: 1000 }))).toBe(true);
+	await device.personas.savePersona(makePersona({ id: PERSONA, name: "Ada", lastModified: 1000 }));
 	return device;
 }
 
@@ -78,10 +90,13 @@ const setText = (text: string) => (message: ChatMessage) => ({
 });
 const add = (text: string, position: number) => ({ add: [makeUserMessage(text, { position })] });
 const loadTexts = async ({ chats }: Device) => (await chats.loadMessages(CHAT)).messages.map(messageText);
-const personaNames = async ({ sync }: Device) => (await sync.fetchSyncedPersonas()).map((persona) => persona.name);
+const personaNames = async ({ personas }: Device) => {
+	personas.clearCache();
+	return (await personas.listPersonas()).map((persona) => persona.name);
+};
 const title = async ({ chats }: Device) => (await chats.getChat(CHAT))?.title;
 const cloudCount = () => backend.rowsOf("user_synced_chat_messages").length;
-const allUploaded = ({ sync }: Device) => vi.waitFor(() => expect(sync.getPendingSyncOperationCount()).toBe(0));
+const allUploaded = ({ storage }: Device) => vi.waitFor(() => expect(storage.getPendingChangeCount()).toBe(0));
 
 const expectToast = (text: RegExp) =>
 	vi.waitFor(() => expect(toasts.map((toast) => toast.text).join("\n")).toMatch(text));
@@ -95,7 +110,7 @@ beforeEach(async () => {
 	vi.spyOn(console, "warn").mockImplementation(() => undefined);
 	toasts.length = 0;
 	localStorage.clear();
-	backend = createFakeSyncBackend();
+	backend = createFakeCloudBackend();
 	backendRef.current = backend;
 	await openFreshTestDb().then((db) => db.close());
 });
@@ -110,7 +125,7 @@ describe("changes that could not be uploaded", () => {
 			.changeChat(CHAT, { edit: [{ id: question.id, change: setText("Edited secret") }] }, messages, keepIfFailed)
 			.catch(() => undefined);
 		await device.chats.changeChat(CHAT, add("New secret", 1e12), [], keepIfFailed).catch(() => undefined);
-		await device.sync.pushPersona(
+		await device.personas.savePersona(
 			makePersona({ id: PERSONA, name: "Edited persona secret", lastModified: 2000 }),
 			keepIfFailed
 		);
@@ -144,7 +159,7 @@ describe("changes that could not be uploaded", () => {
 			details: { title: "Late title" }
 		};
 		await device.chats.changeChat(CHAT, change, messages, keepIfFailed);
-		await device.sync.pushPersona(makePersona({ id: PERSONA, name: "Late", lastModified: 2000 }), keepIfFailed);
+		await device.personas.savePersona(makePersona({ id: PERSONA, name: "Late", lastModified: 2000 }), keepIfFailed);
 
 		// The other device has a browser of its own, so it does not see what this one has kept.
 		const kept = await device.db.table("pendingSaves").toArray();
@@ -153,7 +168,7 @@ describe("changes that could not be uploaded", () => {
 		const phone = await openDevice();
 		const edit = [{ id: first.id, change: setText("Newer edit") }];
 		await phone.chats.changeChat(CHAT, { edit, details: { title: "Newer title" } }, []);
-		await phone.sync.pushPersona(makePersona({ id: PERSONA, name: "Newer", lastModified: 3000 }));
+		await phone.personas.savePersona(makePersona({ id: PERSONA, name: "Newer", lastModified: 3000 }));
 
 		await device.db.table("pendingSaves").bulkAdd(kept);
 		const reopened = await openDevice();
@@ -194,7 +209,7 @@ describe("changes that could not be uploaded", () => {
 		await device.chats.changeChat(CHAT, add("Sent once", 1e12), [], keepIfFailed);
 		backend.supabase.rpc = rpc;
 		expect(cloudCount(), "the save did arrive").toBe(2);
-		expect(device.sync.getPendingSyncOperationCount()).toBe(1);
+		expect(device.storage.getPendingChangeCount()).toBe(1);
 
 		const reopened = await openDevice();
 		await allUploaded(reopened);
@@ -209,7 +224,7 @@ describe("changes that could not be uploaded", () => {
 		const { quotaBytes } = backend.state;
 		backend.state.quotaBytes = backend.usedBytes();
 		await device.chats.changeChat(CHAT, add("Too much", 1e12), [], keepIfFailed);
-		await vi.waitFor(() => expect(toasts.at(-1)?.title).toBe("Cloud sync storage is full"));
+		await vi.waitFor(() => expect(toasts.at(-1)?.title).toBe("Cloud Storage is full"));
 		expect(toasts.at(-1)?.text).toMatch(/kept on this device.*upload once there is space/);
 
 		const reopened = await openDevice();
@@ -241,7 +256,7 @@ describe("changes that could not be uploaded", () => {
 		restoreSaves();
 		await save(add("Next", 1e12 + 2));
 
-		expect(device.sync.getPendingSyncOperationCount()).toBe(0);
+		expect(device.storage.getPendingChangeCount()).toBe(0);
 		const elsewhere = await openDevice();
 		expect(await loadTexts(elsewhere)).toEqual(["Hello", "Edited reply", "Next"]);
 		expect(await title(elsewhere)).toBe("Third title");
@@ -254,11 +269,11 @@ describe("changes that could not be uploaded", () => {
 		const change = { ...add("Not uploaded", 1e12), details: { title: "New title" } };
 		await device.chats.changeChat(CHAT, change, [], keepIfFailed);
 		const persona = makePersona({ id: PERSONA, name: "Edited", lastModified: 2000 });
-		await device.sync.pushPersona(persona, keepIfFailed);
+		await device.personas.savePersona(persona, keepIfFailed);
 
-		expect(await device.sync.disableSync({ keepLocalCopy: true })).toEqual({ ok: true });
+		expect(await device.move.moveToDevice()).toEqual({ ok: true });
 
-		const [chat] = await device.localChats.getAllChatsWithMessages();
+		const [chat] = await readAllChats(device.localChats);
 		expect([chat.title, chat.content.map(messageText)]).toEqual(["New title", ["Hello", "Not uploaded"]]);
 		expect((await device.db.personalities.toArray()).map(({ name }) => name)).toEqual(["Edited"]);
 		expect(await device.db.table("pendingSaves").count(), "nothing is left to upload over it later").toBe(0);

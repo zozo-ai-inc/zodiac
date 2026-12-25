@@ -6,13 +6,16 @@ import { makePersona } from "../../fixtures/personas";
 import { waitForCondition } from "../../helpers/async";
 import { resetIndexedDb } from "../../helpers/db";
 import { bootstrapAppDom } from "../../helpers/dom";
+import { createFakeStorage, type FakeStorage } from "../../helpers/fakeStorage";
 
-vi.mock("../../../src/services/Sync.service", () => ({
-	isOnlineSyncEnabled: vi.fn(() => false),
-	isSyncActive: vi.fn(() => false),
-	fetchSyncedPersonas: vi.fn(async () => []),
-	deleteSyncedPersona: vi.fn(async () => true),
-	pushPersona: vi.fn(async () => true)
+// Where the library is: on this device, or in memory when a test puts it in the cloud.
+const cloud = vi.hoisted(() => ({ current: null as FakeStorage | null }));
+
+vi.mock("../../../src/services/CloudAccount.service", () => ({ isCloudStorageOn: () => cloud.current !== null }));
+vi.mock("../../../src/services/CloudStorage.service", () => ({
+	get cloudStorage() {
+		return cloud.current?.storage;
+	}
 }));
 
 vi.mock("../../../src/services/Pinning.service", () => ({
@@ -39,10 +42,6 @@ vi.mock("../../../src/services/Toast.service", () => ({
 	info: vi.fn(),
 	danger: vi.fn(),
 	warn: vi.fn()
-}));
-
-vi.mock("../../../src/events", () => ({
-	onAppEvent: vi.fn()
 }));
 
 vi.mock("../../../src/utils/helpers", () => ({
@@ -96,6 +95,7 @@ describe("Personality.service persona CRUD", () => {
 
 	beforeEach(async () => {
 		vi.resetModules();
+		cloud.current = null;
 		await resetIndexedDb();
 		bootstrapPersonalityDom();
 	});
@@ -147,41 +147,6 @@ describe("Personality.service persona CRUD", () => {
 			"Created Persona"
 		);
 		expect(document.querySelector("#personalitiesDiv .card-personality:not([id])")).not.toBeNull();
-	});
-
-	it("pushes persona creation through the sync boundary when cloud sync is active", async () => {
-		const syncService = await import("../../../src/services/Sync.service");
-		const { db: testDb, personalityService } = await loadPersonalityService();
-		db = testDb;
-
-		vi.mocked(syncService.isOnlineSyncEnabled).mockReturnValue(true);
-		vi.mocked(syncService.isSyncActive).mockReturnValue(true);
-		vi.mocked(syncService.fetchSyncedPersonas).mockResolvedValue([]);
-		vi.mocked(syncService.pushPersona).mockResolvedValue(true);
-
-		const created = await personalityService.add(
-			makeLocalPersonality({
-				name: "Synced Persona",
-				description: "Created while cloud sync is active.",
-				prompt: "Keep things synchronized."
-			}),
-			"persona-synced"
-		);
-
-		expect(created).toBe(true);
-		expect(syncService.pushPersona).toHaveBeenCalledWith(
-			expect.objectContaining({
-				id: "persona-synced",
-				name: "Synced Persona",
-				description: "Created while cloud sync is active."
-			}),
-			{ keepIfFailed: true, isNew: true }
-		);
-		expect(await testDb.personalities.get("persona-synced")).toBeUndefined();
-		expect(document.querySelector("#personality-persona-synced")).not.toBeNull();
-		expect(
-			document.querySelector<HTMLInputElement>("#personality-persona-synced input[name='personality']")?.value
-		).toBe("Synced Persona");
 	});
 
 	it("edits an existing persona without affecting others", async () => {
@@ -249,107 +214,6 @@ describe("Personality.service persona CRUD", () => {
 		expect(document.querySelector("#personality-persona-beta")).not.toBeNull();
 	});
 
-	it("pushes synced persona edits through the sync boundary without affecting others", async () => {
-		const syncService = await import("../../../src/services/Sync.service");
-		const alphaOriginal = makePersona({
-			id: "persona-synced-alpha",
-			name: "Synced Alpha",
-			description: "Original synced alpha description.",
-			prompt: "Original synced alpha prompt.",
-			syncedFrom: "market-alpha",
-			version: 7,
-			dateAdded: 1_700_000_000_000,
-			lastModified: 1_700_000_000_000
-		});
-		const betaOriginal = makePersona({
-			id: "persona-synced-beta",
-			name: "Synced Beta",
-			description: "Leave this synced persona alone.",
-			prompt: "Beta prompt.",
-			syncedFrom: "market-beta",
-			version: 4,
-			dateAdded: 1_700_000_100_000,
-			lastModified: 1_700_000_100_000
-		});
-		const remotePersonasById = new Map([
-			[alphaOriginal.id, alphaOriginal],
-			[betaOriginal.id, betaOriginal]
-		]);
-
-		vi.mocked(syncService.isOnlineSyncEnabled).mockReturnValue(true);
-		vi.mocked(syncService.isSyncActive).mockReturnValue(true);
-		vi.mocked(syncService.fetchSyncedPersonas).mockImplementation(async () => {
-			return Array.from(remotePersonasById.values()).map((persona) => structuredClone(persona));
-		});
-		vi.mocked(syncService.pushPersona).mockImplementation(async (persona) => {
-			remotePersonasById.set(persona.id, structuredClone(persona));
-			return true;
-		});
-
-		const { db: testDb, personalityService } = await loadPersonalityService();
-		db = testDb;
-
-		document
-			.querySelector<HTMLInputElement>("#personality-persona-synced-alpha input[name='personality']")
-			?.click();
-		expect((await personalityService.getSelected())?.name).toBe("Synced Alpha");
-
-		const untouchedBefore = structuredClone(remotePersonasById.get("persona-synced-beta"));
-
-		await personalityService.edit(
-			"persona-synced-alpha",
-			makeLocalPersonality({
-				name: "Synced Alpha Updated",
-				description: "Updated synced alpha description.",
-				prompt: "Keep synced edits precise.",
-				category: "assistant",
-				tags: ["synced", "updated"]
-			})
-		);
-
-		const updatedRemote = remotePersonasById.get("persona-synced-alpha");
-		expect(syncService.pushPersona).toHaveBeenCalledWith(
-			expect.objectContaining({
-				id: "persona-synced-alpha",
-				name: "Synced Alpha Updated",
-				description: "Updated synced alpha description.",
-				prompt: "Keep synced edits precise.",
-				category: "assistant",
-				tags: ["synced", "updated"],
-				syncedFrom: "market-alpha",
-				version: 0,
-				dateAdded: alphaOriginal.dateAdded
-			}),
-			{ keepIfFailed: true }
-		);
-		expect(updatedRemote).toMatchObject({
-			id: "persona-synced-alpha",
-			name: "Synced Alpha Updated",
-			description: "Updated synced alpha description.",
-			prompt: "Keep synced edits precise.",
-			category: "assistant",
-			tags: ["synced", "updated"],
-			syncedFrom: "market-alpha",
-			version: 0,
-			dateAdded: alphaOriginal.dateAdded
-		});
-		expect(updatedRemote?.lastModified).toBeGreaterThan(alphaOriginal.lastModified);
-		expect(remotePersonasById.get("persona-synced-beta")).toEqual(untouchedBefore);
-
-		expect(await testDb.personalities.toArray()).toEqual([]);
-		expect((await personalityService.getSelected())?.name).toBe("Synced Alpha Updated");
-		expect(document.querySelector("#personality-persona-synced-alpha")).not.toBeNull();
-		expect(
-			document.querySelector<HTMLInputElement>("#personality-persona-synced-alpha input[name='personality']")
-				?.value
-		).toBe("Synced Alpha Updated");
-		expect(
-			document.querySelector<HTMLInputElement>("#personality-persona-synced-alpha input[name='personality']")
-				?.checked
-		).toBe(true);
-		expect(document.querySelector("#personality-persona-synced-beta")).not.toBeNull();
-	});
-
 	it("deletes a persona and removes it from the UI", async () => {
 		const { db: testDb, personalityService } = await loadPersonalityService();
 		db = testDb;
@@ -395,86 +259,77 @@ describe("Personality.service persona CRUD", () => {
 		).toBe(true);
 	});
 
-	it("deletes a selected synced persona and falls back to the default persona", async () => {
-		const syncService = await import("../../../src/services/Sync.service");
-		const remotePersonasById = new Map([
-			[
-				"persona-synced-delete",
-				makePersona({
-					id: "persona-synced-delete",
-					name: "Delete Synced Persona",
-					description: "This synced persona should be removed.",
-					syncedFrom: "market-delete",
-					version: 3
-				})
-			],
-			[
-				"persona-synced-keep",
-				makePersona({
-					id: "persona-synced-keep",
-					name: "Keep Synced Persona",
-					description: "This synced persona should remain.",
-					syncedFrom: "market-keep",
-					version: 5
-				})
-			]
-		]);
-
-		vi.mocked(syncService.isOnlineSyncEnabled).mockReturnValue(true);
-		vi.mocked(syncService.isSyncActive).mockReturnValue(true);
-		vi.mocked(syncService.fetchSyncedPersonas).mockImplementation(async () => {
-			return Array.from(remotePersonasById.values()).map((persona) => structuredClone(persona));
-		});
-		vi.mocked(syncService.deleteSyncedPersona).mockImplementation(async (id: string) => {
-			return remotePersonasById.delete(id);
-		});
+	it("deletes a selected cloud persona and falls back to the default persona", async () => {
+		cloud.current = createFakeStorage();
+		const { personas } = cloud.current;
+		personas.set(
+			"persona-cloud-delete",
+			makePersona({
+				id: "persona-cloud-delete",
+				name: "Delete Cloud Persona",
+				description: "This cloud persona should be removed.",
+				syncedFrom: "market-delete",
+				version: 3
+			})
+		);
+		personas.set(
+			"persona-cloud-keep",
+			makePersona({
+				id: "persona-cloud-keep",
+				name: "Keep Cloud Persona",
+				description: "This cloud persona should remain.",
+				syncedFrom: "market-keep",
+				version: 5
+			})
+		);
 
 		const { db: testDb, personalityService } = await loadPersonalityService();
 		db = testDb;
 
 		document
-			.querySelector<HTMLInputElement>("#personality-persona-synced-delete input[name='personality']")
+			.querySelector<HTMLInputElement>("#personality-persona-cloud-delete input[name='personality']")
 			?.click();
-		expect((await personalityService.getSelected())?.name).toBe("Delete Synced Persona");
+		expect((await personalityService.getSelected())?.name).toBe("Delete Cloud Persona");
 
-		document.querySelector<HTMLButtonElement>("#personality-persona-synced-delete .btn-delete-card")?.click();
+		document.querySelector<HTMLButtonElement>("#personality-persona-cloud-delete .btn-delete-card")?.click();
 
 		await waitForCondition(
-			() => !remotePersonasById.has("persona-synced-delete"),
-			"Timed out waiting for synced persona deletion"
+			() => !personas.has("persona-cloud-delete"),
+			"Timed out waiting for cloud persona deletion"
 		);
 
-		expect(syncService.deleteSyncedPersona).toHaveBeenCalledWith("persona-synced-delete");
 		expect(await testDb.personalities.toArray()).toEqual([]);
-		expect(remotePersonasById.get("persona-synced-keep")).toMatchObject({
-			id: "persona-synced-keep",
-			name: "Keep Synced Persona"
+		expect(personas.get("persona-cloud-keep")).toMatchObject({
+			id: "persona-cloud-keep",
+			name: "Keep Cloud Persona"
 		});
 
 		const allPersonas = await personalityService.getAll();
 		expect(allPersonas).toEqual([
-			expect.objectContaining({ id: "persona-synced-keep", name: "Keep Synced Persona" })
+			expect.objectContaining({ id: "persona-cloud-keep", name: "Keep Cloud Persona" })
 		]);
 		expect((await personalityService.getSelected())?.name).toBe("Zozo Chat");
 
-		expect(document.querySelector("#personality-persona-synced-delete")).toBeNull();
-		expect(document.querySelector("#personality-persona-synced-keep")).not.toBeNull();
+		expect(document.querySelector("#personality-persona-cloud-delete")).toBeNull();
+		expect(document.querySelector("#personality-persona-cloud-keep")).not.toBeNull();
 		expect(
 			document.querySelector<HTMLInputElement>(
 				"#personalitiesDiv .card-personality:not([id]) input[name='personality']"
 			)?.checked
 		).toBe(true);
 	});
-	it("keeps a synced persona's card and selection when deleting it fails", async () => {
-		const syncService = await import("../../../src/services/Sync.service");
+
+	it("keeps a cloud persona's card and selection when deleting it fails", async () => {
 		const toastService = await import("../../../src/services/Toast.service");
-		vi.mocked(syncService.isOnlineSyncEnabled).mockReturnValue(true);
-		vi.mocked(syncService.isSyncActive).mockReturnValue(true);
-		vi.mocked(syncService.fetchSyncedPersonas).mockImplementation(async () => [
+		cloud.current = createFakeStorage();
+		cloud.current.personas.set(
+			"persona-stays",
 			makePersona({ id: "persona-stays", name: "Stays Put", description: "Its delete fails." })
-		]);
+		);
 		// The cloud refuses the delete, for example because the device is offline.
-		vi.mocked(syncService.deleteSyncedPersona).mockResolvedValue(false);
+		cloud.current.storage.deletePersona = async () => {
+			throw new Error("network request failed");
+		};
 
 		const { db: testDb, personalityService } = await loadPersonalityService();
 		db = testDb;
@@ -482,17 +337,15 @@ describe("Personality.service persona CRUD", () => {
 
 		document.querySelector<HTMLButtonElement>("#personality-persona-stays .btn-delete-card")?.click();
 		await waitForCondition(
-			() => vi.mocked(syncService.deleteSyncedPersona).mock.calls.length > 0,
-			"Timed out waiting for the delete attempt"
+			() => vi.mocked(toastService.danger).mock.calls.length > 0,
+			"Timed out waiting for the user to be told"
 		);
-		await new Promise((resolve) => setTimeout(resolve, 0));
 
 		expect(
 			document.querySelector("#personality-persona-stays"),
 			"a persona that was not deleted should keep its card"
 		).not.toBeNull();
 		expect((await personalityService.getSelected())?.name).toBe("Stays Put");
-		expect(toastService.danger).toHaveBeenCalled();
 	});
 });
 
