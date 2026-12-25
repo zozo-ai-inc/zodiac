@@ -54,11 +54,17 @@
 			(() => {
 				const reloadedKey = "startup_reloaded";
 				let handled = false;
+				let reloadTimer;
 
 				function showError() {
 					document.querySelector("#main-container").inert = true;
 					document.querySelector("#startup-error").hidden = false;
 					document.querySelector("#btn-startup-retry").focus();
+				}
+
+				function hideError() {
+					document.querySelector("#main-container").inert = false;
+					document.querySelector("#startup-error").hidden = true;
 				}
 
 				function recover() {
@@ -78,7 +84,7 @@
 
 					if (canReload) {
 						// The pause gives a deploy a moment to make its files available.
-						setTimeout(() => location.reload(), 1000);
+						reloadTimer = setTimeout(() => location.reload(), 1000);
 					} else if (document.readyState === "loading") {
 						document.addEventListener("DOMContentLoaded", showError);
 					} else {
@@ -90,12 +96,18 @@
 				window.addEventListener(
 					"error",
 					(event) => {
-						if (event.target instanceof HTMLScriptElement && event.target.type === "module") recover();
+						const script = event.target;
+						if (!(script instanceof HTMLScriptElement) || script.type !== "module") return;
+						// Extensions and the host add scripts of their own, which ad blockers stop. The app starts without them.
+						if (new URL(script.src, location.href).origin === location.origin) recover();
 					},
 					true
 				);
 				window.addEventListener("startup-failed", recover);
 				window.addEventListener("startup-succeeded", () => {
+					// The script that failed was not needed. Reloading anyway would fail the same way, over and over.
+					clearTimeout(reloadTimer);
+					hideError();
 					try {
 						sessionStorage.removeItem(reloadedKey);
 					} catch {
@@ -1923,6 +1935,10 @@
 				<div id="whats-new" class="hidden">
 					<h1 id="header-version">What's New in</h1>
 					<ul id="changelog">
+						<li>
+							<b>Endless refreshing:</b> the page no longer keeps refreshing when a VPN or ad blocker
+							blocks trackers
+						</li>
 						<li>
 							<b>Cloud Storage:</b> this is the new name for Cloud Sync. Your chats and personas are now
 							in one place, either on your device or encrypted in the cloud

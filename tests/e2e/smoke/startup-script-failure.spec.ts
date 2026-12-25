@@ -96,3 +96,45 @@ test("a script that fails to load in a running app does not reload it or lose th
 	await expect(page.locator("#startup-error")).toBeHidden();
 	expect(pageLoads()).toBe(1);
 });
+
+// Ad blockers stop scripts that the host or an extension adds to the page, which the app does not need.
+// One served from the app's own address looks like a missing file, so it may cost one reload when the start is slow.
+for (const { name, src, allowedLoads } of [
+	{ name: "another site's script", src: "https://blocked.example/beacon.js", allowedLoads: 1 },
+	{ name: "a script the app can do without", src: "/optional.js", allowedLoads: 2 }
+]) {
+	test(`the app does not keep reloading without ${name}`, async ({ page }) => {
+		await stubExternalTraffic(page, []);
+		await seedLocalSettings(page);
+		await page.clock.install();
+		const pageLoads = countPageLoads(page);
+		await page.route(
+			(url) => url.href === src || url.pathname === src,
+			(route) => route.abort("blockedbyclient")
+		);
+		await page.route(
+			(url) => url.pathname === "/",
+			async (route) => {
+				const response = await route.fetch();
+				const html = await response.text();
+				await route.fulfill({
+					response,
+					body: html.replace("</body>", `<script type="module" src="${src}"></script></body>`)
+				});
+			}
+		);
+		const blocked = page.waitForEvent("requestfailed", (request) => request.url().endsWith(src));
+		await page.goto("/");
+		await blocked;
+		// Longer than the pause before a reload, so one that is on its way happens before the draft.
+		await page.clock.runFor(2_000);
+		await expect(page.locator("#main-container")).toHaveAttribute("aria-busy", "false", { timeout: 15_000 });
+		await page.locator("#messageInput").fill("An unsent draft");
+
+		await page.clock.runFor(60_000);
+
+		await expect(page.locator("#messageInput")).toHaveText("An unsent draft");
+		await expect(page.locator("#startup-error")).toBeHidden();
+		expect(pageLoads(), "a working app should not reload itself").toBeLessThanOrEqual(allowedLoads);
+	});
+}
