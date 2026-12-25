@@ -52,6 +52,15 @@ export interface DbChat extends Chat {
 	id: string;
 }
 
+export interface ChatsState {
+	/** Details of all chats by id, as last read or saved. */
+	chats: ReadonlyMap<string, DbChat>;
+	currentChatId: string | null;
+	/** The open chat while its messages are being read. */
+	loadingChatId: string | null;
+	sortMode: ChatSortMode;
+}
+
 export interface MessageEdit {
 	id: string;
 	/** Gets the message as it is stored now and returns it changed, without modifying it. */

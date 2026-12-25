@@ -2,6 +2,7 @@ import { messageText } from "../../utils/messageContent";
 import { onAppEvent } from "../../events";
 import { SETTINGS_STORAGE_KEYS } from "../../constants/SettingsStorageKeys";
 import * as chatsService from "../../services/Chats.service";
+import { getIsGenerating, onRepliesChange } from "../../services/Replies.service";
 import * as messageService from "../../services/Message.service";
 import * as personalityService from "../../services/Personality.service";
 import * as settingsService from "../../services/Settings.service";
@@ -1340,11 +1341,10 @@ window.addEventListener("roleplay-send-requested", (event) => {
 	})();
 });
 
-window.addEventListener("generation-state-changed", (event: Event) => {
+onRepliesChange(["generating"], () => {
 	void (async () => {
-		const detail = (event as CustomEvent<{ isGenerating: boolean }>).detail;
 		const wasGenerating = isGenerating;
-		isGenerating = !!detail?.isGenerating;
+		isGenerating = getIsGenerating(chatsService.getCurrentChatId());
 
 		if (composerEnabled) {
 			syncSuggestionControls();
@@ -1376,9 +1376,9 @@ onAppEvent("settings-loaded-from-storage", () => {
 	updateSelectedActionsSummary();
 });
 
-document.querySelector<HTMLDivElement>("#personalitiesDiv")?.addEventListener("change", () => {
-	void refreshComposerAvailability();
-});
+personalityService.onPersonasChange(["selectedId"], () => void refreshComposerAvailability());
+// The selected persona itself may have been edited.
+window.addEventListener("persona-list-updated", () => void refreshComposerAvailability());
 
 ensuredRoleplaySuggestionModelSelect.addEventListener("change", () => {
 	settingsService.updateSettings({ roleplaySuggestionModel: ensuredRoleplaySuggestionModelSelect.value });

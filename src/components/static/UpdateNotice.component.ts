@@ -1,5 +1,6 @@
 import { APP_VERSION, LATEST_RELEASE_API_URL, OFFICIAL_HOSTNAME } from "../../constants/App";
-import { onAppEvent } from "../../events";
+import { getComposer, onComposerChange } from "../../services/Composer.service";
+import { getIsAnyGenerating, onRepliesChange } from "../../services/Replies.service";
 import { getDeployUpdate, getReleaseUpdate, type AppUpdate } from "../../utils/versionCheck";
 
 const RELOADED_BUILD_STORAGE_KEY = "update_notice_reloaded_build";
@@ -8,7 +9,6 @@ const MINUTE_MS = 60_000;
 
 const messageBoxElement = document.querySelector<HTMLDivElement>("#message-box");
 const messageInputElement = document.querySelector<HTMLDivElement>("#messageInput");
-const attachmentsInputElement = document.querySelector<HTMLInputElement>("#attachments");
 const noticeElement = document.querySelector<HTMLDivElement>("#update-notice");
 const titleElement = document.querySelector<HTMLElement>("#update-notice-title");
 const descriptionElement = document.querySelector<HTMLElement>("#update-notice-description");
@@ -19,7 +19,6 @@ const dismissButtonElement = document.querySelector<HTMLButtonElement>("#btn-upd
 if (
 	!messageBoxElement ||
 	!messageInputElement ||
-	!attachmentsInputElement ||
 	!noticeElement ||
 	!titleElement ||
 	!descriptionElement ||
@@ -32,7 +31,6 @@ if (
 
 const messageBox = messageBoxElement;
 const messageInput = messageInputElement;
-const attachmentsInput = attachmentsInputElement;
 const notice = noticeElement;
 const title = titleElement;
 const description = descriptionElement;
@@ -48,7 +46,6 @@ const checkIntervalMs = isOfficialHost ? 5 * MINUTE_MS : 6 * 60 * MINUTE_MS;
 const refocusCheckGapMs = isOfficialHost ? MINUTE_MS : checkIntervalMs;
 
 let pendingUpdate: AppUpdate | null = null;
-let anyGenerating = false;
 let lastCheckedAt = 0;
 let checkTimer: number | undefined;
 
@@ -93,7 +90,7 @@ async function findUpdate(currentBuildId: string): Promise<AppUpdate | null> {
 }
 
 function isComposerIdle(): boolean {
-	return !anyGenerating && !messageInput.textContent?.trim() && !attachmentsInput.files?.length;
+	return !getIsAnyGenerating() && !messageInput.textContent?.trim() && getComposer().attachments.length === 0;
 }
 
 // Taking over mid-draft or mid-response would cost the user their work, so wait for a quiet composer.
@@ -159,12 +156,8 @@ dismissButton.addEventListener("click", () => {
 });
 
 messageInput.addEventListener("input", presentPendingUpdate);
-// The chat input drops the file from its own state while handling this same event.
-document.addEventListener("attachmentremoved", () => window.setTimeout(presentPendingUpdate), true);
-onAppEvent("generation-state-changed", (event) => {
-	anyGenerating = event.detail.anyGenerating;
-	presentPendingUpdate();
-});
+onComposerChange(["attachments"], presentPendingUpdate);
+onRepliesChange(["generating"], presentPendingUpdate);
 
 // The dev server has no build identity and changes constantly, so it never checks.
 if (buildId) {

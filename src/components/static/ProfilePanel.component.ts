@@ -2,6 +2,7 @@ import type { SubscriptionTier } from "../../types/Supabase";
 import type { User } from "../../types/User";
 import * as supabaseService from "../../services/Supabase.service";
 import * as toastService from "../../services/Toast.service";
+import { getIsAnyGenerating, onRepliesChange } from "../../services/Replies.service";
 import { dispatchAppEvent, onAppEvent } from "../../events";
 
 const pfpChangeButton = document.querySelector("#btn-change-pfp");
@@ -118,8 +119,8 @@ onAppEvent("subscription-updated", (event) => {
 	showCreditBalances().catch((error) => console.error("Failed to refresh credit balances:", error));
 });
 
-onAppEvent("generation-state-changed", (event) => {
-	if (!event.detail.anyGenerating) {
+onRepliesChange(["generating"], () => {
+	if (!getIsAnyGenerating()) {
 		showCreditBalances().catch((error) => console.error("Failed to refresh credit balances:", error));
 	}
 });

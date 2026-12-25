@@ -1,5 +1,6 @@
 import { isImageGenerationAvailable } from "../../services/Supabase.service";
-import { dispatchAppEvent, onAppEvent } from "../../events";
+import { getComposer, onComposerChange, updateComposer } from "../../services/Composer.service";
+import { onAppEvent } from "../../events";
 
 const imageButton = document.querySelector<HTMLButtonElement>("#btn-image");
 if (!imageButton) {
@@ -7,34 +8,14 @@ if (!imageButton) {
 	throw new Error("Missing DOM element: #btn-image");
 }
 
-let isImageModeEnabled = false;
-
-function setImageModeEnabled(enabled: boolean): void {
-	if (isImageModeEnabled === enabled) {
-		return;
-	}
-
-	isImageModeEnabled = enabled;
-	imageButton!.classList.toggle("btn-toggled", enabled);
-	dispatchAppEvent("image-generation-toggled", { enabled });
-}
+const isActive = () => getComposer().imageMode === "generation";
 
 imageButton.addEventListener("click", () => {
-	if (imageButton.disabled) return;
-
-	setImageModeEnabled(!isImageModeEnabled);
+	updateComposer({ imageMode: isActive() ? null : "generation" });
 });
+onComposerChange(["imageMode"], () => imageButton.classList.toggle("btn-toggled", isActive()));
 
-//listen for image-editing-toggled event to disable button if needed
-onAppEvent("image-editing-toggled", (event) => {
-	if (event.detail.enabled && isImageModeEnabled) {
-		setImageModeEnabled(false);
-	}
-});
-
-onAppEvent("composer-state-reset", () => {
-	setImageModeEnabled(false);
-});
+onAppEvent("composer-state-reset", () => updateComposer({ imageMode: null }));
 
 // Listen for auth and subscription changes
 onAppEvent("auth-state-changed", () => {
@@ -51,16 +32,12 @@ async function updateImageButtonState() {
 			imageButton.style.display = "";
 		} else {
 			imageButton.style.display = "none";
-			setImageModeEnabled(false);
+			if (isActive()) updateComposer({ imageMode: null });
 		}
 	} catch {
 		// If not logged in or error, show by default (probably Free tier)
 		imageButton.style.display = "";
 	}
-}
-
-export function isImageModeActive(): boolean {
-	return isImageModeEnabled;
 }
 
 // Update state on initialization

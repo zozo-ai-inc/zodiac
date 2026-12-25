@@ -21,7 +21,10 @@ vi.mock("../../../src/services/CloudSettings.service", () => ({ SETTINGS_PUSH_DE
 
 vi.mock("../../../src/services/Chats.service", () => ({ getCurrentChat: async () => null }));
 vi.mock("../../../src/services/Message.service", () => ({ send: async () => undefined }));
-vi.mock("../../../src/services/Personality.service", () => ({ getSelected: async () => null }));
+vi.mock("../../../src/services/Personality.service", () => ({
+	onPersonasChange: () => undefined,
+	getSelected: async () => null
+}));
 
 const CONTROLS = import.meta.glob(
 	"../../../src/components/static/{ApiKeyInput,DelimiterSettings,DisplaySettings,ImageEditModelSelector,ImageModelSelector,ModelSelector,ReasoningEffortSelect,RoleplayComposer,SettingsToggles,SteppedSlider,TemperatureSlider,ThinkingSelector,maxOutputTokens}.component.ts"

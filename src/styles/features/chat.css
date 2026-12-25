@@ -1257,35 +1257,7 @@ input[name="currentChat"][value="none"] {
 	background-color: rgba(220, 53, 69, 0.8) !important;
 }
 
-/* History Image Preview */
-.history-image-preview {
-	position: relative;
-	border: 2px solid color-mix(in srgb, var(--primary) 50%, transparent);
-	box-shadow: 0 0 8px color-mix(in srgb, var(--primary) 30%, transparent);
-	transition: all 0.2s ease;
-}
-
-.history-image-preview:hover {
-	border-color: color-mix(in srgb, var(--primary) 80%, transparent);
-	box-shadow: 0 0 12px color-mix(in srgb, var(--primary) 50%, transparent);
-	transform: scale(1.02);
-}
-
-.history-image-preview::before {
-	content: "";
-	position: absolute;
-	inset: 0;
-	background: linear-gradient(135deg, color-mix(in srgb, var(--primary) 10%, transparent), transparent);
-	pointer-events: none;
-}
-
-.history-image-thumbnail {
-	height: 100%;
-	object-fit: cover;
-	object-position: center;
-	aspect-ratio: 1;
-}
-
+/* Marks an attached image that came from the chat */
 .history-image-badge {
 	position: absolute;
 	bottom: 0;
@@ -1300,14 +1272,6 @@ input[name="currentChat"][value="none"] {
 	text-transform: uppercase;
 	letter-spacing: 0.5px;
 	pointer-events: none;
-}
-
-.history-image-preview .btn-remove-attachment {
-	background-color: rgba(0, 0, 0, 0.75) !important;
-}
-
-.history-image-preview .btn-remove-attachment:hover {
-	background-color: rgba(220, 53, 69, 0.9) !important;
 }
 
 /* Message highlight animation when scrolled to */

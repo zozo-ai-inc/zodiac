@@ -68,10 +68,6 @@ export async function createRpgGroupChat(options: {
 	try {
 		const id = await chatsService.addChatRecord(chat);
 		await chatsService.loadChat(id);
-		const chatInput = document.querySelector<HTMLInputElement>(`#chat${id}`);
-		if (chatInput) {
-			chatInput.checked = true;
-		}
 		return id;
 	} catch (error) {
 		console.error("createRpgGroupChat: failed to create group chat", error);
@@ -134,10 +130,6 @@ export async function createDynamicGroupChat(options: {
 	try {
 		const id = await chatsService.addChatRecord(chat);
 		await chatsService.loadChat(id);
-		const chatInput = document.querySelector<HTMLInputElement>(`#chat${id}`);
-		if (chatInput) {
-			chatInput.checked = true;
-		}
 		return id;
 	} catch (error) {
 		console.error("createDynamicGroupChat: failed to create group chat", error);
@@ -196,13 +188,7 @@ export async function updateRpgGroupChat(
 	});
 
 	// If this is the current chat, reload it to reflect changes in UI
-	const currentId = chatsService.getCurrentChatId();
-	if (currentId === chatId) {
-		await chatsService.loadChat(chatId);
-	} else {
-		// Just refresh the sidebar entry
-		await chatsService.refreshChatListAfterActivity();
-	}
+	if (chatsService.getCurrentChatId() === chatId) await chatsService.loadChat(chatId);
 
 	return true;
 }
@@ -255,12 +241,7 @@ export async function updateDynamicGroupChat(
 	});
 
 	// If this is the current chat, reload it to reflect changes in UI
-	const currentId = chatsService.getCurrentChatId();
-	if (currentId === chatId) {
-		await chatsService.loadChat(chatId);
-	} else {
-		await chatsService.refreshChatListAfterActivity();
-	}
+	if (chatsService.getCurrentChatId() === chatId) await chatsService.loadChat(chatId);
 
 	return true;
 }
