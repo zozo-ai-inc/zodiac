@@ -293,7 +293,7 @@ function showEnableModal() {
 	if (cloudModalTitle) cloudModalTitle.textContent = "Enter Encryption Password";
 	if (cloudModalDescription)
 		cloudModalDescription.textContent =
-			"The chats and personas on this device move to the cloud and are merged with the copy that is there. Enter your encryption password to continue.";
+			"The chats and personas on this device move to the cloud and are merged with the copy that is there. Chats and personas you deleted on this device since moving back can return, because the cloud still has its copy. Enter your encryption password to continue.";
 	cloudPasswordConfirm?.classList.add("hidden");
 	if (btnCloudSkip) btnCloudSkip.textContent = "Cancel";
 	showModal(cloudModal);
@@ -645,7 +645,7 @@ btnCloudDelete?.addEventListener(
 			const shouldDelete = await confirmDialog(
 				cloudAccount.isCloudStorageOn()
 					? "This permanently deletes every chat and persona in the cloud, and your encryption password. They are not stored on this device. To keep them, cancel and move them back to this device first."
-					: "This permanently deletes the encrypted copy in the cloud, and your encryption password. The chats and personas on this device stay.",
+					: "This permanently deletes the encrypted copy in the cloud, and your encryption password. The chats and personas on this device stay. Close Zozo Chat on your other devices and in other tabs first. One that is still open keeps saving to the cloud, and what it saved there is deleted too.",
 				{ okText: "Delete cloud data", danger: true }
 			);
 			if (shouldDelete) await runWithButton(btnCloudDelete, "Deleting…", deleteCloudData);
