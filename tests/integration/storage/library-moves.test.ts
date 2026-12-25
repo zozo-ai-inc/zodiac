@@ -8,7 +8,7 @@ import { useCloneableFiles } from "../../helpers/cloneableFiles";
 import { openFreshTestDb, readAllChats } from "../../helpers/db";
 import { createFakeCloudBackend, FAKE_USER_ID, type FakeCloudBackend } from "../../helpers/fakeCloudBackend";
 import { describeMessage } from "../../helpers/messageFacts";
-import { installIndexedDbSample } from "../../helpers/storedSamples";
+import { CLOUD_SAMPLES, installCloudSample, installIndexedDbSample } from "../../helpers/storedSamples";
 import type { DbChat } from "../../../src/types/Chat";
 import type { ChatMessage } from "../../../src/types/ChatMessage";
 import { messageText } from "../../../src/utils/messageContent";
@@ -33,7 +33,7 @@ const PASSWORD = "correct horse battery";
 
 let backend: FakeCloudBackend;
 
-async function openDevice() {
+async function openDevice(password = PASSWORD) {
 	vi.resetModules();
 	const { db } = await import("../../../src/services/Db.service");
 	const account = await import("../../../src/services/CloudAccount.service");
@@ -43,7 +43,7 @@ async function openDevice() {
 	const move = await import("../../../src/services/LibraryMove.service");
 	const { cloudStorage: storage, unlock } = await import("../../../src/services/CloudStorage.service");
 	await account.fetchCloudPreferences();
-	if (account.isCloudStorageOn()) expect(await unlock(PASSWORD)).toBe(true);
+	if (account.isCloudStorageOn()) expect(await unlock(password)).toBe(true);
 	return { db, account, storage, cloudChats, cloudPersonas, localChats, move };
 }
 type Device = Awaited<ReturnType<typeof openDevice>>;
@@ -426,5 +426,64 @@ describe("moving back to this device", () => {
 		await change;
 
 		expect(texts((await device.localChats.getChat(CHAT))!.content)).toEqual(["Hello", "Reply, finished meanwhile"]);
+	});
+});
+
+// Released versions store messages by position (format 2). A chat moves to rows by id (format 3) when it is first
+// changed by a version that knows those, so an account can have both.
+describe.each(
+	CLOUD_SAMPLES.flatMap((version) => [
+		{ version, format: 2 },
+		{ version, format: 3 }
+	])
+)("a chat uploaded by $version, in message format $format", ({ version, format }) => {
+	async function openSample() {
+		const { password } = installCloudSample(backend, version);
+		const device = await openDevice(password);
+		const [{ id, title }] = await device.cloudChats.listChats();
+		if (format === 3) await device.cloudChats.changeChat(id, { details: { title } }, []);
+		expect(backend.rowsOf("user_synced_chats").map((row) => row.message_format)).toEqual([format]);
+		const before = await inCloud(device, id);
+		expect(before.length).toBeGreaterThan(0);
+		return { device, password, id, title, before, personas: await cloudPersonaNames(device) };
+	}
+	const inCloud = async ({ cloudChats }: Device, id: string) =>
+		await Promise.all((await cloudChats.loadCompleteMessages(id, { media: true })).map(describeMessage));
+	const onDevice = async ({ localChats }: Device, id: string) =>
+		await Promise.all((await localChats.getChat(id))!.content.map(describeMessage));
+
+	it("moves to the device whole, and back with what changed there", async () => {
+		const { device, password, id, title, before, personas } = await openSample();
+
+		expect(await device.move.moveToDevice()).toEqual({ ok: true });
+
+		expect(await deviceTitles(device)).toEqual([title]);
+		expect(await onDevice(device, id)).toEqual(before);
+		expect(await devicePersonas(device)).toEqual(personas);
+		expect(backend.rowsOf("user_synced_chats")[0].message_format, "copying does not change it").toBe(format);
+
+		const chat = (await device.localChats.getChat(id))!;
+		const edited = setText("Edited on the device")(chat.content[0]);
+		const added = makeUserMessage("Added on the device", { position: 1e12 });
+		const content = [edited, ...chat.content.slice(1), added];
+		await device.localChats.putChats([{ ...chat, lastModified: new Date(9_000_000_000_000), content }]);
+		const changed = await onDevice(device, id);
+		expect(await device.move.turnOnAgain(password)).toEqual({ ok: true });
+
+		expect(await inCloud(device, id)).toEqual(changed);
+		expect(changed.slice(1, -1), "the other messages are the ones from before").toEqual(before.slice(1));
+		expect(await deviceTitles(device)).toEqual([]);
+	});
+
+	it("is saved whole by the final download before the cloud copy is deleted", async () => {
+		const { device, id, title, before, personas } = await openSample();
+		backend.state.plan = "grace period";
+
+		expect(await device.move.downloadAndDelete()).toEqual({ ok: true });
+
+		expect(backend.state.purgeCount).toBe(1);
+		expect(await deviceTitles(device)).toEqual([title]);
+		expect(await onDevice(device, id)).toEqual(before);
+		expect(await devicePersonas(device)).toEqual(personas);
 	});
 });

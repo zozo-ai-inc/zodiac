@@ -6,7 +6,7 @@ import { useCloneableFiles } from "../../helpers/cloneableFiles";
 import { openFreshTestDb } from "../../helpers/db";
 import { createFakeCloudBackend, FAKE_USER_ID, type FakeCloudBackend } from "../../helpers/fakeCloudBackend";
 import { describeMessage } from "../../helpers/messageFacts";
-import { base64Bytes, CLOUD_SAMPLES, describeOldMessage, readCloudSample } from "../../helpers/storedSamples";
+import { CLOUD_SAMPLES, describeOldMessage, installCloudSample } from "../../helpers/storedSamples";
 import type * as CloudChats from "../../../src/services/CloudChats.service";
 import type * as LibraryMove from "../../../src/services/LibraryMove.service";
 import type { ChatMessage } from "../../../src/types/ChatMessage";
@@ -77,18 +77,7 @@ beforeEach(async () => {
 });
 
 describe("chats uploaded by released versions", () => {
-	async function openSample(version: string) {
-		const sample = readCloudSample(version);
-		for (const [table, rows] of Object.entries(sample.rows)) {
-			for (const row of rows) {
-				backend.rowsOf(table).push(table === "user_synced_chats" ? { ...row, message_format: 2 } : { ...row });
-			}
-		}
-		for (const [path, base64] of Object.entries(sample.blobs)) {
-			backend.state.blobs.set(path, new Blob([base64Bytes(base64)]));
-		}
-		return await openDevice(sample.password);
-	}
+	const openSample = (version: string) => openDevice(installCloudSample(backend, version).password);
 
 	/** What the rows say, decrypted here instead of by the code under test. */
 	async function readOldMessages(): Promise<any[]> {

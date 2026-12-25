@@ -143,6 +143,13 @@ for (const key of ["Escape", "Enter"]) {
 			await expect(page.locator(button)).toBeEnabled();
 		}
 
+		await page.reload();
+		await page.locator("#btn-cloud-storage-forgot-password").click();
+		await expect(page.locator("#btn-dialog-cancel")).toBeFocused();
+		await page.keyboard.press(key);
+		await expect(page.locator("#dialog")).toBeHidden();
+		await expect(page.locator("#cloud-storage-modal"), "it asks for the password again").toBeVisible();
+
 		expect(backend.state.purgeCount, "nothing is deleted without choosing to").toBe(0);
 		expect(backend.rowsOf("user_synced_chats")).toHaveLength(1);
 		expect(backend.rowsOf("user_sync_preferences")[0].sync_enabled).toBe(true);
