@@ -582,6 +582,12 @@ function setupMessageRegeneration(messageElement: HTMLElement, messageId: string
 		console.error("Refresh button not found");
 		return;
 	}
+	const { chats, currentChatId } = chatsService.getChatsState();
+	if (chats.get(currentChatId ?? "")?.groupChat?.mode === "dynamic") {
+		// Dynamic group chats cannot regenerate.
+		refreshButton.remove();
+		return;
+	}
 
 	refreshButton.addEventListener(
 		"click",

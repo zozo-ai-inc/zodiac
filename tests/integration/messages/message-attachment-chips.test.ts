@@ -18,7 +18,8 @@ vi.mock("../../../src/services/Personality.service", () => ({
 }));
 
 vi.mock("../../../src/services/Chats.service", () => ({
-	getCurrentChat: vi.fn(async () => ({ id: "chat" }))
+	getCurrentChat: vi.fn(async () => ({ id: "chat" })),
+	getChatsState: vi.fn(() => ({ chats: new Map(), currentChatId: "chat" }))
 }));
 
 vi.mock("../../../src/services/Message.service", () => ({

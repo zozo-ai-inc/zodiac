@@ -767,13 +767,14 @@ export async function regenerate(messageId: string): Promise<void> {
 	if (index < 0) throw new ChatChangeError("message-changed");
 
 	if (chat.groupChat) {
+		// Checked before anything is deleted, because nothing would replace it.
+		if (chat.groupChat.mode !== "rpg") {
+			warn({ title: "Not supported", text: "Regeneration for dynamic group chats is not supported yet." });
+			return;
+		}
 		await removeMessages(targetChatId, messages, messages.slice(index));
 		try {
-			if (chat.groupChat.mode === "rpg") {
-				await send("", { targetChatId });
-			} else {
-				warn({ title: "Not supported", text: "Regeneration for dynamic group chats is not supported yet." });
-			}
+			await send("", { targetChatId });
 		} catch (error: any) {
 			console.error(error);
 			showSendErrorToast("Error regenerating message", error);

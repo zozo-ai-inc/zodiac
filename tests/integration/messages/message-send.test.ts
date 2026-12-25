@@ -1131,6 +1131,29 @@ describe("Message send lifecycle", () => {
 		);
 	});
 
+	it("regenerating in a dynamic group chat, which is not supported, deletes no messages", async () => {
+		seedMockPersonas([{ id: "persona-dyn", persona: { name: "Dynamic Alpha" } }]);
+		const { db: testDb, chatsService, messageService } = await loadServices();
+		db = testDb;
+		const texts = ["One", "Reply one", "Two", "Reply two"];
+		const chatId = await createAndLoadChat({
+			chatsService,
+			chat: makeChat({
+				id: "chat-dynamic-regenerate",
+				title: "Dynamic Group Chat",
+				content: texts.map((text, index) =>
+					index % 2 === 0 ? makeUserMessage(text) : makeModelMessage(text, { personalityid: "persona-dyn" })
+				),
+				groupChat: { mode: "dynamic", participantIds: ["persona-dyn"], dynamic: { allowPings: false } }
+			})
+		});
+
+		await messageService.regenerate(await getMessageId("Reply one"));
+
+		expect(getVisibleMessageTexts()).toEqual(texts);
+		expect((await readStoredChat(testDb, chatId))?.content.map(messageText)).toEqual(texts);
+	});
+
 	it("regeneration in an RPG group chat round prunes later round DOM and state consistently", async () => {
 		seedMockPersonas([
 			{
