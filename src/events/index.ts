@@ -236,6 +236,12 @@ export interface LibraryMovedDetail {
 	enabled: boolean;
 }
 
+/** Which chat a move of the library is at. */
+export interface LibraryMoveProgressDetail {
+	current: number;
+	total: number;
+}
+
 /** What another device changed took the place of what this one showed. */
 export interface CloudChatChangedDetail {
 	chatId: string;
@@ -318,6 +324,7 @@ export const EventNames = {
 	CLOUD_STATE_CHANGED: "cloud-state-changed",
 	CLOUD_QUOTA_UPDATED: "cloud-quota-updated",
 	LIBRARY_MOVED: "library-moved",
+	LIBRARY_MOVE_PROGRESS: "library-move-progress",
 	CLOUD_SETTINGS_APPLIED: "cloud-settings-applied",
 	CLOUD_CHAT_CHANGED: "cloud-chat-changed",
 	CLOUD_PERSONAS_CHANGED: "cloud-personas-changed",
@@ -400,6 +407,7 @@ export interface AppEventMap {
 	[EventNames.CLOUD_STATE_CHANGED]: CloudStateChangedDetail;
 	[EventNames.CLOUD_QUOTA_UPDATED]: CloudQuotaUpdatedDetail;
 	[EventNames.LIBRARY_MOVED]: LibraryMovedDetail;
+	[EventNames.LIBRARY_MOVE_PROGRESS]: LibraryMoveProgressDetail;
 	[EventNames.CLOUD_SETTINGS_APPLIED]: CloudSettingsAppliedDetail;
 	[EventNames.CLOUD_CHAT_CHANGED]: CloudChatChangedDetail;
 	[EventNames.CLOUD_PERSONAS_CHANGED]: Record<string, never>;

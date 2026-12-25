@@ -280,15 +280,22 @@ async function readMessageRow(key: CryptoKey, row: MessageRow): Promise<ChatMess
 
 /**
  * Loads the messages before a point in a chat, or its latest ones, in order. A message that cannot be decrypted is left
- * out, or fails the call when `requireAll` is set.
+ * out, or fails the call when `requireAll` is set. With `isRowRead`, the caller has just used readChatRow(), so the row
+ * is not fetched again to find out where the messages are.
  */
 export async function loadMessages(
 	chatId: string,
-	options: { before?: OlderMessages; limit?: number; signal?: AbortSignal; requireAll?: boolean } = {}
+	options: {
+		before?: OlderMessages;
+		limit?: number;
+		signal?: AbortSignal;
+		requireAll?: boolean;
+		isRowRead?: boolean;
+	} = {}
 ): Promise<LoadedPage> {
 	const { limit = Infinity, signal, requireAll } = options;
 	const { userId, key } = await getAccess();
-	const { format, inlineContent } = await getState(chatId);
+	const { format, inlineContent } = (options.isRowRead && states.get(chatId)) || (await getState(chatId));
 
 	const fetchPage = async (before: OlderMessages | undefined, size: number) => {
 		if (format === 2) {
@@ -438,9 +445,10 @@ export async function loadMedia(messages: ChatMessage[]): Promise<ChatMessage[]>
 /** All of a chat's messages with their media, or an error when any of it could still be read later. */
 export async function loadCompleteMessages(
 	chatId: string,
-	options: { media?: boolean; signal?: AbortSignal } = {}
+	options: { media?: boolean; signal?: AbortSignal; isRowRead?: boolean } = {}
 ): Promise<ChatMessage[]> {
-	const { messages } = await loadMessages(chatId, { signal: options.signal, requireAll: true });
+	const { signal, isRowRead } = options;
+	const { messages } = await loadMessages(chatId, { signal, isRowRead, requireAll: true });
 	return options.media ? await loadMedia(messages) : messages;
 }
 
@@ -716,8 +724,35 @@ export async function uploadChat(chat: DbChat, options: { replace?: boolean } = 
 		return;
 	}
 	const { messages } = await loadMessages(chat.id, { requireAll: true });
+	await bringUpToDate(existing, messages, chat, options);
+}
+
+const isNewer = (a: DbChat, b: DbChat) => (a.lastModified?.getTime() ?? 0) > (b.lastModified?.getTime() ?? 0);
+
+/**
+ * Does the same as uploadChat() for a chat on this device, given the cloud's `row` of it. The device's chat is read whole
+ * only when some of it has to be uploaded, because reading its media is slow.
+ */
+export async function uploadStoredChat(
+	row: ChatRow,
+	chat: { details: DbChat; messageIds: string[]; read: () => Promise<DbChat> }
+): Promise<void> {
+	const existing = await readChatRow(row);
+	const { messages } = await loadMessages(row.id, { requireAll: true, isRowRead: true });
+	const storedIds = new Set(messages.map((message) => message.id));
+	if (!isNewer(chat.details, existing) && chat.messageIds.every((id) => storedIds.has(id))) return;
+	await bringUpToDate(existing, messages, await chat.read());
+}
+
+/** `existing` and `messages` are the chat as the cloud has it. */
+async function bringUpToDate(
+	existing: DbChat,
+	messages: ChatMessage[],
+	chat: DbChat,
+	options: { replace?: boolean } = {}
+): Promise<void> {
 	const stored = new Map(messages.map((message) => [message.id, message]));
-	const wins = options.replace || (chat.lastModified?.getTime() ?? 0) > (existing.lastModified?.getTime() ?? 0);
+	const wins = options.replace || isNewer(chat, existing);
 	const change: ChatChange = {
 		add: chat.content.filter((message) => !stored.has(message.id)),
 		edit: wins

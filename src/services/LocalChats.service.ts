@@ -103,6 +103,18 @@ export async function readChat(id: string): Promise<DbChat | undefined> {
 	});
 }
 
+/** The ids of a chat's messages, without reading the messages: their media makes that slow. */
+export async function listMessageIds(chatId: string): Promise<string[]> {
+	return await db.transaction("r", db.chats, db.messages, async () => {
+		const row = await db.chats.get(chatId);
+		if (row && !isConverted(row)) {
+			return convertLegacyChatContent(chatId, row.content as unknown[]).map((message) => message.id);
+		}
+		const range = db.messages.where("[chatId+position]").between([chatId, -Infinity], [chatId, Infinity]);
+		return ((await range.primaryKeys()) as unknown as [string, string][]).map(([, id]) => id);
+	});
+}
+
 /** Returns where the last message of a chat is, or undefined when it has none. */
 export async function getLastPosition(chatId: string): Promise<number | undefined> {
 	const range = db.messages.where("[chatId+position]").between([chatId, -Infinity], [chatId, Infinity]);
