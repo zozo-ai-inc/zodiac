@@ -22,7 +22,16 @@ export const MESSAGES_MOVED = "This chat was updated by a newer version. Refresh
 
 const isConverted = (row: ChatRow) => !Array.isArray(row.content);
 
-const toDetails = ({ content: _content, ...details }: ChatRow): ChatDetails & { id: string } => details;
+/** Imports of older versions stored the date of the last change as text. */
+function toDate(value: unknown): Date | undefined {
+	const date = value ? new Date(value as string | number | Date) : undefined;
+	return date && !Number.isNaN(date.getTime()) ? date : undefined;
+}
+
+const toDetails = ({ content: _content, lastModified, ...details }: ChatRow): ChatDetails & { id: string } => ({
+	...details,
+	lastModified: toDate(lastModified)
+});
 
 const toMessage = ({ chatId: _chatId, ...message }: MessageRow): ChatMessage => message;
 
@@ -59,6 +68,12 @@ export async function listChats(): Promise<DbChat[]> {
 	return (await db.chats.orderBy("timestamp").toArray()).map((row) => ({ ...toDetails(row), content: [] }));
 }
 
+/** A chat's details, without its messages. */
+export async function getChatDetails(id: string): Promise<DbChat | undefined> {
+	const row = await db.chats.get(id);
+	return row && { ...toDetails(row), content: [] };
+}
+
 export async function getChat(id: string): Promise<DbChat | undefined> {
 	try {
 		return await db.transaction("rw", db.chats, db.messages, async () => {
@@ -76,17 +91,15 @@ export async function getChat(id: string): Promise<DbChat | undefined> {
 	}
 }
 
-/** Reads every chat without converting any, so it never writes. */
-export async function getAllChatsWithMessages(): Promise<DbChat[]> {
+/** Reads a whole chat without converting it, so it never writes. */
+export async function readChat(id: string): Promise<DbChat | undefined> {
 	return await db.transaction("r", db.chats, db.messages, async () => {
-		const chats: DbChat[] = [];
-		for (const row of await db.chats.orderBy("timestamp").toArray()) {
-			const content = isConverted(row)
-				? await readMessages(row.id)
-				: convertLegacyChatContent(row.id, row.content as unknown[]);
-			chats.push({ ...toDetails(row), content });
-		}
-		return chats;
+		const row = await db.chats.get(id);
+		if (!row) return undefined;
+		const content = isConverted(row)
+			? await readMessages(id)
+			: convertLegacyChatContent(id, row.content as unknown[]);
+		return { ...toDetails(row), content };
 	});
 }
 
@@ -96,27 +109,45 @@ export async function getLastPosition(chatId: string): Promise<number | undefine
 	return (await range.last())?.position;
 }
 
-/** Saves a change, touching only the messages it names. Returns the messages it added and edited. */
-export async function changeChat(id: string, change: ChatChange): Promise<ChatMessage[]> {
+/**
+ * Saves a change, touching only the messages it names. `loaded` are the chat's messages as the app last saw them; one
+ * that another tab changed since is not overwritten. Returns the messages it added and edited, and the chat's details.
+ */
+export async function changeChat(
+	id: string,
+	change: ChatChange,
+	loaded: ChatMessage[]
+): Promise<{ messages: ChatMessage[]; details: DbChat }> {
 	return await db.transaction("rw", db.chats, db.messages, async () => {
 		const row = await db.chats.get(id);
 		if (!row) throw new ChatChangeError("chat-deleted");
 		if (!isConverted(row)) await convertChat(row);
 
+		const seen = new Map(loaded.map((message) => [message.id, message]));
+		const assertUnchanged = (stored: MessageRow | undefined) => {
+			const known = stored && seen.get(stored.id);
+			if (known && !hasSameContent(known, stored)) throw new ChatChangeError("message-changed");
+		};
+
 		const edits = change.edit ?? [];
 		const current = await db.messages.bulkGet(edits.map((edit) => [id, edit.id]));
 		const edited = edits.flatMap((edit, index): ChatMessage[] => {
 			const message = current[index];
+			if (!edit.onNewerVersion) assertUnchanged(message);
 			if (message) return [{ ...edit.change(toMessage(message)), id: edit.id }];
 			if (edit.onNewerVersion) return [];
 			throw new ChatChangeError("message-changed");
 		});
 		const saved = [...(change.add ?? []), ...edited];
 
+		const removed = (change.remove ?? []).map((messageId): [string, string] => [id, messageId]);
+		(await db.messages.bulkGet(removed)).forEach(assertUnchanged);
+
 		await db.messages.bulkPut(saved.map((message) => ({ ...message, chatId: id })));
-		await db.messages.bulkDelete((change.remove ?? []).map((messageId) => [id, messageId]));
-		await db.chats.update(id, { ...change.details, lastModified: new Date() });
-		return saved;
+		await db.messages.bulkDelete(removed);
+		const details = { ...toDetails(row), ...change.details, lastModified: new Date() };
+		await db.chats.update(id, { ...change.details, lastModified: details.lastModified });
+		return { messages: saved, details: { ...details, content: [] } };
 	});
 }
 

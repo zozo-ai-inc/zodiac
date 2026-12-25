@@ -74,16 +74,16 @@ test("a changed maintenance banner reappears after an earlier one was dismissed"
 	await page.locator("#maintenance-banner-dismiss").click();
 	await expect(banner).toBeHidden();
 
-	remote.set({ enabled: true, message: "Cloud sync is currently unavailable." });
+	remote.set({ enabled: true, message: "Cloud Storage is currently unavailable." });
 	await loadWithBannerConfigApplied(page, () => page.reload());
 
 	await expect(banner).toBeVisible();
-	await expect(banner).toContainText("Cloud sync is currently unavailable.");
+	await expect(banner).toContainText("Cloud Storage is currently unavailable.");
 
 	await page.locator("#maintenance-banner-dismiss").click();
 	await expect(banner).toBeHidden();
 
-	remote.set({ enabled: true, message: "Cloud sync is currently unavailable.", style: "warning" });
+	remote.set({ enabled: true, message: "Cloud Storage is currently unavailable.", style: "warning" });
 	await loadWithBannerConfigApplied(page, () => page.reload());
 
 	await expect(banner).toBeVisible();
@@ -91,7 +91,7 @@ test("a changed maintenance banner reappears after an earlier one was dismissed"
 	await page.locator("#maintenance-banner-dismiss").click();
 	await expect(banner).toBeHidden();
 
-	remote.set({ enabled: true, message: "Cloud sync is currently unavailable.", style: "warning", id: "2" });
+	remote.set({ enabled: true, message: "Cloud Storage is currently unavailable.", style: "warning", id: "2" });
 	await loadWithBannerConfigApplied(page, () => page.reload());
 
 	await expect(banner).toBeVisible();
@@ -137,7 +137,7 @@ test("the maintenance banner shrinks back after a narrow viewport made it taller
 	await page.setViewportSize(wideViewport);
 	await serveBanner(page, {
 		enabled: true,
-		message: "Scheduled maintenance tonight. Cloud sync and image generation will be unavailable for an hour."
+		message: "Scheduled maintenance tonight. Cloud Storage and image generation will be unavailable for an hour."
 	});
 	await loadWithBannerConfigApplied(page, () => page.goto("/"));
 

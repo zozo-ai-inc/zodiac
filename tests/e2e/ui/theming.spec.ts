@@ -177,11 +177,11 @@ test("the Add LoRA button keeps its primary button colour", async ({ page }) => 
 	expect(background, "Add LoRA should be filled with the primary colour").toBe(primary);
 });
 
-// The quota bar only shows with cloud sync on; its track colour is what matters, so read it as rendered on a light surface.
-test("the cloud sync quota track is visible on light surfaces", async ({ page }) => {
+// The quota bar only shows with Cloud Storage on; its track colour is what matters, so read it as rendered on a light surface.
+test("the Cloud Storage quota track is visible on light surfaces", async ({ page }) => {
 	await openAppInTheme(page, "blue", "light");
 	const track = await page
-		.locator(".cloud-sync-quota-bar")
+		.locator(".cloud-storage-quota-bar")
 		.first()
 		.evaluate((element) => getComputedStyle(element).backgroundColor);
 	const [r, g, b, alpha] = parseColors(track)[0];

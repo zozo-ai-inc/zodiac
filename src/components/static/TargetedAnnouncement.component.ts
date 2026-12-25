@@ -43,7 +43,7 @@ const actionButton = actionButtonElement;
 let activeUserId: string | null = null;
 let loadingUserId: string | null = null;
 let loadedUserId: string | null = null;
-let syncStartupSettledUserId: string | null = null;
+let cloudStartupSettledUserId: string | null = null;
 let currentAnnouncement: Announcement | null = null;
 let appReady = false;
 let presentationPaused = false;
@@ -108,7 +108,7 @@ function showNextAnnouncement(): void {
 		currentAnnouncement ||
 		!announcement ||
 		(!activeUserId && !isDebugAnnouncement) ||
-		(activeUserId !== null && syncStartupSettledUserId !== activeUserId) ||
+		(activeUserId !== null && cloudStartupSettledUserId !== activeUserId) ||
 		(!modalAlreadyOpen && !canPresent())
 	) {
 		return;
@@ -227,15 +227,15 @@ appDialogs.forEach((dialog) => overlayObserver.observe(dialog, { attributes: tru
 // Capture the non-bubbling surface event, then allow any handoff to another dialog to finish.
 document.addEventListener("surface-closed", () => requestAnimationFrame(showNextAnnouncement), true);
 
-onAppEvent("sync-startup-settled", (event) => {
-	syncStartupSettledUserId = event.detail.userId;
+onAppEvent("cloud-startup-settled", (event) => {
+	cloudStartupSettledUserId = event.detail.userId;
 	showNextAnnouncement();
 });
 
 onAppEvent("auth-state-changed", (event) => {
 	if (event.detail.loggedIn && event.detail.session) {
 		const userId = event.detail.session.user.id;
-		if (syncStartupSettledUserId !== userId) syncStartupSettledUserId = null;
+		if (cloudStartupSettledUserId !== userId) cloudStartupSettledUserId = null;
 		activeUserId = userId;
 		void loadAnnouncements(userId);
 		return;
@@ -244,7 +244,7 @@ onAppEvent("auth-state-changed", (event) => {
 	activeUserId = null;
 	loadingUserId = null;
 	loadedUserId = null;
-	syncStartupSettledUserId = null;
+	cloudStartupSettledUserId = null;
 	currentAnnouncement = null;
 	announcements = debugAnnouncement ? [debugAnnouncement] : [];
 	presentationPaused = !debugAnnouncement;

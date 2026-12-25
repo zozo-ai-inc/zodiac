@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SETTINGS_STORAGE_KEYS } from "../../../src/constants/SettingsStorageKeys";
 
-const syncTestState = vi.hoisted(() => {
+const cloudTestState = vi.hoisted(() => {
 	const state = {
 		encryptedSettings: [] as Array<Record<string, string>>,
 		activeUpserts: 0,
@@ -63,7 +63,7 @@ const syncTestState = vi.hoisted(() => {
 
 vi.mock("../../../src/services/Supabase.service", () => ({
 	supabase: {
-		from: syncTestState.from
+		from: cloudTestState.from
 	},
 	getCurrentUser: vi.fn(async () => ({ id: "user-1" })),
 	getSubscriptionTier: vi.fn(() => "pro"),
@@ -76,7 +76,7 @@ vi.mock("../../../src/services/Crypto.service", () => ({
 	fromHex: vi.fn(() => new Uint8Array([1])),
 	toHex: vi.fn(() => "hex"),
 	encrypt: vi.fn(async (_key: CryptoKey, plaintext: string) => {
-		syncTestState.encryptedSettings.push(JSON.parse(plaintext));
+		cloudTestState.encryptedSettings.push(JSON.parse(plaintext));
 		return { ciphertext: new Uint8Array([1]), iv: new Uint8Array([2]) };
 	})
 }));
@@ -102,10 +102,10 @@ vi.mock("../../../src/events", () => ({
 	dispatchAppEvent: vi.fn()
 }));
 
-async function importActiveSyncService() {
-	const syncService = await import("../../../src/services/Sync.service");
-	await syncService.fetchSyncPreferences();
-	return syncService;
+async function importActiveCloudSettings() {
+	const cloudSettings = await import("../../../src/services/CloudSettings.service");
+	await (await import("../../../src/services/CloudAccount.service")).fetchCloudPreferences();
+	return cloudSettings;
 }
 
 describe("settings push queue", () => {
@@ -113,52 +113,52 @@ describe("settings push queue", () => {
 		vi.useRealTimers();
 		vi.resetModules();
 		localStorage.clear();
-		syncTestState.reset();
+		cloudTestState.reset();
 	});
 
 	it("collapses debounced settings pushes into one trailing upload", async () => {
 		vi.useFakeTimers();
-		const syncService = await importActiveSyncService();
+		const cloudSettings = await importActiveCloudSettings();
 
 		localStorage.setItem(SETTINGS_STORAGE_KEYS.MODEL, "first-model");
-		syncService.queueSettingsPush({ label: "settings", debounceMs: 2000 });
+		cloudSettings.queueSettingsPush({ label: "settings", debounceMs: 2000 });
 
 		localStorage.setItem(SETTINGS_STORAGE_KEYS.MODEL, "second-model");
-		syncService.queueSettingsPush({ label: "settings", debounceMs: 2000 });
+		cloudSettings.queueSettingsPush({ label: "settings", debounceMs: 2000 });
 
 		await vi.advanceTimersByTimeAsync(1999);
-		expect(syncTestState.encryptedSettings).toEqual([]);
+		expect(cloudTestState.encryptedSettings).toEqual([]);
 
 		await vi.advanceTimersByTimeAsync(1);
 
-		expect(syncTestState.encryptedSettings).toEqual([{ [SETTINGS_STORAGE_KEYS.MODEL]: "second-model" }]);
-		syncTestState.resolveNextUpsert();
+		expect(cloudTestState.encryptedSettings).toEqual([{ [SETTINGS_STORAGE_KEYS.MODEL]: "second-model" }]);
+		cloudTestState.resolveNextUpsert();
 	});
 
 	it("serializes immediate settings pushes so the latest snapshot uploads last", async () => {
-		const syncService = await importActiveSyncService();
+		const cloudSettings = await importActiveCloudSettings();
 
 		localStorage.setItem(SETTINGS_STORAGE_KEYS.MODEL, "first-model");
-		syncService.queueSettingsPush({ label: "settings" });
+		cloudSettings.queueSettingsPush({ label: "settings" });
 
-		await vi.waitFor(() => expect(syncTestState.pendingUpserts).toHaveLength(1));
+		await vi.waitFor(() => expect(cloudTestState.pendingUpserts).toHaveLength(1));
 
 		localStorage.setItem(SETTINGS_STORAGE_KEYS.MODEL, "second-model");
-		syncService.queueSettingsPush({ label: "settings" });
+		cloudSettings.queueSettingsPush({ label: "settings" });
 
 		await Promise.resolve();
-		expect(syncTestState.encryptedSettings).toEqual([{ [SETTINGS_STORAGE_KEYS.MODEL]: "first-model" }]);
-		expect(syncTestState.pendingUpserts).toHaveLength(1);
+		expect(cloudTestState.encryptedSettings).toEqual([{ [SETTINGS_STORAGE_KEYS.MODEL]: "first-model" }]);
+		expect(cloudTestState.pendingUpserts).toHaveLength(1);
 
-		syncTestState.resolveNextUpsert();
-		await vi.waitFor(() => expect(syncTestState.pendingUpserts).toHaveLength(1));
+		cloudTestState.resolveNextUpsert();
+		await vi.waitFor(() => expect(cloudTestState.pendingUpserts).toHaveLength(1));
 
-		expect(syncTestState.encryptedSettings).toEqual([
+		expect(cloudTestState.encryptedSettings).toEqual([
 			{ [SETTINGS_STORAGE_KEYS.MODEL]: "first-model" },
 			{ [SETTINGS_STORAGE_KEYS.MODEL]: "second-model" }
 		]);
-		expect(syncTestState.maxConcurrentUpserts).toBe(1);
+		expect(cloudTestState.maxConcurrentUpserts).toBe(1);
 
-		syncTestState.resolveNextUpsert();
+		cloudTestState.resolveNextUpsert();
 	});
 });

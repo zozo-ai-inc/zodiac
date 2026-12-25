@@ -4,6 +4,7 @@ import type * as LocalChats from "../../../src/services/LocalChats.service";
 import type { DbChat } from "../../../src/types/Chat";
 import type { Db } from "../../../src/types/Db";
 import { useCloneableFiles } from "../../helpers/cloneableFiles";
+import { readAllChats } from "../../helpers/db";
 import { describeMessage } from "../../helpers/messageFacts";
 import { describeOldMessage, INDEXEDDB_SAMPLES, installIndexedDbSample } from "../../helpers/storedSamples";
 
@@ -51,7 +52,7 @@ describe("databases left by released versions", () => {
 		const sample = await openApp(version);
 		const expected = await describeChats(sample.tables.chats, describeOldMessage);
 
-		expect(await describeChats(await localChats.getAllChatsWithMessages(), describeMessage)).toEqual(expected);
+		expect(await describeChats(await readAllChats(localChats), describeMessage)).toEqual(expected);
 		expect(await db.messages.count(), "reading every chat for an export converts nothing").toBe(0);
 		expect(await describeChats(await readChats(), describeMessage), "opening them converts them").toEqual(expected);
 		expect(await describeChats(await readChats(), describeMessage), "and they stay that way").toEqual(expected);
@@ -92,16 +93,20 @@ describe("databases left by released versions", () => {
 		const sample = await openApp("v1.8.19");
 		const old = sample.tables.chats.find((chat) => chat.content.length > 2 && !chat.groupChat);
 		await localChats.convertStoredChats();
-		await localChats.changeChat(old.id, {
-			add: [
-				{
-					id: crypto.randomUUID(),
-					position: Date.now(),
-					role: "user",
-					content: [{ type: "text", text: "new" }]
-				}
-			]
-		});
+		await localChats.changeChat(
+			old.id,
+			{
+				add: [
+					{
+						id: crypto.randomUUID(),
+						position: Date.now(),
+						role: "user",
+						content: [{ type: "text", text: "new" }]
+					}
+				]
+			},
+			[]
+		);
 
 		// The older tab read the chat before it was converted, and writes the whole chat back.
 		const added = { role: "user", parts: [{ text: "from the old tab" }] };

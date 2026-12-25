@@ -4,14 +4,14 @@ import { makeChat } from "../../fixtures/chats";
 import { makeUserMessage } from "../../fixtures/messages";
 import { useCloneableFiles } from "../../helpers/cloneableFiles";
 import { openFreshTestDb } from "../../helpers/db";
-import { createFakeSyncBackend, FAKE_USER_ID, type FakeSyncBackend } from "../../helpers/fakeSyncBackend";
+import { createFakeCloudBackend, FAKE_USER_ID, type FakeCloudBackend } from "../../helpers/fakeCloudBackend";
 import { messageFiles, messageText } from "../../../src/utils/messageContent";
 import type * as CloudChats from "../../../src/services/CloudChats.service";
 import type * as CryptoService from "../../../src/services/Crypto.service";
-import type * as SyncService from "../../../src/services/Sync.service";
+import type * as LibraryMove from "../../../src/services/LibraryMove.service";
 
-// Sync-implementation test: real encryption, IndexedDB and sync code against an in-memory Supabase.
-const backendRef = vi.hoisted(() => ({ current: null as FakeSyncBackend | null }));
+// Cloud implementation test: real encryption, IndexedDB and move code against an in-memory Supabase.
+const backendRef = vi.hoisted(() => ({ current: null as FakeCloudBackend | null }));
 
 vi.mock("../../../src/services/Supabase.service", () => ({
 	get supabase() {
@@ -28,16 +28,16 @@ const CHAT_ID = "00000000-0000-4000-8000-00000000000a";
 const PASSWORD = "correct horse battery";
 const ATTACHMENT_BASE64 = Buffer.from("attached note").toString("base64");
 
-let backend: FakeSyncBackend;
-let sync: typeof SyncService;
+let backend: FakeCloudBackend;
+let move: typeof LibraryMove;
 let cloudChats: typeof CloudChats;
 let crypto: typeof CryptoService;
 
 const chatRow = () => backend.rowsOf("user_synced_chats").find((row) => row.id === CHAT_ID)!;
 
 /**
- * Turns the synced chat into a single row that holds its messages. No commit in this repo writes that format, so this
- * is built by hand in the shape the sync code reads, not taken from a released version.
+ * Turns the cloud chat into a single row that holds its messages. No commit in this repo writes that format, so this
+ * is built by hand in the shape the app reads, not taken from a released version.
  */
 async function storeChatAsSingleRow(): Promise<void> {
 	const { ciphertext, iv } = await crypto.encrypt(
@@ -72,7 +72,7 @@ async function expectMessagesReadable(texts = ["one", "two"]): Promise<void> {
 	expect([attachment.name, await (attachment.data as Blob).text()]).toEqual(["note.txt", "attached note"]);
 }
 
-describe("Cloud Sync with a chat stored as a single row", () => {
+describe("Cloud Storage with a chat stored as a single row", () => {
 	beforeAll(useCloneableFiles);
 	afterAll(() => {
 		vi.unstubAllGlobals();
@@ -81,30 +81,29 @@ describe("Cloud Sync with a chat stored as a single row", () => {
 		vi.resetModules();
 		vi.spyOn(console, "error").mockImplementation(() => undefined);
 		vi.spyOn(console, "warn").mockImplementation(() => undefined);
-		backend = createFakeSyncBackend();
+		backend = createFakeCloudBackend();
 		backendRef.current = backend;
 
 		await openFreshTestDb().then((opened) => opened.close());
 		const localChats = await import("../../../src/services/LocalChats.service");
 		cloudChats = await import("../../../src/services/CloudChats.service");
-		sync = await import("../../../src/services/Sync.service");
+		move = await import("../../../src/services/LibraryMove.service");
 		crypto = await import("../../../src/services/Crypto.service");
-		sync.initialize();
 
 		await localChats.putChats([makeChat({ id: CHAT_ID, title: "Old chat" })]);
-		await sync.setupSync(PASSWORD);
+		await move.moveToCloud(PASSWORD);
 		await storeChatAsSingleRow();
-		await sync.disableSync();
+		await move.moveToDevice();
 	});
 
 	it("keeps the chat's messages when sync is re-enabled", async () => {
-		await sync.enableSync(PASSWORD, { strategy: "pull-remote" });
+		await move.turnOnAgain(PASSWORD);
 
 		await expectMessagesReadable();
 	});
 
 	it("replaces the old row only once its messages are saved", async () => {
-		await sync.enableSync(PASSWORD, { strategy: "pull-remote" });
+		await move.turnOnAgain(PASSWORD);
 		const oldRow = structuredClone(chatRow());
 		const change = { add: [makeUserMessage("three", { position: 1e12 })] };
 		backend.state.failRequest = (request) =>

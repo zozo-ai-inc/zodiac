@@ -2,9 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { bootstrapAppDom } from "../../helpers/dom";
 
-// Saving only fails on the cloud-sync path (locked sync or a failed push), which a browser test cannot reach
-// without a signed-in, unlocked sync account. These tests mount the real form component and stand the persona
-// service in for the sync boundary, returning what it returns when the push fails.
+// Saving only fails on the cloud-storage path (locked, or a failed upload), which a browser test cannot reach
+// without a signed-in, unlocked account. These tests mount the real form component and stand the persona
+// service in, returning what it returns when the upload fails.
 const serviceState = vi.hoisted(() => ({
 	add: vi.fn(),
 	edit: vi.fn(),

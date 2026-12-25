@@ -67,8 +67,8 @@ vi.mock("../../../src/services/Supabase.service", () => ({
 	getAuthHeaders: vi.fn(async () => ({}))
 }));
 
-vi.mock("../../../src/services/Sync.service", () => ({
-	isSyncActive: vi.fn(() => testState.syncActive),
+vi.mock("../../../src/services/CloudSettings.service", () => ({
+	isCloudStorageOpen: vi.fn(() => testState.syncActive),
 	queueSettingsPush: vi.fn(() => {
 		testState.syncPushCount += 1;
 	})
@@ -318,7 +318,7 @@ describe("Roleplay composer suggestion workflow", () => {
 		]);
 	});
 
-	it("includes custom roleplay action settings in the cloud-sync settings blob", () => {
+	it("includes custom roleplay action settings in the cloud-storage settings blob", () => {
 		expect(SYNCABLE_SETTINGS_KEYS).toContain(SETTINGS_STORAGE_KEYS.ROLEPLAY_FAVORITE_ACTIONS);
 		expect(SYNCABLE_SETTINGS_KEYS).toContain(SETTINGS_STORAGE_KEYS.ROLEPLAY_CUSTOM_CATEGORIES);
 		expect(SYNCABLE_SETTINGS_KEYS).toContain(SETTINGS_STORAGE_KEYS.ROLEPLAY_CUSTOM_ACTIONS);

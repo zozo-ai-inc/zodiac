@@ -1,7 +1,7 @@
 /**
  * A reference to an encrypted blob stored in Supabase Storage.
  *
- * When syncing messages with large media (images, attachments), the binary
+ * When saving messages in the cloud with large media (images, attachments), the binary
  * data is extracted from the message, encrypted client-side, and uploaded to
  * the `encrypted-blobs` storage bucket. The message payload then contains
  * a BlobReference instead of the raw base64 data.

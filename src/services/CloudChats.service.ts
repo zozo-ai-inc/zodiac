@@ -1,5 +1,5 @@
 /**
- * Chats in Cloud Sync: one encrypted row per chat with its details, and one per message.
+ * Chats in Cloud Storage: one encrypted row per chat with its details, and one per message.
  *
  * A chat is in `message_format` 2 while its messages are where versions up to v1.8.19 keep them, one row per position
  * in `user_synced_messages`. The first change made here moves it to format 3, one row per message id in
@@ -18,6 +18,7 @@ import { ChatChangeError, type ChatChange, type DbChat } from "../types/Chat";
 import type { ChatMessage, MessagePart } from "../types/ChatMessage";
 import type { Json } from "../types/database.types";
 import type { ChatSaveRequest, EncryptedRow, MessageUpsert, PendingChatSave } from "../types/PendingSave";
+import type { LoadedPage, OlderMessages } from "../types/LibraryStorage";
 import { runExclusively } from "../utils/exclusive";
 import { convertLegacyChatContent } from "../utils/legacyMessage";
 import { hasSameContent } from "../utils/messageContent";
@@ -29,11 +30,11 @@ import * as pendingSaves from "./PendingSaves.service";
 import { getCurrentUser, supabase } from "./Supabase.service";
 import {
 	canUpload,
-	isSyncQuotaExceededError,
+	isCloudQuotaExceededError,
 	notifyChangeKept,
 	notifyChangeRefused,
-	notifyIfSyncQuotaExceeded
-} from "./Sync.service";
+	notifyIfCloudQuotaExceeded
+} from "./CloudAccount.service";
 
 /** Independent of the server's own limit on rows per request, which is higher. */
 const READ_PAGE_SIZE = 500;
@@ -54,15 +55,12 @@ interface ChatState {
 	format: number;
 	/** The number of messages released versions expect, which they read from the old rows. */
 	messageCount: number;
-	/** Messages kept in the chat's own row, as the first version of Cloud Sync did, until the chat is next saved. */
+	/** Messages kept in the chat's own row, as the first version of Cloud Storage did, until the chat is next saved. */
 	inlineContent?: unknown[];
 	/** The chat's details as this device last saw them, and the version that was. */
 	details?: DbChat;
 	iv?: string;
 }
-
-/** Where a page of messages ended; the next page has the ones before it. */
-export type OlderMessages = Pick<ChatMessage, "id" | "position">;
 
 interface Upsert {
 	message: ChatMessage;
@@ -87,7 +85,7 @@ export function clearCache(): void {
 async function getAccess(): Promise<{ userId: string; key: CryptoKey }> {
 	const user = canUpload() ? await getCurrentUser() : null;
 	const key = crypto.getCachedKey();
-	if (!user || !key) throw new Error("Cloud Sync is locked. Unlock it and try again.");
+	if (!user || !key) throw new Error("Cloud Storage is locked. Unlock it and try again.");
 	return { userId: user.id, key };
 }
 
@@ -118,7 +116,7 @@ export async function fetchChatRows(): Promise<ChatRow[]> {
 			.limit(READ_PAGE_SIZE);
 		if (rows.length > 0) query = query.gt("id", rows[rows.length - 1].id);
 		const { data, error } = await query;
-		if (error) throw new Error(`Failed to read synced chats: ${error.message}`);
+		if (error) throw new Error(`Failed to read your cloud chats: ${error.message}`);
 		if (data.length === 0) break;
 		rows.push(...data);
 	}
@@ -157,7 +155,7 @@ const toDetails = (id: string, json: any): DbChat => ({
 /** Decrypts a chat's details. Its messages are loaded separately. */
 export async function readChatRow(row: ChatRow): Promise<DbChat> {
 	const key = crypto.getCachedKey();
-	if (!key) throw new Error("Cloud Sync is locked. Unlock it and try again.");
+	if (!key) throw new Error("Cloud Storage is locked. Unlock it and try again.");
 	const json = await decryptJson(key, row);
 	const inlineContent = Array.isArray(json?.content) ? json.content : undefined;
 	const details = toDetails(row.id, json);
@@ -171,20 +169,15 @@ export async function readChatRow(row: ChatRow): Promise<DbChat> {
 	return details;
 }
 
-/** Every chat's details, or null when they could not be read, which is different from having none. */
-export async function listChats(): Promise<DbChat[] | null> {
-	try {
-		const rows = (await fetchChatRows()).filter((row) => !row.deleted);
-		const results = await Promise.allSettled(rows.map(readChatRow));
-		return results.flatMap((result) => {
-			if (result.status === "fulfilled") return result.value;
-			console.error("Failed to decrypt a synced chat", result.reason);
-			return [];
-		});
-	} catch (error) {
-		console.error("Failed to list synced chats", error);
-		return null;
-	}
+/** Every chat's details. Throws when they could not be read, which is different from having none. */
+export async function listChats(): Promise<DbChat[]> {
+	const rows = (await fetchChatRows()).filter((row) => !row.deleted);
+	const results = await Promise.allSettled(rows.map(readChatRow));
+	return results.flatMap((result) => {
+		if (result.status === "fulfilled") return result.value;
+		console.error("Failed to decrypt a chat", result.reason);
+		return [];
+	});
 }
 
 /** A chat's details as they are now, or null when the chat does not exist. */
@@ -202,7 +195,7 @@ async function fetchChatRow(chatId: string): Promise<ChatRow | null> {
 		.eq("id", chatId)
 		.eq("deleted", false)
 		.maybeSingle();
-	if (error) throw new Error(`Failed to read synced chat: ${error.message}`);
+	if (error) throw new Error(`Failed to read the chat: ${error.message}`);
 	return data;
 }
 
@@ -292,7 +285,7 @@ async function readMessageRow(key: CryptoKey, row: MessageRow): Promise<ChatMess
 export async function loadMessages(
 	chatId: string,
 	options: { before?: OlderMessages; limit?: number; signal?: AbortSignal; requireAll?: boolean } = {}
-): Promise<{ messages: ChatMessage[]; older: OlderMessages | null }> {
+): Promise<LoadedPage> {
 	const { limit = Infinity, signal, requireAll } = options;
 	const { userId, key } = await getAccess();
 	const { format, inlineContent } = await getState(chatId);
@@ -340,7 +333,7 @@ export async function loadMessages(
 		const size = Math.min(READ_PAGE_SIZE, limit + 1 - rows.length);
 		const { rows: page, error } = await fetchPage(rows.at(-1) ?? options.before, size);
 		isAborted(signal);
-		if (error || !page) throw new Error(`Failed to read synced messages: ${error?.message}`);
+		if (error || !page) throw new Error(`Failed to read messages: ${error?.message}`);
 		rows.push(...page);
 		if (page.length < size) break;
 	}
@@ -383,7 +376,7 @@ async function loadMessagesById(chatId: string, ids: string[]): Promise<ChatMess
 		.eq("user_id", userId)
 		.eq("chat_id", chatId)
 		.in("id", ids);
-	if (error) throw new Error(`Failed to read synced messages: ${error.message}`);
+	if (error) throw new Error(`Failed to read messages: ${error.message}`);
 	const rows = withPendingMessages(data, await pendingSaves.list("chat", chatId));
 	return await Promise.all(rows.filter((row) => ids.includes(row.id)).map((row) => readMessageRow(key, row)));
 }
@@ -527,11 +520,11 @@ async function save(args: {
 				// Only the database's own errors have a code. After any other, the change may have been saved all the
 				// same, and its messages would point to media that is gone.
 				if (!error.code) uploadedBlobIds = [];
-				const isQuotaExceeded = isSyncQuotaExceededError(error);
+				const isQuotaExceeded = isCloudQuotaExceededError(error);
 				isKeeping = !!keepIfFailed && (isQuotaExceeded || pendingSaves.isWorthRetrying(error));
 				if (!isKeeping) {
-					await notifyIfSyncQuotaExceeded(error);
-					throw new Error(`Couldn't save this chat to Cloud Sync: ${error.message}`, { cause: error });
+					await notifyIfCloudQuotaExceeded(error);
+					throw new Error(`Couldn't save this chat to Cloud Storage: ${error.message}`, { cause: error });
 				}
 				void notifyChangeKept(error);
 			} else if (result.status !== "saved") {
@@ -699,12 +692,12 @@ export async function createChat(chat: DbChat, options: { keepIfFailed?: boolean
 	try {
 		const result = await save({
 			chatId: chat.id,
-			details: chat,
+			details: { ...chat, content: [] },
 			create: true,
 			upserts: chat.content.map((message) => ({ message })),
 			keepIfFailed: options.keepIfFailed
 		});
-		if (result.status !== "saved") throw new Error("This chat is already in Cloud Sync.");
+		if (result.status !== "saved") throw new Error("This chat is already in Cloud Storage.");
 		return result.stored;
 	} catch (error) {
 		if (states.has(chat.id)) await deleteChat(chat.id).catch((undo) => console.warn("Failed to undo a chat", undo));
@@ -750,6 +743,8 @@ export async function deleteChat(chatId: string): Promise<void> {
 }
 
 async function deleteChatLocked(chatId: string): Promise<void> {
+	// The database would delete it without the key as well, but its media could not be found then.
+	await getAccess();
 	// The references to its media are inside its messages, so they have to be read while those exist.
 	const blobIds = await loadMessages(chatId).then(
 		({ messages }) => blobIdsOf(messages),
@@ -759,7 +754,7 @@ async function deleteChatLocked(chatId: string): Promise<void> {
 		}
 	);
 	const { error } = await supabase.rpc("delete_synced_chat", { p_chat_id: chatId });
-	if (error) throw new Error(`Failed to delete synced chat: ${error.message}`);
+	if (error) throw new Error(`Failed to delete the chat: ${error.message}`);
 	states.delete(chatId);
 	await pendingSaves.removeAllOf(chatId);
 	deleteBlobs(blobIds);
@@ -808,7 +803,7 @@ async function retryPendingSaves(chatId: string): Promise<void> {
 	if (!isChanged) return;
 	if (refused !== "chat-deleted") await getChat(chatId);
 	if (refused) notifyChangeRefused(refused);
-	dispatchAppEvent("synced-chat-changed", { chatId });
+	dispatchAppEvent("cloud-chat-changed", { chatId });
 }
 
 /**

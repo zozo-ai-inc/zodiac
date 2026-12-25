@@ -1,5 +1,4 @@
 import * as overlayService from "./Overlay.service";
-import { db } from "./Db.service";
 import type { DbPersonality, Personality, PersonaSortMode, SyncInfo } from "../types/Personality";
 import { v4 as uuidv4 } from "uuid";
 import {
@@ -8,16 +7,12 @@ import {
 	fetchMarketplacePersona
 } from "./Supabase.service";
 import { info, danger } from "./Toast.service";
-import * as syncService from "./Sync.service";
+import { getStorage } from "./Storage.service";
 import { onAppEvent } from "../events";
 import * as pinningService from "./Pinning.service";
 
-const SYNCED_PERSONAS_CACHE_TTL_MS = 5000;
 const PERSONA_SORT_MODE_STORAGE_KEY = "persona-sort-mode";
 
-let syncedPersonasCache: DbPersonality[] | null = null;
-let syncedPersonasCacheAt = 0;
-let syncedPersonasFetchPromise: Promise<DbPersonality[]> | null = null;
 let currentPersonaSortMode: PersonaSortMode | undefined;
 
 function normalizeTimestamp(value: unknown): number | undefined {
@@ -106,70 +101,11 @@ function sortPersonas(personas: DbPersonality[], mode: PersonaSortMode): DbPerso
 	return [...baseSort(pinned), ...baseSort(unpinned)];
 }
 
-function invalidateSyncedPersonasCache(): void {
-	syncedPersonasCache = null;
-	syncedPersonasCacheAt = 0;
-	syncedPersonasFetchPromise = null;
-}
-
-function upsertCachedSyncedPersona(persona: DbPersonality): void {
-	if (!syncedPersonasCache) return;
-	const idx = syncedPersonasCache.findIndex((p) => p.id === persona.id);
-	if (idx === -1) {
-		syncedPersonasCache.push(persona);
-	} else {
-		syncedPersonasCache[idx] = persona;
-	}
-	syncedPersonasCacheAt = Date.now();
-}
-
-function removeCachedSyncedPersona(id: string): void {
-	if (!syncedPersonasCache) return;
-	syncedPersonasCache = syncedPersonasCache.filter((p) => p.id !== id);
-	syncedPersonasCacheAt = Date.now();
-}
-
-async function fetchSyncedPersonasCached(force = false): Promise<DbPersonality[]> {
-	if (!syncService.isOnlineSyncEnabled()) return [];
-	if (!syncService.isSyncActive()) return [];
-
-	const now = Date.now();
-	if (!force && syncedPersonasCache && now - syncedPersonasCacheAt < SYNCED_PERSONAS_CACHE_TTL_MS) {
-		return syncedPersonasCache;
-	}
-
-	if (syncedPersonasFetchPromise) {
-		return syncedPersonasFetchPromise;
-	}
-
-	syncedPersonasFetchPromise = syncService
-		.fetchSyncedPersonas()
-		.then((remote) => {
-			syncedPersonasCache = remote.map(normalizePersonaTimestamps);
-			syncedPersonasCacheAt = Date.now();
-			return syncedPersonasCache;
-		})
-		.finally(() => {
-			syncedPersonasFetchPromise = null;
-		});
-
-	return syncedPersonasFetchPromise;
-}
-
 export async function initialize() {
 	//setup marketplace banner dismiss
 	setupMarketplaceBanner();
 
-	onAppEvent("sync-data-pulled", () => {
-		invalidateSyncedPersonasCache();
-	});
-	onAppEvent("synced-personas-changed", () => {
-		invalidateSyncedPersonasCache();
-		void reloadFromDb();
-	});
-	onAppEvent("sync-setup-complete", () => {
-		invalidateSyncedPersonasCache();
-	});
+	onAppEvent("cloud-personas-changed", () => void reloadFromDb());
 
 	await reloadFromDb();
 }
@@ -192,16 +128,24 @@ export async function setPersonaSortMode(mode: PersonaSortMode): Promise<void> {
 	await reloadFromDb();
 }
 
-export async function reloadFromDb() {
+/** Rebuilds the persona list, or leaves it as it is when the personas could not be read. */
+export async function reloadFromDb(): Promise<void> {
 	const personalitiesDiv = document.querySelector<HTMLElement>("#personalitiesDiv");
 	if (!personalitiesDiv) {
 		console.error("Personalities container not found");
 		return;
 	}
 
+	let personas: DbPersonality[];
+	try {
+		personas = await getAll();
+	} catch (error) {
+		console.error("Could not read the personas", error);
+		return;
+	}
 	personalitiesDiv.innerHTML = "";
 
-	//load all personalities from local storage and include the default persona
+	//include the default persona
 	//in the same sort flow as user personas
 	const defaultPersonality: DbPersonality = {
 		id: "-1",
@@ -209,7 +153,7 @@ export async function reloadFromDb() {
 		dateAdded: 0,
 		lastModified: 0
 	};
-	const personalitiesArray = sortPersonas([defaultPersonality, ...(await getAll())], getPersonaSortMode());
+	const personalitiesArray = sortPersonas([defaultPersonality, ...personas], getPersonaSortMode());
 	const pinnedIds = new Set(pinningService.getPinnedPersonaIds());
 	const hasPinned = personalitiesArray.some((personality) => pinnedIds.has(personality.id));
 	const pinnedPersonas = personalitiesArray.filter((personality) => pinnedIds.has(personality.id));
@@ -337,31 +281,23 @@ export async function get(id: string): Promise<Personality> {
 		return getDefault();
 	}
 
-	if (syncService.isOnlineSyncEnabled()) {
-		if (!syncService.isSyncActive()) return getDefault();
-		const remote = await fetchSyncedPersonasCached();
-		const found = remote.find((personality) => personality.id === id);
-		return found ?? getDefault();
-	}
-
-	const personality = await db?.personalities.get(id);
-	if (!personality) {
-		return getDefault();
-	}
-	return personality;
+	const personality = await getStorage()
+		.getPersona(id)
+		.catch((error) => {
+			console.error(`Could not read persona ${id}`, error);
+			return undefined;
+		});
+	return personality ?? getDefault();
 }
 
-export async function getAll() {
-	if (syncService.isOnlineSyncEnabled()) {
-		if (!syncService.isSyncActive()) return [];
-		return (await fetchSyncedPersonasCached()).map(normalizePersonaTimestamps);
-	}
+/** Throws when they could not be read, which is different from having none. */
+export async function getAll(): Promise<DbPersonality[]> {
+	return (await getStorage().listPersonas()).map(normalizePersonaTimestamps);
+}
 
-	const personalities = await db.personalities.toArray();
-	if (!personalities) {
-		return [];
-	}
-	return personalities.map(normalizePersonaTimestamps);
+function reportFailure(title: string, text: string, error: unknown): void {
+	console.error(title, error);
+	danger({ title, text: error instanceof Error ? error.message : text });
 }
 
 /** Returns whether the persona was deleted; failures have already been reported to the user. */
@@ -370,25 +306,12 @@ export async function remove(id: string): Promise<boolean> {
 		return false;
 	}
 
-	if (syncService.isOnlineSyncEnabled()) {
-		if (!syncService.isSyncActive()) {
-			danger({ title: "Sync locked", text: "Unlock cloud sync before deleting personas." });
-			return false;
-		}
-		const ok = await syncService.deleteSyncedPersona(id);
-		if (!ok) {
-			danger({
-				title: "Delete failed",
-				text: "Couldn't delete the persona from the cloud. Try again when you're online."
-			});
-			return false;
-		}
-		removeCachedSyncedPersona(id);
-		await pinningService.removePersonaPin(id);
-		return true;
+	try {
+		await getStorage().deletePersona(id);
+	} catch (error) {
+		reportFailure("Delete failed", "Couldn't delete the persona.", error);
+		return false;
 	}
-
-	await db.personalities.delete(id);
 	await pinningService.removePersonaPin(id);
 	return true;
 }
@@ -435,15 +358,13 @@ export function share(personality: Personality & { id?: string }, explicitId?: s
 }
 
 export async function removeAll() {
-	if (syncService.isOnlineSyncEnabled()) {
-		if (!syncService.isSyncActive()) return;
-		const personas = await fetchSyncedPersonasCached(true);
-		for (const persona of personas) {
-			await syncService.deleteSyncedPersona(persona.id);
-		}
-		invalidateSyncedPersonasCache();
-	} else {
-		await db.personalities.clear();
+	try {
+		const storage = getStorage();
+		for (const persona of await storage.listPersonas()) await storage.deletePersona(persona.id);
+	} catch (error) {
+		reportFailure("Delete failed", "Couldn't delete all personas.", error);
+		await reloadFromDb();
+		return;
 	}
 	await pinningService.clearPersonaPins();
 	const personalityElements = document.querySelector<HTMLDivElement>("#personalitiesDiv")!.children;
@@ -466,10 +387,15 @@ export async function add(personality: Personality, explicitId?: string): Promis
 	//for marketplace personas, use marketplace ID; otherwise use explicit or generate new
 	const id = marketplaceId ? marketplaceId : explicitId && explicitId !== "-1" ? explicitId : uuidv4();
 
+	const storage = getStorage();
 	//check if persona with this ID already exists
-	const existing = syncService.isOnlineSyncEnabled()
-		? (await fetchSyncedPersonasCached()).find((p) => p.id === id)
-		: await db.personalities.get(id);
+	let existing: DbPersonality | undefined;
+	try {
+		existing = await storage.getPersona(id);
+	} catch (error) {
+		reportFailure("Persona not saved", "Couldn't save the persona.", error);
+		return false;
+	}
 	if (existing) {
 		info({ title: "Already imported", text: `"${personality.name}" is already in your library` });
 		return false;
@@ -501,20 +427,11 @@ export async function add(personality: Personality, explicitId?: string): Promis
 		}
 	}
 
-	//add new persona
-	if (syncService.isOnlineSyncEnabled()) {
-		if (!syncService.isSyncActive()) {
-			danger({ title: "Sync locked", text: "Unlock cloud sync before adding personas." });
-			return false;
-		}
-		const syncedOk = await syncService.pushPersona(personaToSave, { keepIfFailed: true, isNew: true });
-		if (!syncedOk) {
-			danger({ title: "Sync failed", text: "Failed to save persona to cloud." });
-			return false;
-		}
-		upsertCachedSyncedPersona(personaToSave);
-	} else {
-		await db.personalities.add(personaToSave);
+	try {
+		await storage.savePersona(personaToSave, { isNew: true });
+	} catch (error) {
+		reportFailure("Persona not saved", "Couldn't save the persona.", error);
+		return false;
 	}
 	await reloadFromDb();
 	return true;
@@ -522,35 +439,17 @@ export async function add(personality: Personality, explicitId?: string): Promis
 
 /** Returns whether the change was saved; failures have already been reported to the user. */
 export async function edit(id: string, personality: Personality): Promise<boolean> {
-	//check if this is a synced personality from marketplace
-	const existing = syncService.isOnlineSyncEnabled()
-		? (await fetchSyncedPersonasCached()).find((p) => p.id === id)
-		: await db.personalities.get(id);
-	const updateData: Partial<DbPersonality> = {
-		...personality,
-		lastModified: Date.now()
-	};
-
-	//if synced from marketplace, set version to 0 to mark as locally modified
-	if (existing?.syncedFrom) {
-		updateData.version = 0;
-	}
-
-	if (syncService.isOnlineSyncEnabled()) {
-		if (!syncService.isSyncActive()) {
-			danger({ title: "Sync locked", text: "Unlock cloud sync before editing personas." });
-			return false;
-		}
-		if (!existing) return false;
-		const merged = normalizePersonaTimestamps({ ...(existing as DbPersonality), ...updateData, id });
-		const syncedOk = await syncService.pushPersona(merged, { keepIfFailed: true });
-		if (!syncedOk) {
-			danger({ title: "Sync failed", text: "Failed to update persona in cloud." });
-			return false;
-		}
-		upsertCachedSyncedPersona(merged);
-	} else {
-		await db.personalities.update(id, updateData);
+	try {
+		const storage = getStorage();
+		const existing = await storage.getPersona(id);
+		if (!existing) throw new Error("This persona no longer exists.");
+		const updated = normalizePersonaTimestamps({ ...existing, ...personality, id, lastModified: Date.now() });
+		//if it comes from the marketplace, set version to 0 to mark as locally modified
+		if (existing.syncedFrom) updated.version = 0;
+		await storage.savePersona(updated);
+	} catch (error) {
+		reportFailure("Persona not saved", "Couldn't save the persona.", error);
+		return false;
 	}
 
 	await reloadFromDb();
@@ -730,8 +629,8 @@ function getLastSelectedPersonalityId(): string | null {
 // -------------------- Sync Update Handlers --------------------
 
 /**
- * Update a local persona from marketplace with latest data.
- * Preserves the local ID but updates all other fields.
+ * Update a persona from marketplace with latest data.
+ * Preserves its ID but updates all other fields.
  */
 export async function updateFromMarketplace(localId: string, marketplaceId: string): Promise<boolean> {
 	const marketplaceData = await fetchMarketplacePersona(marketplaceId);
@@ -740,33 +639,37 @@ export async function updateFromMarketplace(localId: string, marketplaceId: stri
 		return false;
 	}
 
-	const existing = (await db.table("personalities").get(localId)) as DbPersonality | undefined;
-	const now = Date.now();
+	try {
+		const storage = getStorage();
+		const existing = await storage.getPersona(localId);
+		const now = Date.now();
 
-	//map marketplace fields to local DbPersonality format
-	const updatedPersona: DbPersonality = {
-		id: localId,
-		name: marketplaceData.name,
-		image: marketplaceData.image_url ?? "",
-		description: marketplaceData.description ?? "",
-		prompt: marketplaceData.prompt ?? "",
-		aggressiveness: marketplaceData.aggressiveness ?? 1,
-		sensuality: marketplaceData.sensuality ?? 1,
-		independence: marketplaceData.independence ?? 1,
-		nsfw: marketplaceData.is_nsfw ?? false,
-		internetEnabled: false,
-		roleplayEnabled: true,
-		toneExamples: marketplaceData.tone_examples ?? [],
-		tags: marketplaceData.tags ?? [],
-		category: marketplaceData.category ?? "assistant",
-		syncedFrom: marketplaceId,
-		version: marketplaceData.version,
-		localModifications: false,
-		dateAdded: existing?.dateAdded ?? now,
-		lastModified: now
-	};
-
-	await db.table("personalities").put(updatedPersona);
+		//map marketplace fields to DbPersonality format
+		await storage.savePersona({
+			id: localId,
+			name: marketplaceData.name,
+			image: marketplaceData.image_url ?? "",
+			description: marketplaceData.description ?? "",
+			prompt: marketplaceData.prompt ?? "",
+			aggressiveness: marketplaceData.aggressiveness ?? 1,
+			sensuality: marketplaceData.sensuality ?? 1,
+			independence: marketplaceData.independence ?? 1,
+			nsfw: marketplaceData.is_nsfw ?? false,
+			internetEnabled: false,
+			roleplayEnabled: true,
+			toneExamples: marketplaceData.tone_examples ?? [],
+			tags: marketplaceData.tags ?? [],
+			category: marketplaceData.category ?? "assistant",
+			syncedFrom: marketplaceId,
+			version: marketplaceData.version,
+			localModifications: false,
+			dateAdded: existing?.dateAdded ?? now,
+			lastModified: now
+		});
+	} catch (error) {
+		reportFailure("Update Failed", "Couldn't save the updated persona.", error);
+		return false;
+	}
 	info({
 		title: "Persona Updated",
 		text: `${marketplaceData.name} has been updated to version ${marketplaceData.version}.`
@@ -779,28 +682,30 @@ export async function updateFromMarketplace(localId: string, marketplaceId: stri
  * then update the original from marketplace.
  */
 export async function duplicateAndUpdate(localId: string, marketplaceId: string): Promise<boolean> {
-	//get current local data
-	const current = (await db.table("personalities").get(localId)) as DbPersonality | undefined;
-	if (!current) {
-		danger({ title: "Duplicate Failed", text: "Could not find the local persona." });
+	const duplicateId = uuidv4();
+	let duplicate: DbPersonality;
+	try {
+		const storage = getStorage();
+		const current = await storage.getPersona(localId);
+		if (!current) throw new Error("Could not find this persona.");
+
+		//create duplicate with new ID and "old - " prefix
+		const now = Date.now();
+		duplicate = {
+			...current,
+			id: duplicateId,
+			name: `old - ${current.name}`,
+			syncedFrom: undefined, //no longer linked to marketplace
+			version: undefined,
+			localModifications: false,
+			dateAdded: now,
+			lastModified: now
+		};
+		await storage.savePersona(duplicate, { isNew: true });
+	} catch (error) {
+		reportFailure("Duplicate Failed", "Couldn't save a copy of the persona.", error);
 		return false;
 	}
-
-	//create duplicate with new ID and "old - " prefix
-	const duplicateId = uuidv4();
-	const now = Date.now();
-	const duplicate: DbPersonality = {
-		...current,
-		id: duplicateId,
-		name: `old - ${current.name}`,
-		syncedFrom: undefined, //no longer linked to marketplace
-		version: undefined,
-		localModifications: false,
-		dateAdded: now,
-		lastModified: now
-	};
-
-	await db.table("personalities").put(duplicate);
 
 	//now update the original
 	const updated = await updateFromMarketplace(localId, marketplaceId);
@@ -872,7 +777,7 @@ export function initSyncModalHandlers() {
  * Refresh a persona card after update by replacing it in place.
  */
 async function refreshCard(id: string) {
-	const personality = (await db.table("personalities").get(id)) as DbPersonality | undefined;
+	const personality = await getStorage().getPersona(id);
 	if (!personality) return;
 
 	//find old card by its id attribute

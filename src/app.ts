@@ -5,7 +5,7 @@ import * as overlayService from "./services/Overlay.service";
 import * as chatsService from "./services/Chats.service";
 import { convertStoredChats } from "./services/LocalChats.service";
 import * as onboardingService from "./services/Onboarding.service";
-import * as syncService from "./services/Sync.service";
+import * as cloudStorage from "./services/CloudStorage.service";
 import * as modelCatalogService from "./services/ModelCatalog.service";
 import * as plansService from "./services/Plans.service";
 import * as toastService from "./services/Toast.service";
@@ -28,8 +28,8 @@ export async function initializeApp(options: { deferOnboarding?: boolean } = {})
 		await personalityService.initialize();
 		personalityService.initSyncModalHandlers();
 
-		// Initialize cloud sync (attaches Dexie hooks + online/offline listeners)
-		syncService.initialize();
+		// Uploads changes that wait for the cloud whenever it can be reached
+		cloudStorage.initialize();
 
 		// Fetch the current models, limits and plans in the background
 		modelCatalogService.initialize();

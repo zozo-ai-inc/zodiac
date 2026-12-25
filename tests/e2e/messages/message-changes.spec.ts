@@ -4,7 +4,7 @@ import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
 import type * as LocalChats from "../../../src/services/LocalChats.service";
 
 // Type 3: changing messages in the middle of a chat, through the buttons users press. Each test compares the page with
-// what is stored and with the page after a reload. Synced chats go through the same code up to saving, which
+// what is stored and with the page after a reload. Cloud chats go through the same code up to saving, which
 // tests/integration/services/cloud-chats.test.ts covers.
 
 async function openApp(page: Page, replies: Array<{ text: string }>): Promise<void> {

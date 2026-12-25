@@ -74,7 +74,7 @@ test("settings changed in the panel are applied and still shown after a reload",
 });
 
 // The cloud is stood in for by what a pull leaves behind: new values in storage and the pulled event.
-// Downloading and decrypting them is Sync.service's part and is not covered here.
+// Downloading and decrypting them is CloudSettings.service's part and is not covered here.
 test("settings pulled from the cloud update an open settings panel", async ({ page }) => {
 	await openApp(page);
 	await openSettingsPage(page, "personalisation");
@@ -86,7 +86,7 @@ test("settings pulled from the cloud update an open settings panel", async ({ pa
 		localStorage.setItem("uiScale", "0.75");
 		localStorage.setItem("model", "anthropic/claude-opus-4.8");
 		localStorage.setItem("TEMPERATURE", "90");
-		dispatchAppEvent("sync-data-pulled", {});
+		dispatchAppEvent("cloud-settings-applied", {});
 	});
 
 	await expect(page.locator("#autoscroll"), "the open panel still shows the old value").not.toBeChecked();

@@ -1,5 +1,5 @@
 import { SETTINGS_STORAGE_KEYS } from "../constants/SettingsStorageKeys";
-import * as syncService from "./Sync.service";
+import * as cloudSettings from "./CloudSettings.service";
 
 function readPinnedIds(storageKey: string): string[] {
 	try {
@@ -28,7 +28,7 @@ function writePinnedIds(storageKey: string, ids: string[]): void {
 }
 
 function queueSyncSettingsPush(): void {
-	syncService.queueSettingsPush({ label: "pinning settings" });
+	cloudSettings.queueSettingsPush({ label: "pinning settings" });
 }
 
 export function getPinnedChatIds(): string[] {

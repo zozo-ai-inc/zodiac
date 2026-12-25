@@ -2,7 +2,7 @@
 
 AI for creatives, from **Zozo AI, Inc.** Formerly known as Zodiac.
 
-Zozo Chat combines AI conversations, customizable personas, roleplay, and image generation and editing. It uses local-first browser storage with optional encrypted cloud sync. Chat models are available through OpenRouter and optional Gemini API keys; hosted image generation and editing use Runware.
+Zozo Chat combines AI conversations, customizable personas, roleplay, and image generation and editing. It uses local-first browser storage with optional encrypted Cloud Storage. Chat models are available through OpenRouter and optional Gemini API keys; hosted image generation and editing use Runware.
 
 [Open Zozo Chat](https://chat.zozo.sh/) · [Source code](https://github.com/zozo-ai-inc/zodiac)
 

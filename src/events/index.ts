@@ -209,41 +209,44 @@ export interface LoraListRefreshedDetail {
 	removedDuplicateCount: number;
 }
 
-// --- Cloud Sync Events ---
+// --- Cloud Storage Events ---
 
-export type SyncStatus = "idle" | "syncing" | "synced" | "error" | "offline";
+export type CloudStatus = "idle" | "busy" | "ready" | "error" | "offline";
 
-export interface SyncUnlockRequiredDetail {
+export interface CloudUnlockRequiredDetail {
 	/** True if this is a first-time setup (no encryption material yet). */
 	isFirstSetup: boolean;
 	/** Optional explicit mode for consumers that need to distinguish enable vs unlock vs setup. */
 	mode?: "setup" | "unlock" | "enable" | "final-download";
 }
 
-export interface SyncStateChangedDetail {
-	status: SyncStatus;
+export interface CloudStateChangedDetail {
+	status: CloudStatus;
 	error?: string;
 }
 
-export interface SyncQuotaUpdatedDetail {
+export interface CloudQuotaUpdatedDetail {
 	usedBytes: number;
 	quotaBytes: number;
 }
 
-export interface SyncSetupCompleteDetail {
+/** The library moved between this device and the cloud, or the account's cloud data was deleted. */
+export interface LibraryMovedDetail {
+	/** Whether the library is in the cloud now. */
 	enabled: boolean;
 }
 
 /** What another device changed took the place of what this one showed. */
-export interface SyncedChatChangedDetail {
+export interface CloudChatChangedDetail {
 	chatId: string;
 }
 
-export interface SyncDataPulledDetail {
+/** Settings from the cloud replaced the ones on this device. */
+export interface CloudSettingsAppliedDetail {
 	// No detail payload
 }
 
-export interface SyncStartupSettledDetail {
+export interface CloudStartupSettledDetail {
 	userId: string;
 }
 
@@ -310,15 +313,17 @@ export const EventNames = {
 	LORA_STATE_CHANGED: "lora-state-changed",
 	LORA_LIST_REFRESHED: "lora-list-refreshed",
 
-	// Cloud Sync
-	SYNC_UNLOCK_REQUIRED: "sync-unlock-required",
-	SYNC_STATE_CHANGED: "sync-state-changed",
-	SYNC_QUOTA_UPDATED: "sync-quota-updated",
-	SYNC_SETUP_COMPLETE: "sync-setup-complete",
-	SYNC_DATA_PULLED: "sync-data-pulled",
-	SYNCED_CHAT_CHANGED: "synced-chat-changed",
-	SYNCED_PERSONAS_CHANGED: "synced-personas-changed",
-	SYNC_STARTUP_SETTLED: "sync-startup-settled"
+	// Cloud Storage
+	CLOUD_UNLOCK_REQUIRED: "cloud-unlock-required",
+	CLOUD_STATE_CHANGED: "cloud-state-changed",
+	CLOUD_QUOTA_UPDATED: "cloud-quota-updated",
+	LIBRARY_MOVED: "library-moved",
+	CLOUD_SETTINGS_APPLIED: "cloud-settings-applied",
+	CLOUD_CHAT_CHANGED: "cloud-chat-changed",
+	CLOUD_PERSONAS_CHANGED: "cloud-personas-changed",
+	CLOUD_STARTUP_SETTLED: "cloud-startup-settled",
+	/** Something could not be uploaded and has to be tried again. */
+	CLOUD_SAVE_WAITING: "cloud-save-waiting"
 } as const;
 
 export type EventName = (typeof EventNames)[keyof typeof EventNames];
@@ -390,15 +395,16 @@ export interface AppEventMap {
 	[EventNames.LORA_STATE_CHANGED]: LoraStateChangedDetail;
 	[EventNames.LORA_LIST_REFRESHED]: LoraListRefreshedDetail;
 
-	// Cloud Sync
-	[EventNames.SYNC_UNLOCK_REQUIRED]: SyncUnlockRequiredDetail;
-	[EventNames.SYNC_STATE_CHANGED]: SyncStateChangedDetail;
-	[EventNames.SYNC_QUOTA_UPDATED]: SyncQuotaUpdatedDetail;
-	[EventNames.SYNC_SETUP_COMPLETE]: SyncSetupCompleteDetail;
-	[EventNames.SYNC_DATA_PULLED]: SyncDataPulledDetail;
-	[EventNames.SYNCED_CHAT_CHANGED]: SyncedChatChangedDetail;
-	[EventNames.SYNCED_PERSONAS_CHANGED]: Record<string, never>;
-	[EventNames.SYNC_STARTUP_SETTLED]: SyncStartupSettledDetail;
+	// Cloud Storage
+	[EventNames.CLOUD_UNLOCK_REQUIRED]: CloudUnlockRequiredDetail;
+	[EventNames.CLOUD_STATE_CHANGED]: CloudStateChangedDetail;
+	[EventNames.CLOUD_QUOTA_UPDATED]: CloudQuotaUpdatedDetail;
+	[EventNames.LIBRARY_MOVED]: LibraryMovedDetail;
+	[EventNames.CLOUD_SETTINGS_APPLIED]: CloudSettingsAppliedDetail;
+	[EventNames.CLOUD_CHAT_CHANGED]: CloudChatChangedDetail;
+	[EventNames.CLOUD_PERSONAS_CHANGED]: Record<string, never>;
+	[EventNames.CLOUD_STARTUP_SETTLED]: CloudStartupSettledDetail;
+	[EventNames.CLOUD_SAVE_WAITING]: Record<string, never>;
 }
 
 // ================================================================================

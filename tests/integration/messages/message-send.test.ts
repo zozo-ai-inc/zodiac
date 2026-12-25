@@ -108,11 +108,6 @@ vi.mock("../../../src/services/Supabase.service", () => ({
 	refreshImageGenerationRecord: vi.fn()
 }));
 
-vi.mock("../../../src/services/Sync.service", () => ({
-	isOnlineSyncEnabled: vi.fn(() => false),
-	isSyncActive: vi.fn(() => false)
-}));
-
 vi.mock("../../../src/services/Toast.service", () => ({
 	info: vi.fn(),
 	warn: vi.fn(),
@@ -1399,7 +1394,7 @@ describe("Message send lifecycle", () => {
 		testState.replies.push({
 			text: "Reply that never gets saved",
 			...outcome,
-			// Storage starts refusing writes mid-reply, as a full disk or a failed sync push would.
+			// Storage starts refusing writes mid-reply, as a full disk or a failed upload would.
 			whileInFlight: () => {
 				vi.spyOn(testDb.messages, "bulkPut").mockRejectedValue(new Error("QuotaExceededError"));
 			}

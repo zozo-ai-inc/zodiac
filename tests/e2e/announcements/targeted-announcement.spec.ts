@@ -4,7 +4,7 @@ import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
 import { newOrigin, seed, serveApp } from "../helpers/migration";
 
 test("a deferred announcement appears when an ordinary import sheet closes", async ({ page }) => {
-	await serveApp(page, { syncEnabled: false });
+	await serveApp(page, { cloudStorageOn: false });
 	let releaseAnnouncement!: () => void;
 	const announcementReady = new Promise<void>((resolve) => {
 		releaseAnnouncement = resolve;
@@ -129,7 +129,7 @@ test("eligible announcements render optional hero media and advance through app 
 
 	await expect(page.locator("#main-container")).toHaveAttribute("aria-busy", "false");
 	await page.evaluate(() => {
-		// Mirror hydrateAuthenticatedSession: the session event runs the sync startup check first.
+		// Mirror hydrateAuthenticatedSession: the session event runs the cloud startup check first.
 		window.dispatchEvent(
 			new CustomEvent("auth-session-ready", {
 				detail: { session: { user: { id: "user-1" } }, subscription: null }
@@ -186,7 +186,7 @@ test("eligible announcements render optional hero media and advance through app 
 		);
 });
 
-test("announcement waits for the cloud sync unlock flow to settle", async ({ page }) => {
+test("announcement waits for the Cloud Storage unlock flow to settle", async ({ page }) => {
 	const userId = "00000000-0000-4000-8000-000000000199";
 	const response = (body: unknown, status = 200) => ({
 		status,
@@ -268,10 +268,10 @@ test("announcement waits for the cloud sync unlock flow to settle", async ({ pag
 			await route.fulfill(
 				response([
 					{
-						id: "sync-gated-announcement",
-						key: "sync-gated-announcement",
+						id: "cloud-gated-announcement",
+						key: "cloud-gated-announcement",
 						title: "Shown after unlock",
-						body: "This should wait for the sync decision.",
+						body: "This should wait for the unlock decision.",
 						hero_image_url: null,
 						hero_image_alt: null,
 						action_label: "Got it",
@@ -334,11 +334,11 @@ test("announcement waits for the cloud sync unlock flow to settle", async ({ pag
 		{ id: userId }
 	);
 
-	await expect(page.locator("#sync-modal")).toBeVisible();
+	await expect(page.locator("#cloud-storage-modal")).toBeVisible();
 	await expect(page.getByRole("dialog", { name: "Shown after unlock" })).toBeHidden();
 
-	await page.locator("#btn-sync-skip").click();
+	await page.locator("#btn-cloud-storage-skip").click();
 
-	await expect(page.locator("#sync-modal")).toBeHidden();
+	await expect(page.locator("#cloud-storage-modal")).toBeHidden();
 	await expect(page.getByRole("dialog", { name: "Shown after unlock" })).toBeVisible();
 });

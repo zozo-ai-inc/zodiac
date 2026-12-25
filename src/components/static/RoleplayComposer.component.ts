@@ -6,7 +6,7 @@ import * as messageService from "../../services/Message.service";
 import * as personalityService from "../../services/Personality.service";
 import * as settingsService from "../../services/Settings.service";
 import * as supabaseService from "../../services/Supabase.service";
-import * as syncService from "../../services/Sync.service";
+import * as cloudSettings from "../../services/CloudSettings.service";
 import * as toastService from "../../services/Toast.service";
 import * as surfaceService from "../../services/Surface.service";
 import { confirmDialogDanger } from "../../utils/helpers";
@@ -418,7 +418,7 @@ function persistFavoriteActions(): void {
 }
 
 function queueRoleplaySettingsSync(): void {
-	syncService.queueSettingsPush({ label: "roleplay settings" });
+	cloudSettings.queueSettingsPush({ label: "roleplay settings" });
 }
 
 function discardActionState(actionIds: Iterable<string>): void {
@@ -1364,7 +1364,7 @@ onAppEvent("chat-loaded", () => {
 settingsService.onSettingsChange(["roleplaySuggestionModels", "isPremiumMode"], renderSuggestionModelOptions);
 settingsService.onSettingsChange(["roleplaySuggestionModel"], renderSelectedSuggestionModel);
 
-onAppEvent("sync-data-pulled", () => {
+onAppEvent("cloud-settings-applied", () => {
 	loadActionState();
 	renderActions();
 	updateSelectedActionsSummary();
