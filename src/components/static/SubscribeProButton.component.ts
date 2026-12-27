@@ -66,35 +66,26 @@ async function refreshSubscriptionButtonLabels(): Promise<void> {
 	});
 }
 
-async function sendToCustomerPortal(): Promise<void> {
-	if ((await offerCustomerPortal()) === "opened") overlayService.closeOverlay();
-}
-
 async function startCheckout(plan: PlanType, button: HTMLButtonElement): Promise<void> {
-	const user = await getCurrentUser();
-	if (!user) {
-		overlayService.show("login-register-tabs");
-		return;
-	}
-
-	const currentSubscription = await getUserSubscription();
-	const currentTier = getSubscriptionTier(currentSubscription);
-	const hasPaidSubscription = currentTier === "pro" || currentTier === "pro_plus" || currentTier === "max";
-
-	if (hasPaidSubscription) {
-		await sendToCustomerPortal();
-		return;
-	}
-
-	const purchaseType = getPurchaseType(plan, getBillingMode());
+	// Before anything is awaited, so a double click can't start two checkouts.
+	setButtonsLoadingState(true, button);
 
 	try {
-		setButtonsLoadingState(true, button);
+		const user = await getCurrentUser();
+		if (!user) {
+			setButtonsLoadingState(false);
+			overlayService.show("login-register-tabs");
+			return;
+		}
 
-		const url = await createSubscriptionCheckout(purchaseType);
+		const currentTier = getSubscriptionTier(await getUserSubscription());
+		const hasPaidSubscription = currentTier === "pro" || currentTier === "pro_plus" || currentTier === "max";
+		const url = hasPaidSubscription
+			? null
+			: await createSubscriptionCheckout(getPurchaseType(plan, getBillingMode()));
 		if (!url) {
 			setButtonsLoadingState(false);
-			await sendToCustomerPortal();
+			if ((await offerCustomerPortal()) === "opened") overlayService.closeOverlay();
 			return;
 		}
 

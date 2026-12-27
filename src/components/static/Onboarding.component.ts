@@ -549,8 +549,8 @@ async function prepareAccountSelector(
 ): Promise<void> {
 	if (!user) return;
 
-	// Set profile picture
-	const profile = await supabaseService.getUserProfile();
+	// Set profile picture. The step works without one, so a failed read doesn't stop it.
+	const profile = await supabaseService.getUserProfile().catch(() => null);
 	if (profile?.avatar) {
 		accountSelectorPfp!.src = profile.avatar;
 	}
@@ -1185,15 +1185,19 @@ function setupSummary(): void {
 
 				// Apply Easy path settings for ALL outcomes
 				const selectedPath = onboardingService.getState().selectedPath;
-				if (selectedPath === OnboardingPath.EASY && !isCloudStorageOnForCurrentUser) {
-					await applyEasyPathSettings();
-				}
+				const applyPathSettings = async () => {
+					if (selectedPath === OnboardingPath.EASY && !isCloudStorageOnForCurrentUser) {
+						await applyEasyPathSettings();
+					}
+				};
 
 				// Subscription flow - redirect to Stripe checkout
 				if (selectedPurchaseType) {
 					try {
+						// Before anything is awaited, so a double click can't start two checkouts.
 						summaryFinishButton!.disabled = true;
 						summaryFinishButton!.textContent = "Redirecting...";
+						await applyPathSettings();
 
 						const url = await createSubscriptionCheckout(selectedPurchaseType);
 						if (!url) {
@@ -1226,6 +1230,7 @@ function setupSummary(): void {
 					}
 				} else {
 					// API key flow - normal completion
+					await applyPathSettings();
 					onboardingService.setPendingCredentials(null);
 
 					// Navigate to Chats tab

@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
 import type * as OverlayService from "../../../src/services/Overlay.service";
+import type * as SettingsService from "../../../src/services/Settings.service";
 
 const PROJECT = "hglcltvwunzynnzduauy";
 const USER = {
@@ -18,8 +19,8 @@ const PORTAL_URL = "https://billing.stripe.test/portal";
  * Signs in a user whose subscription starts elsewhere, for example in another tab: the app reads "no subscription" right
  * until it asks for a checkout, and the server then refuses that.
  */
-async function signInUserWhoSubscribesElsewhere(page: Page): Promise<void> {
-	let isSubscribed = false;
+async function signInUserWhoSubscribesElsewhere(page: Page) {
+	const server = { checkoutRequests: 0, failProfileReads: false };
 	await page
 		.context()
 		.route("https://billing.stripe.test/**", (route) =>
@@ -38,7 +39,7 @@ async function signInUserWhoSubscribesElsewhere(page: Page): Promise<void> {
 		if (route.request().method() === "OPTIONS") return await answer({});
 		if (pathname === "/functions/v1/get-model-catalog") return await answer({}, 503);
 		if (pathname === "/functions/v1/stripe") {
-			isSubscribed = true;
+			server.checkoutRequests++;
 			return await answer({ error: "You already have a subscription.", code: "ALREADY_SUBSCRIBED" }, 409);
 		}
 		if (pathname === "/functions/v1/return-stripe-customer-portal") return await answer({ url: PORTAL_URL });
@@ -52,9 +53,10 @@ async function signInUserWhoSubscribesElsewhere(page: Page): Promise<void> {
 				current_period_end: "2099-12-31T00:00:00.000Z",
 				cancel_at_period_end: false
 			};
-			return await answer(isSubscribed ? [subscription] : []);
+			return await answer(server.checkoutRequests > 0 ? [subscription] : []);
 		}
 		if (pathname === "/rest/v1/profiles") {
+			if (server.failProfileReads) return await answer({ message: "unavailable" }, 500);
 			return await answer({ avatar: "", preferredName: "Tester", systemPromptAddition: "" });
 		}
 		return await answer(pathname.startsWith("/rest/v1/") ? [] : {});
@@ -76,39 +78,42 @@ async function signInUserWhoSubscribesElsewhere(page: Page): Promise<void> {
 		},
 		{ project: PROJECT, user: USER }
 	);
+	return server;
 }
 
-/** Confirms the offer and expects the portal in a new tab. */
-async function acceptCustomerPortal(page: Page): Promise<void> {
+/** The app says that the user already subscribes, and knows it itself from then on. */
+async function expectCustomerPortalOffer(page: Page): Promise<void> {
 	await expect(page.locator("#dialog-message"), "the user should be told they already subscribe").toContainText(
 		"already have an active subscription"
 	);
-	const portal = page.waitForEvent("popup");
-	await page.locator("#btn-dialog-ok").click();
-	await expect(await portal).toHaveURL(PORTAL_URL);
 	await expect(page.getByText("Checkout Failed")).toHaveCount(0);
+	await expect(page.locator("#subscription-badge"), "the app should stop treating them as Free").toHaveText("Pro");
 }
 
 test("subscribing offers the customer portal when the server says the user already subscribes", async ({ page }) => {
 	await stubExternalTraffic(page, []);
 	await seedLocalSettings(page);
-	await signInUserWhoSubscribesElsewhere(page);
+	const server = await signInUserWhoSubscribesElsewhere(page);
 	await page.goto("/");
 	await page.evaluate(async () => {
 		const overlayService = await window.importModule<typeof OverlayService>("/services/Overlay.service.ts");
 		overlayService.show("form-subscription");
 	});
 	const subscribe = page.locator("#btn-subscribe-pro-plus");
-	await subscribe.click();
+	await subscribe.dblclick();
 
-	await acceptCustomerPortal(page);
+	await expectCustomerPortalOffer(page);
+	const portal = page.waitForEvent("popup");
+	await page.locator("#btn-dialog-ok").click();
+	await expect(await portal).toHaveURL(PORTAL_URL);
 	await expect(subscribe, "the plan buttons should not stay disabled").toBeEnabled();
+	expect(server.checkoutRequests, "a double click should ask for one checkout").toBe(1);
 });
 
 test("onboarding continues with the account when the server says the user already subscribes", async ({ page }) => {
 	await stubExternalTraffic(page, []);
 	await seedLocalSettings(page);
-	await signInUserWhoSubscribesElsewhere(page);
+	const server = await signInUserWhoSubscribesElsewhere(page);
 	await page.addInitScript(() => localStorage.removeItem("onboardingCompleted"));
 	await page.goto("/");
 	await page.locator("#onboarding-btn-easy").click();
@@ -116,15 +121,24 @@ test("onboarding continues with the account when the server says the user alread
 	await page.locator("#onboarding-btn-choose-subscription").click();
 	await page.locator("#onboarding-btn-confirm-continue").click();
 	await page.locator("#btn-subscribe-pro-plus").click();
+	// The profile is only read for its picture, so the user continues without it.
+	server.failProfileReads = true;
 	const finish = page.locator("#onboarding-btn-finish");
-	await finish.click();
+	await finish.dblclick();
 
-	await acceptCustomerPortal(page);
+	// Declined, because coming back from the portal's tab refreshes the app by itself.
+	await expectCustomerPortalOffer(page);
+	await page.locator("#btn-dialog-cancel").click();
 	await expect(page.locator("#onboarding-account-tier-badge")).toHaveText("Pro");
-
-	// The plan picked earlier is dropped, so finishing now doesn't ask for the same checkout again.
 	await page.locator("#onboarding-btn-continue-with-account").click();
 	await page.locator("#onboarding-btn-cloud-storage-skip").click();
 	await finish.click();
 	await expect(page.locator("#onboarding-overlay")).toBeHidden();
+
+	expect(server.checkoutRequests, "finishing should not ask for the refused checkout again").toBe(1);
+	const model = await page.evaluate(async () => {
+		const settings = await window.importModule<typeof SettingsService>("/services/Settings.service.ts");
+		return settings.getSettings().model;
+	});
+	expect(model, "a subscriber should end up with a model to chat with").not.toBe("");
 });

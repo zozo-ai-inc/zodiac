@@ -2,7 +2,13 @@ import { FunctionsHttpError } from "@supabase/supabase-js";
 
 import type { SubscriptionPurchaseType } from "../types/Price";
 import { confirmDialog } from "../utils/helpers";
-import { openCustomerPortal, supabase } from "./Supabase.service";
+import {
+	getImageGenerationRecord,
+	getUserSubscription,
+	openCustomerPortal,
+	supabase,
+	updateSubscriptionUI
+} from "./Supabase.service";
 import * as toastService from "./Toast.service";
 
 /**
@@ -16,7 +22,10 @@ export async function createSubscriptionCheckout(purchaseType: SubscriptionPurch
 	});
 
 	if (error) {
-		if (await isAlreadySubscribed(error)) return null;
+		if (await isAlreadySubscribed(error)) {
+			await showCurrentSubscription();
+			return null;
+		}
 		console.error("Stripe checkout creation failed:", error);
 		throw new Error(error.message || "Stripe checkout failed");
 	}
@@ -32,6 +41,12 @@ async function isAlreadySubscribed(error: unknown): Promise<boolean> {
 	if (!(error instanceof FunctionsHttpError)) return false;
 	const body = await (error.context as Response).json().catch(() => null);
 	return body?.code === "ALREADY_SUBSCRIBED";
+}
+
+/** Gives the user what their subscription includes. A finished checkout does that by loading the page again. */
+async function showCurrentSubscription(): Promise<void> {
+	const subscription = await getUserSubscription();
+	if (subscription) await updateSubscriptionUI(null, subscription, await getImageGenerationRecord());
 }
 
 /** Tells a subscriber that plans are changed in the customer portal, and opens it if they want. */
