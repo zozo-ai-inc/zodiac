@@ -204,6 +204,11 @@ export interface LibraryMovedDetail {
 	enabled: boolean;
 }
 
+/** The cloud refused changes that waited to be uploaded, because the library is not there any more. */
+export interface CloudLibraryGoneDetail {
+	// No detail payload
+}
+
 /** Which chat a move of the library is at. */
 export interface LibraryMoveProgressDetail {
 	current: number;
@@ -288,6 +293,7 @@ export const EventNames = {
 	CLOUD_STATE_CHANGED: "cloud-state-changed",
 	CLOUD_QUOTA_UPDATED: "cloud-quota-updated",
 	LIBRARY_MOVED: "library-moved",
+	CLOUD_LIBRARY_GONE: "cloud-library-gone",
 	LIBRARY_MOVE_PROGRESS: "library-move-progress",
 	CLOUD_SETTINGS_APPLIED: "cloud-settings-applied",
 	CLOUD_CHAT_CHANGED: "cloud-chat-changed",
@@ -367,6 +373,7 @@ export interface AppEventMap {
 	[EventNames.CLOUD_STATE_CHANGED]: CloudStateChangedDetail;
 	[EventNames.CLOUD_QUOTA_UPDATED]: CloudQuotaUpdatedDetail;
 	[EventNames.LIBRARY_MOVED]: LibraryMovedDetail;
+	[EventNames.CLOUD_LIBRARY_GONE]: CloudLibraryGoneDetail;
 	[EventNames.LIBRARY_MOVE_PROGRESS]: LibraryMoveProgressDetail;
 	[EventNames.CLOUD_SETTINGS_APPLIED]: CloudSettingsAppliedDetail;
 	[EventNames.CLOUD_CHAT_CHANGED]: CloudChatChangedDetail;

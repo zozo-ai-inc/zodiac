@@ -5,7 +5,7 @@
  * missing, the library stays where it was and the user is told what could not be moved. Where both places have a chat or
  * persona, they are merged: the later change wins, and nothing is removed.
  */
-import { dispatchAppEvent } from "../events";
+import { dispatchAppEvent, onAppEvent } from "../events";
 import type { DbChat } from "../types/Chat";
 import type { DbPersonality } from "../types/Personality";
 import { forEachLimited } from "../utils/forEachLimited";
@@ -20,6 +20,8 @@ import {
 	isCloudStorageOpen,
 	isCloudQuotaExceededError,
 	isSameSetup,
+	LibraryMovedError,
+	notifyLibraryMovedAway,
 	readCloudPreferences,
 	setCachedCloudPreferences,
 	setCloudStatus,
@@ -169,7 +171,7 @@ async function uploadDeviceLibrary(commit?: () => Promise<void>, onDelete?: () =
 function describeUploadFailure(error: unknown): string {
 	if (isCloudQuotaExceededError(error)) return "Your cloud storage filled up before everything was uploaded.";
 	if (error instanceof LibraryChangedError) return "Your chats or personas changed while they were being uploaded.";
-	if (error instanceof AccountChangedError) {
+	if (error instanceof AccountChangedError || error instanceof LibraryMovedError) {
 		return "Cloud Storage was changed on another device or in another tab. Reload the page to see how it is now.";
 	}
 	return "Some of your data couldn't be uploaded.";
@@ -664,22 +666,22 @@ export const moveToDevice = (): Promise<MoveResult> =>
 			// It is off, and only the answer was lost.
 		}
 
-		// Something may have been saved to the cloud while the account was updated.
-		let isComplete = copy.isCurrent();
-		if (!isComplete) {
-			const unsavedSince = await copy.update();
-			isComplete = unsavedSince === null;
-			if (unsavedSince) {
-				const isOnAgain = await setEnabled(prefs, true).then(
-					() => true,
-					(error) => {
-						console.error("Could not turn Cloud Storage on again", error);
-						return false;
-					}
-				);
-				if (isOnAgain) return await stayInCloud(describeMissing(unsavedSince));
-				// The account says that the library is here, so it is. That last change is still in the encrypted copy.
-			}
+		// Another tab or device may have saved something after it was copied and before the cloud was turned off. From then
+		// on the database refuses that, so what is there now is all there will be.
+		const wasCurrent = copy.isCurrent();
+		const unsavedSince = await copy.update();
+		// A library that cannot be read at all once it is off says nothing against the copy made before.
+		const isComplete = !unsavedSince || (wasCurrent && (await isLibraryHidden()));
+		if (unsavedSince && !isComplete) {
+			const isOnAgain = await setEnabled(prefs, true).then(
+				() => true,
+				(error) => {
+					console.error("Could not turn Cloud Storage on again", error);
+					return false;
+				}
+			);
+			if (isOnAgain) return await stayInCloud(describeMissing(unsavedSince));
+			// The account says that the library is here, so it is. That last change is still in the encrypted copy.
 		}
 
 		// At once, so the next change is saved on this device.
@@ -692,6 +694,78 @@ export const moveToDevice = (): Promise<MoveResult> =>
 		dispatchAppEvent("library-moved", { enabled: false });
 		return { ok: true };
 	});
+
+// ── Moved by another tab or device ──────────────────────────────────────────
+
+/**
+ * Makes changes on this device that waited to be uploaded to a library that has moved here since. The ones that belong to
+ * a library on another device keep waiting: they are uploaded if it moves back to the cloud.
+ */
+async function bringWaitingChanges(): Promise<void> {
+	for (const save of await pendingSaves.list("chat")) {
+		try {
+			const { change, newChat } = await cloudChats.readPendingSave(save);
+			if (newChat) await localChats.putChats([newChat]);
+			else if (await localChats.getChatDetails(save.entityId)) {
+				await localChats.changeChat(save.entityId, change, []);
+			} else continue;
+			await pendingSaves.remove(save);
+		} catch (error) {
+			console.error(`Could not save a waiting change to chat ${save.entityId} on this device`, error);
+		}
+	}
+	const key = crypto.getCachedKey();
+	for (const save of key ? await pendingSaves.list("persona") : []) {
+		try {
+			const persona = await cloudPersonas.decryptPersona(key!, save);
+			const existing = await db.personalities.get(save.entityId);
+			if (!existing && !save.isNew) continue;
+			if (!existing || !cloudPersonas.isNewer(existing, persona)) await db.personalities.put(persona);
+			await pendingSaves.remove(save);
+		} catch (error) {
+			console.error(`Could not save waiting persona ${save.entityId} on this device`, error);
+		}
+	}
+}
+
+/**
+ * Goes by where the account says the library is, after the cloud refused a change because it is not there any more. Waits
+ * for a move in another tab first, which can still fail and turn the cloud on again. Returns whether this tab has left
+ * the cloud, and "library-moved" is to be dispatched once the change is made.
+ */
+export async function followMovedLibrary(): Promise<boolean> {
+	return await runExclusively(MOVE_LOCK, async () => {
+		const known = getCachedCloudPreferences();
+		// This tab moved it itself, or another change found out before.
+		if (!known?.isOn) return false;
+		const current = await readCloudPreferences();
+		if (current?.isOn) {
+			if (!isSameSetup(known, current)) {
+				// It has to be unlocked with its new password.
+				closeCloudLibrary();
+				setCachedCloudPreferences(current);
+				setCloudStatus("idle");
+			}
+			return false;
+		}
+		if (isCloudStorageOpen()) await bringWaitingChanges();
+		setCachedCloudPreferences(current);
+		closeCloudLibrary();
+		setCloudStatus("idle");
+		notifyLibraryMovedAway();
+		return true;
+	});
+}
+
+/** Called once at startup. */
+export function initialize(): void {
+	onAppEvent("cloud-library-gone", () => {
+		followMovedLibrary().then(
+			(hasLeft) => hasLeft && dispatchAppEvent("library-moved", { enabled: false }),
+			(error) => console.error("Could not find out where the library is", error)
+		);
+	});
+}
 
 /**
  * For an account whose subscription ended: saves the library to this device and deletes it from the cloud. What could be

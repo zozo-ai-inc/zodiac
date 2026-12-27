@@ -6,7 +6,12 @@ import { makeUserMessage } from "../../fixtures/messages";
 import { makePersona } from "../../fixtures/personas";
 import { useCloneableFiles } from "../../helpers/cloneableFiles";
 import { openFreshTestDb, readAllChats } from "../../helpers/db";
-import { createFakeCloudBackend, FAKE_USER_ID, type FakeCloudBackend } from "../../helpers/fakeCloudBackend";
+import {
+	createFakeCloudBackend,
+	FAKE_USER_ID,
+	type FakeCloudBackend,
+	type FakeRequest
+} from "../../helpers/fakeCloudBackend";
 import { describeMessage } from "../../helpers/messageFacts";
 import { CLOUD_SAMPLES, installCloudSample, installIndexedDbSample } from "../../helpers/storedSamples";
 import type { DbChat } from "../../../src/types/Chat";
@@ -41,10 +46,12 @@ async function openDevice(password = PASSWORD) {
 	const cloudPersonas = await import("../../../src/services/CloudPersonas.service");
 	const localChats = await import("../../../src/services/LocalChats.service");
 	const move = await import("../../../src/services/LibraryMove.service");
-	const { cloudStorage: storage, unlock } = await import("../../../src/services/CloudStorage.service");
+	const { cloudStorage: storage, unlock, initialize } = await import("../../../src/services/CloudStorage.service");
+	const { getStorage } = await import("../../../src/services/Storage.service");
+	const cloudSettings = await import("../../../src/services/CloudSettings.service");
 	await account.fetchCloudPreferences();
 	if (account.isCloudStorageOn()) expect(await unlock(password)).toBe(true);
-	return { db, account, storage, cloudChats, cloudPersonas, localChats, move };
+	return { db, account, storage, getStorage, initialize, cloudChats, cloudPersonas, cloudSettings, localChats, move };
 }
 type Device = Awaited<ReturnType<typeof openDevice>>;
 
@@ -66,6 +73,21 @@ const cloudPersonaNames = async ({ cloudPersonas }: Device) => {
 	cloudPersonas.clearCache();
 	return (await cloudPersonas.listPersonas()).map(({ name }) => name).sort();
 };
+
+/** Locks work across a browser's tabs. jsdom has none, and what stands in for them is separate in every tab here. */
+function shareLocksBetweenTabs(): void {
+	const queues = new Map<string, Promise<unknown>>();
+	const request = async <T>(name: string, task: () => Promise<T>): Promise<T> => {
+		const run = (queues.get(name) ?? Promise.resolve()).then(task);
+		queues.set(
+			name,
+			run.catch(() => undefined)
+		);
+		return await run;
+	};
+	Object.defineProperty(navigator, "locks", { configurable: true, value: { request } });
+	onTestFinished(() => void Reflect.deleteProperty(navigator, "locks"));
+}
 
 /** A device whose library, one chat and one persona, has moved to the cloud. */
 async function openCloudDevice(): Promise<Device> {
@@ -220,6 +242,157 @@ describe("when something else changes the account during a move", () => {
 		expect(result.ok).toBe(false);
 		expect(await deviceTitles(device)).toEqual(["Edited meanwhile"]);
 		expect(backend.rowsOf("user_sync_preferences")[0].sync_enabled).toBe(true);
+	});
+});
+
+// Two tabs of one browser share this device's storage. For another device, what the move saved here is deleted again.
+describe("a tab that is still open when the library moves back to a device", () => {
+	const reply = message("Sent from the other tab", 3);
+	const withReply = ["Hello", "Reply", "Sent from the other tab"];
+	const savedTexts = async ({ localChats }: Device) => texts((await localChats.getChat(CHAT))!.content);
+	const isTurnOff = ({ table, operation, rows }: FakeRequest) =>
+		table === "user_sync_preferences" && operation === "update" && rows[0].sync_enabled === false;
+
+	/** Two tabs with the same library open, and what the first one shows of a chat. */
+	async function openTwoTabs() {
+		const otherTab = await openCloudDevice();
+		const { messages } = await otherTab.getStorage().loadMessages(CHAT);
+		return { otherTab, messages, device: await openDevice() };
+	}
+
+	it("saves its next changes on the device, where deleting the cloud data does not reach them", async () => {
+		const { otherTab, messages, device } = await openTwoTabs();
+		expect(await device.move.moveToDevice()).toEqual({ ok: true });
+
+		await otherTab.getStorage().changeChat(CHAT, { add: [reply] }, messages);
+		await otherTab.getStorage().savePersona(makePersona({ id: PERSONA, name: "Ada, edited", lastModified: 5000 }));
+		expect(await device.move.deleteCloudData()).toEqual({ ok: true });
+
+		expect(await savedTexts(device), "the message must not have been only in the cloud").toEqual(withReply);
+		expect(await devicePersonas(device)).toEqual(["Ada, edited"]);
+		expect(otherTab.account.isCloudStorageOn()).toBe(false);
+	});
+
+	it.each([
+		{
+			change: "a message",
+			run: (device: Device, messages: ChatMessage[]) =>
+				device.getStorage().changeChat(CHAT, { add: [reply] }, messages)
+		},
+		{ change: "a deleted chat", run: (device: Device) => device.getStorage().deleteChat(CHAT) },
+		{
+			change: "an edited persona",
+			run: (device: Device) => device.getStorage().savePersona(makePersona({ id: PERSONA }))
+		},
+		{ change: "a deleted persona", run: (device: Device) => device.getStorage().deletePersona(PERSONA) }
+	])("says that $change was not saved when the library is on another device", async ({ run }) => {
+		const { otherTab: otherDevice, messages, device } = await openTwoTabs();
+		expect(await device.move.moveToDevice()).toEqual({ ok: true });
+		await device.localChats.deleteAllChats();
+		await device.db.personalities.clear();
+		const before = structuredClone(backend.state.tables);
+
+		await expect(run(otherDevice, messages), "it must not look saved").rejects.toThrow(/turned off.*was not saved/);
+
+		expect(backend.state.tables).toEqual(before);
+		expect(await deviceTitles(otherDevice)).toEqual([]);
+		expect(await devicePersonas(otherDevice)).toEqual([]);
+	});
+
+	it("has a message on the device that was still being uploaded when the cloud was turned off", async () => {
+		const { otherTab, messages, device } = await openTwoTabs();
+		const { rpc } = backend.supabase;
+		let arrive = () => {};
+		const isArriving = new Promise<void>((resolve) => (arrive = resolve));
+		const isSending = new Promise<void>((resolve) => {
+			backend.supabase.rpc = async (name, args) => {
+				resolve();
+				await isArriving;
+				// The database has checked it already, and turning the cloud off waits for it.
+				return await rpc(name, { ...args, p_library: undefined });
+			};
+		});
+		const change = otherTab.getStorage().changeChat(CHAT, { add: [reply] }, messages);
+		await isSending;
+		backend.state.failRequest = (request) => {
+			if (isTurnOff(request)) arrive();
+			return null;
+		};
+
+		expect(await device.move.moveToDevice()).toEqual({ ok: true });
+		await change;
+
+		expect(await savedTexts(device)).toEqual(withReply);
+	});
+
+	it("saves in the cloud after all when the move fails at its last step", async () => {
+		shareLocksBetweenTabs();
+		const { otherTab, messages, device } = await openTwoTabs();
+		let change: Promise<unknown> | null = null;
+		let isTurnedOff = false;
+		backend.state.failRequest = (request) => {
+			if (isTurnOff(request)) isTurnedOff = true;
+			// The move looks for late changes now, and the other tab makes one that the cloud refuses.
+			if (!isTurnedOff || change || request.table !== "user_synced_personas") return null;
+			change = otherTab.getStorage().changeChat(CHAT, { add: [reply] }, messages);
+			return { message: "network request failed" };
+		};
+
+		expect((await device.move.moveToDevice()).ok).toBe(false);
+		await change;
+
+		expect(change).not.toBeNull();
+		expect(await deviceTitles(device), "the copy on the device is not the library").toEqual([]);
+		const { messages: inCloud } = await device.cloudChats.loadMessages(CHAT);
+		expect(texts(inCloud), "it must not have been saved to a copy that was thrown away").toEqual(withReply);
+	});
+
+	it("brings along what waited to be uploaded", async () => {
+		const { otherTab, messages, device } = await openTwoTabs();
+		otherTab.initialize();
+		otherTab.move.initialize();
+		expect(await device.move.moveToDevice()).toEqual({ ok: true });
+		backend.state.failRequest = ({ operation }) =>
+			operation === "select" ? null : { message: "TypeError: Failed to fetch" };
+		const edit = [{ id: messages[1].id, change: setText("Reply, edited offline"), onNewerVersion: true }];
+		await otherTab.getStorage().changeChat(CHAT, { add: [reply], edit, details: { title: "Renamed" } }, messages);
+		await otherTab.getStorage().savePersona(makePersona({ id: PERSONA, name: "Ada, offline", lastModified: 5000 }));
+		expect(await savedTexts(device), "it is only kept so far").toEqual(["Hello", "Reply"]);
+		backend.state.failRequest = () => null;
+
+		window.dispatchEvent(new Event("online"));
+
+		await vi.waitFor(() => expect(otherTab.account.isCloudStorageOn()).toBe(false));
+		expect(await savedTexts(device), "the user was told that it would be uploaded").toEqual([
+			"Hello",
+			"Reply, edited offline",
+			"Sent from the other tab"
+		]);
+		expect(await deviceTitles(device)).toEqual(["Renamed"]);
+		expect(await devicePersonas(device)).toEqual(["Ada, offline"]);
+		expect(await device.db.pendingSaves.count()).toBe(0);
+	});
+
+	it("adds nothing to a library that was set up again with another password", async () => {
+		const { otherTab, messages, device } = await openTwoTabs();
+		expect(await device.move.moveToDevice()).toEqual({ ok: true });
+		expect(await device.move.deleteCloudData()).toEqual({ ok: true });
+		expect(await device.move.moveToCloud("another good password")).toEqual({ ok: true });
+		const before = structuredClone(backend.state.tables);
+
+		await otherTab.cloudSettings.pushCurrentSettings();
+		const saved = [
+			otherTab.getStorage().changeChat(CHAT, { add: [reply] }, messages),
+			otherTab.getStorage().createChat(chat(NEW_CHAT, "Made in the other tab", 5000, message("New", 1))),
+			otherTab.getStorage().savePersona(makePersona({ id: PERSONA, name: "Ada, edited", lastModified: 5000 }))
+		];
+		const results = await Promise.allSettled(saved);
+
+		expect(backend.state.tables, "nobody could decrypt it").toEqual(before);
+		expect(
+			results.map(({ status }) => status),
+			"it must not look saved"
+		).toEqual(Array(3).fill("rejected"));
 	});
 });
 
