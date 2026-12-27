@@ -95,6 +95,8 @@ test("subscribing offers the customer portal when the server says the user alrea
 	await seedLocalSettings(page);
 	const server = await signInUserWhoSubscribesElsewhere(page);
 	await page.goto("/");
+	// The onboarding component hides the plans while the app starts.
+	await expect(page.locator("#main-container")).toHaveAttribute("aria-busy", "false");
 	await page.evaluate(async () => {
 		const overlayService = await window.importModule<typeof OverlayService>("/services/Overlay.service.ts");
 		overlayService.show("form-subscription");
