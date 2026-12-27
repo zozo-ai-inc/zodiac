@@ -141,6 +141,29 @@ export function isCloudStorageOn(): boolean {
 	return cachedPreferences?.isOn === true;
 }
 
+/**
+ * Which library this tab has open, for the database to refuse a change when that is not the one in use any more: another
+ * tab or device can move or delete it at any time. To be read once per change, before anything else. Undefined while a
+ * library is uploaded that is not on yet, which the database could not tell from one that was turned off.
+ */
+export const getOpenLibrary = (): string | undefined =>
+	cachedPreferences?.isOn ? cachedPreferences.createdAt : undefined;
+
+/** The library was moved out of the cloud or deleted there, so a change to it was not saved. Shown to the user as is. */
+export class LibraryMovedError extends Error {
+	constructor() {
+		super(
+			"Cloud Storage was turned off in another tab or on another device, and your library is not on this one. Your change was not saved."
+		);
+		this.name = "LibraryMovedError";
+	}
+}
+
+/** Throws a LibraryMovedError when that is why the database refused a change. */
+export function assertLibraryInUse(error: { code?: string } | null): void {
+	if (error?.code === "ZS410") throw new LibraryMovedError();
+}
+
 export function setCachedCloudPreferences(prefs: CloudPreferences | null): void {
 	cachedPreferences = prefs;
 }
@@ -290,6 +313,13 @@ export function notifyChangeRefused(reason: "chat-deleted" | "message-changed" |
 			"A persona you edited here was changed or deleted on another device in the meantime. The newer version was kept."
 	};
 	toastService.warn({ title: "Change not saved", text: texts[reason] });
+}
+
+export function notifyLibraryMovedAway(): void {
+	toastService.warn({
+		title: "Cloud Storage was turned off",
+		text: "This was done in another tab or on another device. You now see the chats and personas on this device."
+	});
 }
 
 export function formatBytes(bytes: number): string {

@@ -5,7 +5,14 @@
 
 import { SYNCABLE_SETTINGS_KEYS } from "../constants/SettingsStorageKeys";
 import { dispatchAppEvent } from "../events";
-import { canUpload, isCloudStorageOpen, notifyIfCloudQuotaExceeded } from "./CloudAccount.service";
+import {
+	assertLibraryInUse,
+	canUpload,
+	getOpenLibrary,
+	isCloudStorageOpen,
+	LibraryMovedError,
+	notifyIfCloudQuotaExceeded
+} from "./CloudAccount.service";
 import * as crypto from "./Crypto.service";
 import { getCurrentUser, supabase } from "./Supabase.service";
 
@@ -75,6 +82,7 @@ export async function applySyncedSettingsToLocalStorage(): Promise<boolean> {
  */
 export async function pushSettings(settings: Record<string, string>): Promise<boolean> {
 	if (!canUpload()) return false;
+	const library = getOpenLibrary();
 	const key = crypto.getCachedKey()!;
 	const user = await getCurrentUser();
 	if (!user) return false;
@@ -83,11 +91,12 @@ export async function pushSettings(settings: Record<string, string>): Promise<bo
 		const plaintext = JSON.stringify(settings);
 		const { ciphertext, iv } = await crypto.encrypt(key, plaintext);
 
-		const { error } = await supabase.from("user_synced_settings").upsert({
-			user_id: user.id,
-			encrypted_data: crypto.toHex(ciphertext),
-			iv: crypto.toHex(iv)
+		const { error } = await supabase.rpc("save_synced_settings", {
+			p_encrypted_data: crypto.toHex(ciphertext),
+			p_iv: crypto.toHex(iv),
+			p_library: library
 		});
+		assertLibraryInUse(error);
 
 		if (error) {
 			console.error("pushSettings failed:", error);
@@ -99,6 +108,11 @@ export async function pushSettings(settings: Record<string, string>): Promise<bo
 		if (hasUnsyncedSettings) setUnsyncedSettings(false);
 		return true;
 	} catch (err) {
+		if (err instanceof LibraryMovedError) {
+			// They are in localStorage, where a library on this device keeps them, so there is nothing left to upload.
+			setUnsyncedSettings(false);
+			return false;
+		}
 		console.error("pushSettings error:", err);
 		await notifyIfCloudQuotaExceeded(err);
 		setUnsyncedSettings(true);
