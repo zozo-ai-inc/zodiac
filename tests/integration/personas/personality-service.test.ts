@@ -11,7 +11,10 @@ import { createFakeStorage, type FakeStorage } from "../../helpers/fakeStorage";
 // Where the library is: on this device, or in memory when a test puts it in the cloud.
 const cloud = vi.hoisted(() => ({ current: null as FakeStorage | null }));
 
-vi.mock("../../../src/services/CloudAccount.service", () => ({ isCloudStorageOn: () => cloud.current !== null }));
+vi.mock("../../../src/services/CloudAccount.service", () => ({
+	isCloudStorageOn: () => cloud.current !== null,
+	LibraryMovedError: class extends Error {}
+}));
 vi.mock("../../../src/services/CloudStorage.service", () => ({
 	get cloudStorage() {
 		return cloud.current?.storage;
