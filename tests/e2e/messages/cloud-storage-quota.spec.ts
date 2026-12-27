@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Page, type Route } from "../helpers/test";
 
 import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
 import type { PremiumEndpointV2 } from "../../../src/backend-contract/premium-endpoint";

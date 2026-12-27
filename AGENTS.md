@@ -80,6 +80,7 @@ Test layers:
 Writing tests:
 
 - Do not mock the layer whose behavior is under test. Mock only for a concrete reason, and say what a test does not cover.
+- Playwright specs import `test` from `tests/e2e/helpers/test.ts`, never from `@playwright/test`. It answers what a signed-out visitor reads and fails a test that sends the live backend anything else, so answer those requests with `page.route()`. A route handler passes on what it doesn't answer with `route.fallback()`, never `route.continue()`.
 - Reproduce the actual user timeline rather than seeding an end state that resembles it.
 - For stateful UI bugs, assert both backing state and visible DOM state so the test catches them diverging.
 - Make the first failing assertion describe the user-visible symptom, and name tests after their primary failure reason.

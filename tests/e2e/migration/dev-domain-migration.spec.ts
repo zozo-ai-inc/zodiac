@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "../helpers/test";
 import { serveApp, seed } from "../helpers/migration";
 
 const devServer = "https://127.0.0.1:4175";

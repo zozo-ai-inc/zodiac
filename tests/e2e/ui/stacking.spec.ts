@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "../helpers/test";
 
 import { installBrowserImport, seedLocalSettings, stubExternalTraffic } from "../helpers/app";
 import type * as ToastService from "../../../src/services/Toast.service";

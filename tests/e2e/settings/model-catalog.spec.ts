@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "../helpers/test";
 
 import { seedLocalSettings, serveModelCatalog, stubExternalTraffic, takeModelCatalogDown } from "../helpers/app";
 
