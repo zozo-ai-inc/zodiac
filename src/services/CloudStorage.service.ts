@@ -13,6 +13,8 @@ import {
 	getCloudStatus,
 	isCloudStorageOn,
 	isCloudStorageOpen,
+	isLibraryStillInCloud,
+	notifyLibraryMovedAway,
 	setCachedCloudPreferences,
 	setCloudStatus
 } from "./CloudAccount.service";
@@ -21,6 +23,7 @@ import * as cloudChats from "./CloudChats.service";
 import * as cloudPersonas from "./CloudPersonas.service";
 import * as cloudSettings from "./CloudSettings.service";
 import * as crypto from "./Crypto.service";
+import { deviceStorage } from "./DeviceStorage.service";
 import * as pendingSaves from "./PendingSaves.service";
 
 /** How many changes wait to be uploaded. */
@@ -51,6 +54,38 @@ export async function waitForRunningChanges(): Promise<void> {
 	while (running.size > 0) await Promise.allSettled(running);
 }
 
+/** Stops using a library that another tab or device moved back, and shows the one on this device. */
+function leaveMovedLibrary(): void {
+	closeCloudLibrary();
+	setCloudStatus("idle");
+	notifyLibraryMovedAway();
+	dispatchAppEvent("library-moved", { enabled: false });
+}
+
+/**
+ * Makes a change in the cloud, or on this device when the library has moved back since this tab last looked. The library
+ * is here when that was done in another tab of this browser. After a move to another device, what the change is about
+ * does not exist here, which `isHere` tells, and the change is refused.
+ */
+function change<T>(inCloud: () => Promise<T>, onDevice: () => Promise<T>, isHere?: () => Promise<unknown>): Promise<T> {
+	const run = async () => {
+		const wasOn = isCloudStorageOn();
+		if (await isLibraryStillInCloud()) return await inCloud();
+		try {
+			if (isHere && !(await isHere())) {
+				throw new Error(
+					"Cloud Storage was turned off in another tab or on another device, and your library is not on this one. This change was not saved."
+				);
+			}
+			return await onDevice();
+		} finally {
+			// Only now, so that what is shown next includes the change.
+			if (wasOn) leaveMovedLibrary();
+		}
+	};
+	return track(run());
+}
+
 function personasIn(chat: DbChat): Set<string> {
 	const { participantIds = [], rpg, dynamic } = chat.groupChat ?? {};
 	return new Set([
@@ -71,14 +106,38 @@ export const cloudStorage: LibraryStorage = {
 		isCloudStorageOpen() ? await cloudChats.loadMessages(chatId, options) : { messages: [], older: null },
 	loadCompleteMessages: cloudChats.loadCompleteMessages,
 	getLastPosition: async (chatId) => (await cloudChats.loadMessages(chatId, { limit: 1 })).messages.at(-1)?.position,
-	createChat: (chat) => track(cloudChats.createChat(chat, keepIfFailed)),
-	changeChat: (id, change, loaded) => track(cloudChats.changeChat(id, change, loaded, keepIfFailed)),
-	deleteChat: (id) => track(cloudChats.deleteChat(id)),
+	createChat: (chat) =>
+		change(
+			() => cloudChats.createChat(chat, keepIfFailed),
+			() => deviceStorage.createChat(chat)
+		),
+	changeChat: (id, changes, loaded) =>
+		change(
+			() => cloudChats.changeChat(id, changes, loaded, keepIfFailed),
+			() => deviceStorage.changeChat(id, changes, loaded),
+			() => deviceStorage.getChat(id)
+		),
+	deleteChat: (id) =>
+		change(
+			() => cloudChats.deleteChat(id),
+			() => deviceStorage.deleteChat(id),
+			() => deviceStorage.getChat(id)
+		),
 
 	listPersonas: async () => (isCloudStorageOpen() ? await cloudPersonas.listPersonas() : []),
 	getPersona: async (id) => (isCloudStorageOpen() ? await cloudPersonas.getPersona(id) : undefined),
-	savePersona: (persona, options) => track(cloudPersonas.savePersona(persona, { ...options, ...keepIfFailed })),
-	deletePersona: (id) => track(cloudPersonas.deletePersona(id)),
+	savePersona: (persona, options) =>
+		change(
+			() => cloudPersonas.savePersona(persona, { ...options, ...keepIfFailed }),
+			() => deviceStorage.savePersona(persona),
+			async () => options?.isNew || (await deviceStorage.getPersona(persona.id))
+		),
+	deletePersona: (id) =>
+		change(
+			() => cloudPersonas.deletePersona(id),
+			() => deviceStorage.deletePersona(id),
+			() => deviceStorage.getPersona(id)
+		),
 
 	assertReadyForExport: () => {
 		if (!isCloudStorageOpen()) throw new Error("Unlock Cloud Storage before exporting.");
@@ -207,6 +266,10 @@ function scheduleRetry(): void {
 export async function retryWaitingChanges(): Promise<void> {
 	if (!isCloudStorageOpen()) return;
 	try {
+		if (!(await isLibraryStillInCloud())) {
+			leaveMovedLibrary();
+			return;
+		}
 		if (cloudSettings.hasSettingsToUpload()) await cloudSettings.pushCurrentSettings();
 		if ((await cloudPersonas.retryPersonas()) > 0) dispatchAppEvent("cloud-personas-changed", {});
 		const chatIds = new Set((await pendingSaves.list("chat")).map((save) => save.entityId));

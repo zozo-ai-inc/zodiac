@@ -223,6 +223,90 @@ describe("when something else changes the account during a move", () => {
 	});
 });
 
+// Two tabs of one browser share this device's storage. For another device, what the move saved here is deleted again.
+describe("a tab that is still open when the library moves back to a device", () => {
+	const reply = message("Sent from the other tab", 3);
+	const cloudMessageCount = () => backend.rowsOf("user_synced_chat_messages").length;
+
+	it("saves its next changes on the device, where deleting the cloud data does not reach them", async () => {
+		const otherTab = await openCloudDevice();
+		const { messages } = await otherTab.storage.loadMessages(CHAT);
+		const device = await openDevice();
+		expect(await device.move.moveToDevice()).toEqual({ ok: true });
+
+		await otherTab.storage.changeChat(CHAT, { add: [reply] }, messages);
+		await otherTab.storage.savePersona(makePersona({ id: PERSONA, name: "Ada, edited", lastModified: 5000 }));
+		expect(await device.move.deleteCloudData()).toEqual({ ok: true });
+
+		expect(
+			texts((await device.localChats.getChat(CHAT))!.content),
+			"the message must not have been only in the cloud"
+		).toEqual(["Hello", "Reply", "Sent from the other tab"]);
+		expect(await devicePersonas(device)).toEqual(["Ada, edited"]);
+		expect(otherTab.account.isCloudStorageOn()).toBe(false);
+	});
+
+	it("says that a change was not saved when the library is on another device", async () => {
+		const otherDevice = await openCloudDevice();
+		const { messages } = await otherDevice.storage.loadMessages(CHAT);
+		const device = await openDevice();
+		expect(await device.move.moveToDevice()).toEqual({ ok: true });
+		await device.localChats.deleteAllChats();
+		const before = cloudMessageCount();
+
+		await expect(
+			otherDevice.storage.changeChat(CHAT, { add: [reply] }, messages),
+			"it must not look saved"
+		).rejects.toThrow(/turned off/);
+
+		expect(cloudMessageCount()).toBe(before);
+	});
+
+	it("has a message on the device that was still being uploaded when the cloud was turned off", async () => {
+		const otherTab = await openCloudDevice();
+		const { messages } = await otherTab.storage.loadMessages(CHAT);
+		const device = await openDevice();
+		const { rpc } = backend.supabase;
+		let arrive = () => {};
+		const isArriving = new Promise<void>((resolve) => (arrive = resolve));
+		const isSending = new Promise<void>((resolve) => {
+			backend.supabase.rpc = async (name, args) => {
+				resolve();
+				await isArriving;
+				return await rpc(name, args);
+			};
+		});
+		const change = otherTab.storage.changeChat(CHAT, { add: [reply] }, messages);
+		await isSending;
+		backend.state.failRequest = ({ table, operation }) => {
+			if (table === "user_sync_preferences" && operation === "update") arrive();
+			return null;
+		};
+
+		expect(await device.move.moveToDevice()).toEqual({ ok: true });
+		await change;
+
+		expect(texts((await device.localChats.getChat(CHAT))!.content)).toEqual([
+			"Hello",
+			"Reply",
+			"Sent from the other tab"
+		]);
+	});
+
+	it("saves nothing to an account whose cloud data was deleted", async () => {
+		const otherTab = await openCloudDevice();
+		const device = await openDevice();
+		expect(await device.move.moveToDevice()).toEqual({ ok: true });
+		expect(await device.move.deleteCloudData()).toEqual({ ok: true });
+
+		await otherTab.storage
+			.createChat(chat(NEW_CHAT, "Made in the other tab", 5000, message("New", 1)))
+			.catch(() => undefined);
+
+		expect(backend.rowsOf("user_synced_chats"), "nobody has the password any more that could read it").toEqual([]);
+	});
+});
+
 describe("a library that is still on the device while Cloud Storage is on", () => {
 	const seedLeftovers = async (device: Device) => {
 		await device.localChats.putChats([

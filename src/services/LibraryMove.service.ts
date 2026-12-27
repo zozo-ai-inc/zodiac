@@ -664,22 +664,22 @@ export const moveToDevice = (): Promise<MoveResult> =>
 			// It is off, and only the answer was lost.
 		}
 
-		// Something may have been saved to the cloud while the account was updated.
-		let isComplete = copy.isCurrent();
-		if (!isComplete) {
-			const unsavedSince = await copy.update();
-			isComplete = unsavedSince === null;
-			if (unsavedSince) {
-				const isOnAgain = await setEnabled(prefs, true).then(
-					() => true,
-					(error) => {
-						console.error("Could not turn Cloud Storage on again", error);
-						return false;
-					}
-				);
-				if (isOnAgain) return await stayInCloud(describeMissing(unsavedSince));
-				// The account says that the library is here, so it is. That last change is still in the encrypted copy.
-			}
+		// Something may have been saved to the cloud while the account was updated. Always looked for, because another tab
+		// or device may have done it. They ask the account before each save, so only one already on its way can be there.
+		const wasCurrent = copy.isCurrent();
+		const unsavedSince = await copy.update();
+		// A library that cannot be read at all once it is off says nothing against the copy made before.
+		const isComplete = !unsavedSince || (wasCurrent && (await isLibraryHidden()));
+		if (unsavedSince && !isComplete) {
+			const isOnAgain = await setEnabled(prefs, true).then(
+				() => true,
+				(error) => {
+					console.error("Could not turn Cloud Storage on again", error);
+					return false;
+				}
+			);
+			if (isOnAgain) return await stayInCloud(describeMissing(unsavedSince));
+			// The account says that the library is here, so it is. That last change is still in the encrypted copy.
 		}
 
 		// At once, so the next change is saved on this device.

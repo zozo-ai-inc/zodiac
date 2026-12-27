@@ -107,12 +107,41 @@ export async function fetchCloudPreferences(
 		}
 		return cachedPreferences;
 	}
-	if (!isMovingLibrary) {
-		// Set up again on another device, so the key in memory can neither read nor write anything there.
-		if (cachedPreferences && !isSameSetup(cachedPreferences, prefs)) crypto.clearCachedKey();
-		cachedPreferences = prefs;
-	}
+	if (!isMovingLibrary) goBy(prefs);
 	return prefs;
+}
+
+function goBy(prefs: CloudPreferences | null): void {
+	// Set up again on another device, so the key in memory can neither read nor write anything there.
+	if (cachedPreferences && !isSameSetup(cachedPreferences, prefs)) crypto.clearCachedKey();
+	cachedPreferences = prefs;
+}
+
+/**
+ * Asks the account whether its library is still in the cloud, since another tab or device can have moved it. To be called
+ * before anything is saved there: the cloud also accepts changes to a copy that nobody uses any more.
+ */
+export async function isLibraryStillInCloud(): Promise<boolean> {
+	if (!isCloudStorageOn()) return false;
+	// A move in this tab copies what changes while it runs.
+	if (isMovingLibrary) return true;
+	let prefs: CloudPreferences | null;
+	try {
+		prefs = await readCloudPreferences();
+	} catch (error) {
+		// Out of reach, and so is the cloud's library. The change is kept until both can be reached.
+		console.warn("Could not check whether the library is still in the cloud", error);
+		return true;
+	}
+	// The cloud data was deleted, or the session ended and the account cannot be read. In the second case the library is
+	// still in the cloud, and saving on this device would put a part of it here unencrypted.
+	if (!prefs) {
+		throw new Error(
+			"Couldn't confirm that your library is still in Cloud Storage, so this was not saved. Reload the page and try again."
+		);
+	}
+	if (!isMovingLibrary) goBy(prefs);
+	return prefs.isOn;
 }
 
 export const isSameSetup = (a: CloudPreferences, b: CloudPreferences | null): boolean =>
@@ -290,6 +319,13 @@ export function notifyChangeRefused(reason: "chat-deleted" | "message-changed" |
 			"A persona you edited here was changed or deleted on another device in the meantime. The newer version was kept."
 	};
 	toastService.warn({ title: "Change not saved", text: texts[reason] });
+}
+
+export function notifyLibraryMovedAway(): void {
+	toastService.warn({
+		title: "Cloud Storage was turned off",
+		text: "This was done in another tab or on another device. You now see the chats and personas on this device."
+	});
 }
 
 export function formatBytes(bytes: number): string {

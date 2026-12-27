@@ -5,7 +5,12 @@
 
 import { SYNCABLE_SETTINGS_KEYS } from "../constants/SettingsStorageKeys";
 import { dispatchAppEvent } from "../events";
-import { canUpload, isCloudStorageOpen, notifyIfCloudQuotaExceeded } from "./CloudAccount.service";
+import {
+	canUpload,
+	isCloudStorageOpen,
+	isLibraryStillInCloud,
+	notifyIfCloudQuotaExceeded
+} from "./CloudAccount.service";
 import * as crypto from "./Crypto.service";
 import { getCurrentUser, supabase } from "./Supabase.service";
 
@@ -156,7 +161,8 @@ async function drainQueuedSettingsPush(): Promise<void> {
 			settingsPushPending = false;
 			const label = settingsPushPendingLabel;
 			try {
-				await pushCurrentSettings();
+				// They are in localStorage too, so nothing is lost by not uploading them.
+				if (await isLibraryStillInCloud()) await pushCurrentSettings();
 			} catch (error) {
 				console.warn(`Failed to sync ${label}`, error);
 			}

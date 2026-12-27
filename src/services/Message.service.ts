@@ -102,6 +102,10 @@ export async function insertMessage(message: ChatMessage): Promise<HTMLElement> 
 	const messageElm = await messageElement(message);
 	const messageContainer = document.querySelector<HTMLDivElement>(".message-container");
 
+	// Loading the chat again while this was being sent can have shown it already.
+	const shown = findMessageElement(message.id);
+	if (shown) return shown;
+
 	if (messageContainer) {
 		const currentRoundIndex = message.roundIndex;
 
