@@ -1,24 +1,12 @@
-import {
-	supabase,
-	getCurrentUser,
-	getSubscriptionTier,
-	getUserSubscription,
-	openCustomerPortal
-} from "../../services/Supabase.service";
+import { getCurrentUser, getSubscriptionTier, getUserSubscription } from "../../services/Supabase.service";
+import { createSubscriptionCheckout, offerCustomerPortal } from "../../services/Checkout.service";
 import * as overlayService from "../../services/Overlay.service";
 import * as toastService from "../../services/Toast.service";
-import { confirmDialog } from "../../utils/helpers";
 import { onAppEvent } from "../../events";
+import type { SubscriptionPurchaseType } from "../../types/Price";
 
 type PlanType = "pro" | "pro_plus" | "max";
 type BillingMode = "monthly" | "yearly";
-type PurchaseType =
-	| "pro_monthly"
-	| "pro_yearly"
-	| "pro_plus_monthly"
-	| "pro_plus_yearly"
-	| "max_monthly"
-	| "max_yearly";
 
 const subscriptionForm = document.querySelector<HTMLElement>("#form-subscription");
 const proButton = document.querySelector<HTMLButtonElement>("#btn-subscribe-pro");
@@ -42,7 +30,7 @@ function getBillingMode(): BillingMode {
 	return ensuredSubscriptionForm.dataset.billing === "yearly" ? "yearly" : "monthly";
 }
 
-function getPurchaseType(plan: PlanType, billingMode: BillingMode): PurchaseType {
+function getPurchaseType(plan: PlanType, billingMode: BillingMode): SubscriptionPurchaseType {
 	if (plan === "pro") {
 		return billingMode === "yearly" ? "pro_yearly" : "pro_monthly";
 	}
@@ -78,6 +66,10 @@ async function refreshSubscriptionButtonLabels(): Promise<void> {
 	});
 }
 
+async function sendToCustomerPortal(): Promise<void> {
+	if ((await offerCustomerPortal()) === "opened") overlayService.closeOverlay();
+}
+
 async function startCheckout(plan: PlanType, button: HTMLButtonElement): Promise<void> {
 	const user = await getCurrentUser();
 	if (!user) {
@@ -90,28 +82,7 @@ async function startCheckout(plan: PlanType, button: HTMLButtonElement): Promise
 	const hasPaidSubscription = currentTier === "pro" || currentTier === "pro_plus" || currentTier === "max";
 
 	if (hasPaidSubscription) {
-		const shouldOpenPortal = await confirmDialog(
-			"You already have an active subscription. We can take you to your customer portal, where you can change your plan, billing interval, and cancellation settings.",
-			{
-				okText: "Open Customer Portal",
-				cancelText: "Cancel"
-			}
-		);
-		if (!shouldOpenPortal) {
-			return;
-		}
-
-		try {
-			await openCustomerPortal();
-			overlayService.closeOverlay();
-		} catch (error) {
-			console.error(error);
-			toastService.danger({
-				title: "Portal Unavailable",
-				text: "Unable to open your customer portal right now. Please try again in a moment."
-			});
-		}
-
+		await sendToCustomerPortal();
 		return;
 	}
 
@@ -120,20 +91,11 @@ async function startCheckout(plan: PlanType, button: HTMLButtonElement): Promise
 	try {
 		setButtonsLoadingState(true, button);
 
-		const { data, error } = await supabase.functions.invoke("stripe", {
-			method: "POST",
-			body: JSON.stringify({ purchaseType })
-		});
-
-		if (error) {
-			console.error("Stripe checkout creation failed:", error);
-			throw new Error(error.message || "Stripe checkout failed");
-		}
-
-		const url = data?.url;
+		const url = await createSubscriptionCheckout(purchaseType);
 		if (!url) {
-			console.error("Stripe returned no URL", data);
-			throw new Error("No checkout URL returned");
+			setButtonsLoadingState(false);
+			await sendToCustomerPortal();
+			return;
 		}
 
 		overlayService.closeOverlay();

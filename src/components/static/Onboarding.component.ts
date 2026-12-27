@@ -6,6 +6,7 @@ import { OnboardingPath, OnboardingStep } from "../../types/Onboarding";
 import type { SubscriptionPurchaseType } from "../../types/Price";
 import type { ColorTheme, ThemeMode } from "../../types/Theme";
 import { dispatchAppEvent, onAppEvent } from "../../events";
+import { createSubscriptionCheckout, offerCustomerPortal } from "../../services/Checkout.service";
 import * as onboardingService from "../../services/Onboarding.service";
 import * as supabaseService from "../../services/Supabase.service";
 import * as cloudAccount from "../../services/CloudAccount.service";
@@ -568,6 +569,21 @@ async function prepareAccountSelector(
 		"badge-tier-max"
 	);
 	accountSelectorTierBadge!.classList.add(`badge-tier-${tier}`);
+}
+
+/**
+ * Continues with the user's account in place of a checkout that was refused because they already subscribe.
+ */
+async function continueAsSubscriber(): Promise<void> {
+	// Without a plan to buy, the summary finishes onboarding instead of asking for the checkout again.
+	onboardingService.setSelectedPurchaseType(null);
+	await offerCustomerPortal();
+
+	const user = await supabaseService.getCurrentUser();
+	const subscription = await supabaseService.getUserSubscription();
+	await prepareAccountSelector(user, subscription, supabaseService.getSubscriptionTier(subscription));
+	summaryFinishButton!.disabled = false;
+	onboardingService.goToStep(OnboardingStep.ACCOUNT_SELECTOR);
 }
 
 /**
@@ -1179,20 +1195,10 @@ function setupSummary(): void {
 						summaryFinishButton!.disabled = true;
 						summaryFinishButton!.textContent = "Redirecting...";
 
-						const { data, error } = await supabaseService.supabase.functions.invoke("stripe", {
-							method: "POST",
-							body: JSON.stringify({ purchaseType: selectedPurchaseType })
-						});
-
-						if (error) {
-							console.error("Stripe checkout creation failed:", error);
-							throw new Error(error.message || "Stripe checkout failed");
-						}
-
-						const url = data.url;
+						const url = await createSubscriptionCheckout(selectedPurchaseType);
 						if (!url) {
-							console.error("Stripe returned no URL", data);
-							throw new Error("No checkout URL returned");
+							await continueAsSubscriber();
+							return;
 						}
 
 						onboardingService.markCompleted();
