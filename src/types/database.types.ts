@@ -7,7 +7,7 @@
  * Contributors: Treat this as READ-ONLY.
  * If you need schema changes, open an issue describing the required modifications.
  *
- * Generated: 2026-12-24
+ * Generated: 2026-12-27
  */
 
 export type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[];
@@ -1727,6 +1727,10 @@ export type Database = {
 					email: string;
 					user_id: string;
 				}[];
+			};
+			assert_sync_library: {
+				Args: { p_library: string; p_user_id: string };
+				Returns: undefined;
 			};
 			can_read_cloud_sync: {
 				Args: { target_user_id: string };
