@@ -7,6 +7,7 @@
 import { legacyMessageId } from "../../src/utils/messageIds";
 
 type Row = Record<string, unknown>;
+type RpcResult = { data: unknown; error: { message: string; code?: string } | null };
 type Operation = "select" | "insert" | "upsert" | "update" | "rpc";
 
 export interface FakeRequest {
@@ -194,6 +195,57 @@ export function createFakeCloudBackend() {
 		return builder;
 	}
 
+	/** Answers a call to a function that changes the library, which refuses when `library` is not the one in use. */
+	function changeLibrary(request: FakeRequest, library: string | undefined, run: () => RpcResult): RpcResult {
+		state.requests.push(request);
+		const failure = state.failRequest(request);
+		if (failure) return { data: null, error: failure };
+		if (state.plan !== "active") {
+			return { data: null, error: { message: "Cloud sync is not available on this plan" } };
+		}
+		const isInUse = rowsOf("user_sync_preferences").some((row) => row.sync_enabled && row.created_at === library);
+		if (library && !isInUse) {
+			return { data: null, error: { code: "ZS410", message: "This library is no longer in Cloud Storage" } };
+		}
+		return run();
+	}
+
+	function savePersona(args: any): RpcResult {
+		const row = { user_id: FAKE_USER_ID, id: args.p_id, encrypted_data: args.p_encrypted_data, iv: args.p_iv };
+		const request: FakeRequest = { table: "user_synced_personas", operation: "upsert", rows: [row], filters: {} };
+		return changeLibrary(request, args.p_library, () => {
+			const stored = rowsOf("user_synced_personas").find(({ id }) => id === args.p_id);
+			if (args.p_check_version && (stored?.iv ?? null) !== (args.p_base_iv ?? null)) {
+				return { data: false, error: null };
+			}
+			const error = write("user_synced_personas", "upsert", [{ ...row, deleted: false }]);
+			return { data: error ? null : true, error };
+		});
+	}
+
+	function deletePersona(args: any): RpcResult {
+		const request: FakeRequest = {
+			table: "user_synced_personas",
+			operation: "update",
+			rows: [{ deleted: true }],
+			filters: { id: args.p_id }
+		};
+		return changeLibrary(request, args.p_library, () => {
+			const stored = rowsOf("user_synced_personas").find(({ id }) => id === args.p_id);
+			if (stored) stored.deleted = true;
+			return { data: null, error: null };
+		});
+	}
+
+	function saveSettings(args: any): RpcResult {
+		const row = { user_id: FAKE_USER_ID, encrypted_data: args.p_encrypted_data, iv: args.p_iv };
+		const request: FakeRequest = { table: "user_synced_settings", operation: "upsert", rows: [row], filters: {} };
+		return changeLibrary(request, args.p_library, () => ({
+			data: null,
+			error: write("user_synced_settings", "upsert", [row])
+		}));
+	}
+
 	function saveChat(args: {
 		p_chat_id: string;
 		p_encrypted_data?: string;
@@ -202,7 +254,8 @@ export function createFakeCloudBackend() {
 		p_create: boolean;
 		p_upserts: Array<Row & { id: string; base_iv: string | null }>;
 		p_deletes: Array<{ id: string; base_iv: string | null }>;
-	}): { data: unknown; error: { message: string } | null } {
+		p_library?: string;
+	}): RpcResult {
 		const { p_chat_id: chatId, p_upserts: upserts, p_deletes: deletes } = args;
 		const request: FakeRequest = {
 			table: "save_synced_chat",
@@ -210,13 +263,15 @@ export function createFakeCloudBackend() {
 			rows: structuredClone(upserts),
 			filters: { chat_id: chatId }
 		};
-		state.requests.push(request);
-		const failure = state.failRequest(request);
-		if (failure) return { data: null, error: failure };
-		if (state.plan !== "active") {
-			return { data: null, error: { message: "Cloud sync is not available on this plan" } };
-		}
+		return changeLibrary(request, args.p_library, () => storeChat(chatId, args, upserts, deletes));
+	}
 
+	function storeChat(
+		chatId: string,
+		args: Omit<Parameters<typeof saveChat>[0], "p_chat_id" | "p_upserts" | "p_deletes">,
+		upserts: Parameters<typeof saveChat>[0]["p_upserts"],
+		deletes: Parameters<typeof saveChat>[0]["p_deletes"]
+	): RpcResult {
 		const before = structuredClone(state.tables);
 		const usedBefore = usedBytes();
 		const undo = () => void (state.tables = before);
@@ -281,35 +336,34 @@ export function createFakeCloudBackend() {
 		return { data: { status: "saved" }, error: null };
 	}
 
-	function deleteChat(chatId: string): { data: null; error: { message: string } | null } {
+	function deleteChat(chatId: string, library?: string): RpcResult {
 		const request: FakeRequest = {
 			table: "delete_synced_chat",
 			operation: "rpc",
 			rows: [],
 			filters: { chat_id: chatId }
 		};
-		state.requests.push(request);
-		const failure = state.failRequest(request);
-		if (failure) return { data: null, error: failure };
-		const chat = findChat(chatId);
-		if (chat) Object.assign(chat, { deleted: true, message_format: 3 });
-		for (const table of ["user_synced_messages", "user_synced_chat_messages"]) {
-			state.tables.set(
-				table,
-				rowsOf(table).filter((row) => row.chat_id !== chatId)
-			);
-		}
-		return { data: null, error: null };
+		return changeLibrary(request, library, () => {
+			const chat = findChat(chatId);
+			if (chat) Object.assign(chat, { deleted: true, message_format: 3 });
+			for (const table of ["user_synced_messages", "user_synced_chat_messages"]) {
+				state.tables.set(
+					table,
+					rowsOf(table).filter((row) => row.chat_id !== chatId)
+				);
+			}
+			return { data: null, error: null };
+		});
 	}
 
 	const supabase = {
 		from,
-		rpc: async (
-			name: string,
-			args: any
-		): Promise<{ data: unknown; error: { message: string; code?: string } | null }> => {
+		rpc: async (name: string, args: any): Promise<RpcResult> => {
 			if (name === "save_synced_chat") return saveChat(args);
-			if (name === "delete_synced_chat") return deleteChat(args.p_chat_id);
+			if (name === "delete_synced_chat") return deleteChat(args.p_chat_id, args.p_library);
+			if (name === "save_synced_persona") return savePersona(args);
+			if (name === "delete_synced_persona") return deletePersona(args);
+			if (name === "save_synced_settings") return saveSettings(args);
 			return { data: [{ allowed: usedBytes() + args.additional_bytes <= state.quotaBytes }], error: null };
 		},
 		functions: {

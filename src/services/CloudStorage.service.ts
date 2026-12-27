@@ -5,7 +5,7 @@
  * A change the user makes that cannot be uploaded is kept on the device, encrypted, and counts as saved. Deletes and
  * imports are not: they fail, and the user can repeat them.
  */
-import { dispatchAppEvent, onAppEvent } from "../events";
+import { dispatchAppEvent, dispatchEmptyAppEvent, onAppEvent } from "../events";
 import type { DbChat } from "../types/Chat";
 import type { ImportOutcome, LibraryStorage } from "../types/LibraryStorage";
 import {
@@ -13,6 +13,7 @@ import {
 	getCloudStatus,
 	isCloudStorageOn,
 	isCloudStorageOpen,
+	LibraryMovedError,
 	setCachedCloudPreferences,
 	setCloudStatus
 } from "./CloudAccount.service";
@@ -212,6 +213,10 @@ export async function retryWaitingChanges(): Promise<void> {
 		const chatIds = new Set((await pendingSaves.list("chat")).map((save) => save.entityId));
 		for (const chatId of chatIds) await cloudChats.retryChat(chatId);
 	} catch (error) {
+		if (error instanceof LibraryMovedError) {
+			dispatchEmptyAppEvent("cloud-library-gone");
+			return;
+		}
 		console.error("Could not upload changes that were kept", error);
 	}
 	if (getPendingChangeCount() > 0) scheduleRetry();

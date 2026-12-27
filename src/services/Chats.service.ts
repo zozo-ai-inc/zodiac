@@ -451,7 +451,8 @@ async function renderMessages(
 				return;
 			}
 
-			appendToRoundContainer(messageContainer, msg, element);
+			// One that is being sent can have been added to the page while the chat was read, and is newer then.
+			appendToRoundContainer(messageContainer, msg, findMessageElement(msg.id) ?? element);
 		}
 	} else {
 		// For prepending older messages:

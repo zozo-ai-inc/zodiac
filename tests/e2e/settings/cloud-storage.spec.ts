@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "../helpers/test";
 
 import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
 import { serveCloudStorage } from "../helpers/cloudStorage";
@@ -13,8 +13,8 @@ async function waitForApp(page: Page): Promise<void> {
 	await expect(page.locator("#main-container")).toHaveAttribute("aria-busy", "false");
 }
 
-async function openApp(page: Page): Promise<FakeCloudBackend> {
-	await stubExternalTraffic(page, []);
+async function openApp(page: Page, replies: Array<{ text: string }> = []): Promise<FakeCloudBackend> {
+	await stubExternalTraffic(page, replies);
 	const backend = await serveCloudStorage(page, () => false);
 	await seedLocalSettings(page);
 	await page.goto("/");
@@ -192,6 +192,70 @@ test("a tab that still asks for the password notices that the library moved back
 	await expect(page.locator("#dialog"), "it must not offer to move the library away again").toBeHidden();
 	await expect(chatList(page)).toHaveText(["Back on this device"]);
 	expect(await countOnDevice(page)).toBe(2);
+});
+
+/** A chat that is open here while another tab moves the library back to this device. Returns what it should show next. */
+async function openChatThatMovesBack(page: Page): Promise<{ backend: FakeCloudBackend; expected: RegExp[] }> {
+	// The scripted reply comes from the user's own key.
+	await page.addInitScript(() => localStorage.setItem("preferPremiumEndpoint", "false"));
+	const backend = await openApp(page, [{ text: "Reply after the move" }]);
+	await addChat(page, "Open in two tabs");
+	await moveToCloud(page);
+	await expectChatOpens(page, "Open in two tabs");
+	await page.evaluate(async () => {
+		const { getCurrentChatId } = await window.importModule<any>("/services/Chats.service.ts");
+		const { cloudStorage } = await window.importModule<any>("/services/CloudStorage.service.ts");
+		const { deviceStorage } = await window.importModule<any>("/services/DeviceStorage.service.ts");
+		const id = getCurrentChatId();
+		const content = await cloudStorage.loadCompleteMessages(id, { media: true });
+		await deviceStorage.createChat({ ...(await cloudStorage.getChat(id)), content });
+	});
+	backend.rowsOf("user_sync_preferences")[0].sync_enabled = false;
+	return { backend, expected: [/Message in Open in two tabs/, /Written after the move/, /Reply after the move/] };
+}
+
+async function sendAfterMove(page: Page): Promise<void> {
+	await page.locator("#messageInput").fill("Written after the move");
+	await page.locator("#btn-send").click();
+}
+
+test("a tab that did not notice the library moved back saves the next message on this device", async ({ page }) => {
+	const { backend, expected } = await openChatThatMovesBack(page);
+
+	await sendAfterMove(page);
+
+	await expect(page.locator(".message")).toHaveText(expected);
+	const isToastShown = await page.locator(".toast", { hasText: "Cloud Storage was turned off" }).isVisible();
+	await page.reload();
+	await waitForApp(page);
+	await page.locator("#chatHistorySection label", { hasText: "Open in two tabs" }).click();
+	await expect(page.locator(".message"), "the message must not have been only in the cloud").toHaveText(expected);
+	expect(backend.rowsOf("user_synced_chat_messages"), "nothing new goes to the old copy").toHaveLength(1);
+	expect(isToastShown, "it says why the library changed").toBe(true);
+});
+
+test("a message is shown once when the chat is loaded again while it is being sent", async ({ page }) => {
+	const { expected } = await openChatThatMovesBack(page);
+	// As slow as it takes for the message to be added to the page while the chat is still being read.
+	await page.evaluate(async () => {
+		const { deviceStorage } = await window.importModule<any>("/services/DeviceStorage.service.ts");
+		const { select } = await window.importModule<any>("/services/Personality.service.ts");
+		const { loadMessages, getPersona } = deviceStorage;
+		const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+		deviceStorage.loadMessages = async (...args: unknown[]) => {
+			await wait(900);
+			return await loadMessages(...args);
+		};
+		deviceStorage.getPersona = async (id: string) => {
+			await wait(150);
+			return await getPersona(id);
+		};
+		select("a-persona-to-read");
+	});
+
+	await sendAfterMove(page);
+
+	await expect(page.locator(".message")).toHaveText(expected);
 });
 
 test("after the subscription ended, moving back is the final download", async ({ page }) => {

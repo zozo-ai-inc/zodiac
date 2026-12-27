@@ -105,6 +105,24 @@ export default defineConfig(
 		}
 	},
 	{
+		files: ["tests/e2e/**/*.ts"],
+		ignores: ["tests/e2e/helpers/test.ts"],
+		rules: {
+			"no-restricted-imports": [
+				"error",
+				{
+					paths: [
+						{
+							name: "@playwright/test",
+							importNames: ["test"],
+							message: "Use the one from tests/e2e/helpers/test.ts, which blocks the live backend."
+						}
+					]
+				}
+			]
+		}
+	},
+	{
 		files: ["scripts/**/*.{js,mjs,cjs}", ".github/**/*.js", "*.{js,mjs,cjs}"],
 		languageOptions: {
 			globals: {

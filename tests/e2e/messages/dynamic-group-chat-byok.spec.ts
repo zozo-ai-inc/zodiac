@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "../helpers/test";
 import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
 import type * as GroupChatService from "../../../src/services/GroupChat.service";
 import type * as PersonalityService from "../../../src/services/Personality.service";

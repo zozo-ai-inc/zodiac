@@ -89,7 +89,8 @@ export async function stubExternalTraffic(page: Page, openRouterResponses: MockO
 			return;
 		}
 
-		await route.continue();
+		// Not continue(), which would skip the answers and the check in test.ts.
+		await route.fallback();
 	});
 }
 

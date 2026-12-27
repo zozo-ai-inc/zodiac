@@ -1,41 +1,10 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "../helpers/test";
 import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
+import { PLANS } from "../helpers/plans";
 import type * as AppEvents from "../../../src/events/index";
 import type * as OverlayService from "../../../src/services/Overlay.service";
 
 const PLANS_URL = "https://hglcltvwunzynnzduauy.supabase.co/rest/v1/plans*";
-const GB = 1024 ** 3;
-
-// Not today's amounts, so that these can only come from the response.
-const PLANS = [
-	{
-		id: "pro",
-		image_credits_per_month: 61,
-		image_credits_unlimited: false,
-		mega_credits_per_month: 122,
-		mega_credits_unlimited: false,
-		storage_bytes: 7 * GB,
-		for_sale: true
-	},
-	{
-		id: "pro_plus",
-		image_credits_per_month: 1234,
-		image_credits_unlimited: false,
-		mega_credits_per_month: null,
-		mega_credits_unlimited: true,
-		storage_bytes: 512 * GB,
-		for_sale: true
-	},
-	{
-		id: "max",
-		image_credits_per_month: null,
-		image_credits_unlimited: true,
-		mega_credits_per_month: null,
-		mega_credits_unlimited: true,
-		storage_bytes: 2048 * GB,
-		for_sale: true
-	}
-];
 
 async function servePlans(page: Page, plans: unknown[] | null): Promise<void> {
 	await page.route(PLANS_URL, async (route) => {
