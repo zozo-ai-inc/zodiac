@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "../helpers/test";
 
 import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
 import type * as OverlayService from "../../../src/services/Overlay.service";
@@ -79,9 +79,9 @@ async function showToast(page: Page): Promise<Locator> {
 	return toast;
 }
 
-test("normal toasts take their colour from the active palette", async ({ browser }) => {
+test("normal toasts take their colour from the active palette", async ({ context }) => {
 	const toastBackground = async (colorTheme: string) => {
-		const page = await browser.newPage();
+		const page = await context.newPage();
 		await openAppInTheme(page, colorTheme, "light");
 		const toast = await showToast(page);
 		const background = await toast.evaluate((element) => getComputedStyle(element).backgroundColor);

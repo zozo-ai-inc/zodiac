@@ -12,7 +12,9 @@ export default defineConfig({
 	use: {
 		baseURL: "https://127.0.0.1:4173",
 		ignoreHTTPSErrors: true,
-		trace: "retain-on-failure"
+		trace: "retain-on-failure",
+		// The live backend does not exist for the test browser, whatever a test forgets to answer or lets through.
+		launchOptions: { args: ["--host-resolver-rules=MAP *.supabase.co ~NOTFOUND"] }
 	},
 	reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : undefined,
 	projects: [

@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "../helpers/test";
 
 import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
 import type { FilePart, TextPart } from "../../../src/types/ChatMessage";

@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "../helpers/test";
 
 import { seedLocalSettings, stubExternalTraffic } from "../helpers/app";
 import type * as OverlayService from "../../../src/services/Overlay.service";

@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "../helpers/test";
 import { oldOrigin, newOrigin, observeMigrationBeforeRedirect, serveApp, seed } from "../helpers/migration";
 import type * as DbService from "../../../src/services/Db.service";
 import type * as CloudAccount from "../../../src/services/CloudAccount.service";
