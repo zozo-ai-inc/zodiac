@@ -29,7 +29,9 @@ import * as crypto from "./Crypto.service";
 import * as pendingSaves from "./PendingSaves.service";
 import { getCurrentUser, supabase } from "./Supabase.service";
 import {
+	assertLibraryInUse,
 	canUpload,
+	getOpenLibrary,
 	isCloudQuotaExceededError,
 	notifyChangeKept,
 	notifyChangeRefused,
@@ -82,11 +84,12 @@ export function clearCache(): void {
 	states.clear();
 }
 
-async function getAccess(): Promise<{ userId: string; key: CryptoKey }> {
+async function getAccess(): Promise<{ userId: string; key: CryptoKey; library: string | undefined }> {
+	const library = getOpenLibrary();
 	const user = canUpload() ? await getCurrentUser() : null;
 	const key = crypto.getCachedKey();
 	if (!user || !key) throw new Error("Cloud Storage is locked. Unlock it and try again.");
-	return { userId: user.id, key };
+	return { userId: user.id, key, library };
 }
 
 const encryptJson = async (key: CryptoKey, value: unknown): Promise<EncryptedRow> => {
@@ -456,13 +459,16 @@ export async function loadCompleteMessages(
 
 type SendResult = { status: "saved" } | Exclude<SaveResult, { status: "saved" }>;
 
-async function sendRequest(request: ChatSaveRequest) {
+/** Throws a LibraryMovedError when `library` is not in use any more. Every other failure is in the result. */
+async function sendRequest(request: ChatSaveRequest, library: string | undefined) {
 	const { p_upserts, p_deletes, ...details } = request;
 	const { data, error } = await supabase.rpc("save_synced_chat", {
 		...details,
+		p_library: library,
 		p_upserts: p_upserts as unknown as Json,
 		p_deletes: p_deletes as unknown as Json
 	});
+	assertLibraryInUse(error);
 	return error ? { error, result: null } : { error: null, result: data as SendResult };
 }
 
@@ -483,7 +489,7 @@ async function save(args: {
 	quietIds?: string[];
 }): Promise<SaveResult> {
 	const { chatId, details, create, upserts, keepIfFailed, quietIds = [] } = args;
-	const { key } = await getAccess();
+	const { key, library } = await getAccess();
 
 	const stored: ChatMessage[] = [];
 	let isKeeping = (await pendingSaves.list("chat", chatId)).length > 0;
@@ -523,7 +529,7 @@ async function save(args: {
 		const replacedBlobIds = isLast ? [...replaced].filter((blobId) => !kept.has(blobId)) : [];
 
 		if (!isKeeping) {
-			const { result, error } = await sendRequest(request);
+			const { result, error } = await sendRequest(request, library);
 			if (error) {
 				// Only the database's own errors have a code. After any other, the change may have been saved all the
 				// same, and its messages would point to media that is gone.
@@ -779,7 +785,7 @@ export async function deleteChat(chatId: string): Promise<void> {
 
 async function deleteChatLocked(chatId: string): Promise<void> {
 	// The database would delete it without the key as well, but its media could not be found then.
-	await getAccess();
+	const { library } = await getAccess();
 	// The references to its media are inside its messages, so they have to be read while those exist.
 	const blobIds = await loadMessages(chatId).then(
 		({ messages }) => blobIdsOf(messages),
@@ -788,7 +794,8 @@ async function deleteChatLocked(chatId: string): Promise<void> {
 			return new Set<string>();
 		}
 	);
-	const { error } = await supabase.rpc("delete_synced_chat", { p_chat_id: chatId });
+	const { error } = await supabase.rpc("delete_synced_chat", { p_chat_id: chatId, p_library: library });
+	assertLibraryInUse(error);
 	if (error) throw new Error(`Failed to delete the chat: ${error.message}`);
 	states.delete(chatId);
 	await pendingSaves.removeAllOf(chatId);
@@ -807,12 +814,15 @@ export async function retryChat(chatId: string): Promise<void> {
  * the meantime is newer and stays. Must run under the chat's lock.
  */
 async function retryPendingSaves(chatId: string): Promise<void> {
+	const waiting = await pendingSaves.list("chat", chatId);
+	if (waiting.length === 0) return;
+	const { library } = await getAccess();
 	let isChanged = false;
 	let refused: "chat-deleted" | "message-changed" | undefined;
 
-	retrying: for (let pending of await pendingSaves.list("chat", chatId)) {
+	retrying: for (let pending of waiting) {
 		for (let attempt = 0; attempt < MAX_REAPPLIES; attempt++) {
-			const { result, error } = await sendRequest(pending.request);
+			const { result, error } = await sendRequest(pending.request, library);
 			if (error) break retrying;
 			if (result.status === "saved") {
 				await pendingSaves.remove(pending);
@@ -839,6 +849,39 @@ async function retryPendingSaves(chatId: string): Promise<void> {
 	if (refused !== "chat-deleted") await getChat(chatId);
 	if (refused) notifyChangeRefused(refused);
 	dispatchAppEvent("cloud-chat-changed", { chatId });
+}
+
+/**
+ * Reads a change that waits to be uploaded, with its media, to make it somewhere else. `details` is the whole chat's when
+ * the change creates it, and otherwise what it changed about them.
+ */
+export async function readPendingSave(
+	pending: PendingChatSave
+): Promise<{ change: ChatChange; newChat: DbChat | null }> {
+	const { key } = await getAccess();
+	const { p_upserts, p_deletes, p_create, p_encrypted_data, p_iv } = pending.request;
+	const readDetails = async (row: EncryptedRow) => toDetails(pending.entityId, await decryptJson(key, row));
+
+	const messages = await loadMedia(await Promise.all(p_upserts.map((row) => readMessageRow(key, row))));
+	const ours = p_encrypted_data && p_iv ? await readDetails({ encrypted_data: p_encrypted_data, iv: p_iv }) : null;
+	if (p_create && ours) return { change: {}, newChat: { ...ours, content: messages } };
+
+	const base = pending.baseDetails ? await readDetails(pending.baseDetails) : null;
+	const isNew = (_message: ChatMessage, index: number) => p_upserts[index].base_iv === null;
+	return {
+		newChat: null,
+		change: {
+			add: messages.filter(isNew),
+			edit: messages
+				.filter((message, index) => !isNew(message, index))
+				.map((message) => ({ id: message.id, change: () => message, onNewerVersion: true })),
+			remove: p_deletes.map(({ id }) => id),
+			details: {
+				...(ours && !(base && isSame(ours, base, "title")) && { title: ours.title }),
+				...(ours && !(base && isSame(ours, base, "groupChat")) && { groupChat: ours.groupChat })
+			}
+		}
+	};
 }
 
 /**

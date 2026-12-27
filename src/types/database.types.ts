@@ -1772,7 +1772,14 @@ export type Database = {
 				Args: { p_end: string; p_start: string };
 				Returns: number;
 			};
-			delete_synced_chat: { Args: { p_chat_id: string }; Returns: undefined };
+			delete_synced_chat: {
+				Args: { p_chat_id: string; p_library?: string };
+				Returns: undefined;
+			};
+			delete_synced_persona: {
+				Args: { p_id: string; p_library?: string };
+				Returns: undefined;
+			};
 			end_plan_credits: {
 				Args: { p_now?: string; p_user_id: string };
 				Returns: undefined;
@@ -1862,9 +1869,25 @@ export type Database = {
 					p_deletes?: Json;
 					p_encrypted_data?: string;
 					p_iv?: string;
+					p_library?: string;
 					p_upserts?: Json;
 				};
 				Returns: Json;
+			};
+			save_synced_persona: {
+				Args: {
+					p_base_iv?: string;
+					p_check_version?: boolean;
+					p_encrypted_data: string;
+					p_id: string;
+					p_iv: string;
+					p_library?: string;
+				};
+				Returns: boolean;
+			};
+			save_synced_settings: {
+				Args: { p_encrypted_data: string; p_iv: string; p_library?: string };
+				Returns: undefined;
 			};
 			set_credit_change: {
 				Args: { p_kind: string; p_reference?: string };

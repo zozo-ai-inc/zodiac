@@ -6,6 +6,7 @@ import * as chatsService from "./services/Chats.service";
 import { convertStoredChats } from "./services/LocalChats.service";
 import * as onboardingService from "./services/Onboarding.service";
 import * as cloudStorage from "./services/CloudStorage.service";
+import * as libraryMove from "./services/LibraryMove.service";
 import * as modelCatalogService from "./services/ModelCatalog.service";
 import * as plansService from "./services/Plans.service";
 import * as toastService from "./services/Toast.service";
@@ -30,6 +31,7 @@ export async function initializeApp(options: { deferOnboarding?: boolean } = {})
 
 		// Uploads changes that wait for the cloud whenever it can be reached
 		cloudStorage.initialize();
+		libraryMove.initialize();
 
 		// Fetch the current models, limits and plans in the background
 		modelCatalogService.initialize();

@@ -27,23 +27,18 @@ const cloudTestState = vi.hoisted(() => {
 				};
 			}
 
-			if (table === "user_synced_settings") {
-				return {
-					upsert: vi.fn(
-						() =>
-							new Promise<{ error: null }>((resolve) => {
-								state.activeUpserts += 1;
-								state.maxConcurrentUpserts = Math.max(state.maxConcurrentUpserts, state.activeUpserts);
-								state.pendingUpserts.push(() => {
-									state.activeUpserts -= 1;
-									resolve({ error: null });
-								});
-							})
-					)
-				};
-			}
-
 			throw new Error(`Unexpected table: ${table}`);
+		}),
+		rpc: vi.fn((name: string) => {
+			if (name !== "save_synced_settings") throw new Error(`Unexpected function: ${name}`);
+			return new Promise<{ error: null }>((resolve) => {
+				state.activeUpserts += 1;
+				state.maxConcurrentUpserts = Math.max(state.maxConcurrentUpserts, state.activeUpserts);
+				state.pendingUpserts.push(() => {
+					state.activeUpserts -= 1;
+					resolve({ error: null });
+				});
+			});
 		}),
 		reset() {
 			this.encryptedSettings = [];
@@ -63,7 +58,8 @@ const cloudTestState = vi.hoisted(() => {
 
 vi.mock("../../../src/services/Supabase.service", () => ({
 	supabase: {
-		from: cloudTestState.from
+		from: cloudTestState.from,
+		rpc: cloudTestState.rpc
 	},
 	getCurrentUser: vi.fn(async () => ({ id: "user-1" })),
 	getSubscriptionTier: vi.fn(() => "pro"),
