@@ -22,6 +22,14 @@ async function openApp(page: Page, replies: Array<{ text: string }> = []): Promi
 	return backend;
 }
 
+async function openTab(page: Page, backend: FakeCloudBackend): Promise<void> {
+	await stubExternalTraffic(page, []);
+	await serveCloudStorage(page, () => false, backend);
+	await seedLocalSettings(page);
+	await page.goto("/");
+	await waitForApp(page);
+}
+
 async function addChat(page: Page, title: string): Promise<void> {
 	await page.evaluate(async (chatTitle) => {
 		const chatsService = await window.importModule<any>("/services/Chats.service.ts");
@@ -300,4 +308,69 @@ test("onboarding says so when an unlocked library cannot be loaded", async ({ pa
 	backend.state.failRequest = () => null;
 	await page.locator("#onboarding-btn-cloud-storage-continue").click();
 	await expect(page.locator("#onboarding-cloud-storage-setup")).toBeHidden();
+});
+
+test("Refresh counts leftover chats again after another tab moved them", async ({ page }) => {
+	const backend = await openApp(page);
+	await addChat(page, "In the cloud");
+	await moveToCloud(page);
+	await page.evaluate(async () => {
+		const { deviceStorage } = await window.importModule<any>("/services/DeviceStorage.service.ts");
+		const content = [window.makeMessage("user", "Message in Left behind")];
+		await deviceStorage.createChat({ id: crypto.randomUUID(), title: "Left behind", timestamp: 1, content });
+	});
+	await page.reload();
+	await unlock(page);
+	await page.locator("#btn-dialog-cancel").click();
+	await openDataManagement(page);
+	await expect(page.locator("#cloud-storage-left-on-device-label")).toContainText("1 chat");
+
+	const otherPage = await page.context().newPage();
+	await openTab(otherPage, backend);
+	await unlock(otherPage);
+	await openDataManagement(otherPage);
+	await expect(otherPage.locator("#cloud-storage-left-on-device-label")).toContainText("1 chat");
+
+	await page.locator("#btn-cloud-storage-move-left").click();
+	await expect(page.locator("#cloud-storage-left-on-device")).toBeHidden();
+
+	await otherPage.locator("#btn-cloud-storage-refresh").click();
+	await expect(
+		otherPage.locator("#cloud-storage-left-on-device"),
+		"Refresh must notice the leftover chats were moved"
+	).toBeHidden();
+	await otherPage.close();
+});
+
+test("Refresh follows a library that another tab moved back to this device", async ({ page }) => {
+	const backend = await openApp(page);
+	await addChat(page, "Back on this device");
+	await moveToCloud(page);
+
+	const otherPage = await page.context().newPage();
+	await openTab(otherPage, backend);
+	await unlock(otherPage);
+	await openDataManagement(otherPage);
+	await expect(otherPage.locator("#cloud-storage-status-label")).toContainText("in Cloud Storage");
+	await expect(otherPage.locator("#btn-cloud-storage-move-to-device")).toBeVisible();
+
+	await openDataManagement(page);
+	await page.locator("#btn-cloud-storage-move-to-device").click();
+	await page.locator("#btn-dialog-ok").click();
+	await expect(page.locator("#btn-cloud-storage-move-to-cloud")).toBeVisible();
+
+	await otherPage.locator("#btn-cloud-storage-refresh").click();
+	await expect(otherPage.locator("#cloud-storage-status-label")).toContainText("on this device");
+	await expect(otherPage.locator("#btn-cloud-storage-move-to-device")).toBeHidden();
+	await expect(otherPage.locator("#btn-cloud-storage-move-to-cloud")).toBeVisible();
+	expect(
+		await otherPage.evaluate(async () => {
+			const { isCloudStorageOn } = await window.importModule<any>("/services/CloudAccount.service.ts");
+			return isCloudStorageOn();
+		}),
+		"the tab uses the library on this device"
+	).toBe(false);
+	await expect(otherPage.locator(".toast", { hasText: "Cloud Storage was turned off" })).toBeVisible();
+	await expect(chatList(otherPage)).toHaveText(["Back on this device"]);
+	await otherPage.close();
 });

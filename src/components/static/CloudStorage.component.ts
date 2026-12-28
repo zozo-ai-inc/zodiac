@@ -596,10 +596,16 @@ btnCloudRefresh?.addEventListener(
 	() =>
 		void runWithButton(btnCloudRefresh, "Refreshing…", async () => {
 			try {
-				await cloudStorage.refresh();
-				await chatsService.reload();
-				await personalityService.reloadFromDb();
-				info({ title: "Refreshed", text: "You are seeing the latest changes from all your devices." });
+				const hasLeft = await libraryMove.followMovedLibrary();
+				if (hasLeft) {
+					dispatchAppEvent("library-moved", { enabled: false });
+				} else {
+					await cloudStorage.refresh();
+					await chatsService.reload();
+					await personalityService.reloadFromDb();
+					info({ title: "Refreshed", text: "You are seeing the latest changes from all your devices." });
+				}
+				await countLeftOnDevice();
 			} catch (error) {
 				console.error("Could not refresh the library", error);
 				danger({
