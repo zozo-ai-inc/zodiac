@@ -70,8 +70,11 @@ async function answerRest(backend: FakeCloudBackend, route: Route): Promise<{ st
  * Signs the page in to an account with Cloud Storage, whose data is in memory. Saves can be made to fail by answering
  * `isOffline`, as if the network dropped them.
  */
-export async function serveCloudStorage(page: Page, isOffline: (path: string) => boolean): Promise<FakeCloudBackend> {
-	const backend = createFakeCloudBackend();
+export async function serveCloudStorage(
+	page: Page,
+	isOffline: (path: string) => boolean,
+	backend: FakeCloudBackend = createFakeCloudBackend()
+): Promise<FakeCloudBackend> {
 	await page.route(`https://${PROJECT}.supabase.co/**/*`, async (route) => {
 		const { pathname } = new URL(route.request().url());
 		const answer = (body: unknown, status = 200) =>
