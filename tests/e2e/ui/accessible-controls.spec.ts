@@ -125,7 +125,7 @@ test.describe("on a touch screen", () => {
 
 		await check("#btn-show-sidebar");
 		await check(".message .message-actions .btn-edit");
-		await check(".message .message-actions .btn-refresh");
+		await check(".message .message-actions .btn-message-menu");
 
 		await page.locator("#btn-show-sidebar").tap();
 		await check("#btn-hide-sidebar");

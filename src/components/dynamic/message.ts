@@ -9,6 +9,7 @@ import * as personalityService from "../../services/Personality.service";
 import * as messageService from "../../services/Message.service";
 import * as parserService from "../../services/Parser.service";
 import * as chatsService from "../../services/Chats.service";
+import { setupDropdownMenu } from "../../utils/dropdownMenu";
 import { enhanceCodeBlocks, stripCodeBlockEnhancements } from "../../utils/codeBlocks";
 import * as settingsService from "../../services/Settings.service";
 import * as overlayService from "../../services/Overlay.service";
@@ -208,7 +209,7 @@ export const messageElement = async (message: ChatMessage): Promise<HTMLElement>
 	}
 	messageDiv.classList.add("message");
 	const debugButtonMarkup = message.debugInfo
-		? '<button class="btn-message-debug btn-textual material-symbols-outlined" title="Show request debug info">bug_report</button>'
+		? '<button class="btn-message-debug btn-textual material-symbols-outlined" title="Show request debug info" aria-label="Show request debug info">bug_report</button>'
 		: "";
 
 	//user message
@@ -309,6 +310,8 @@ export const messageElement = async (message: ChatMessage): Promise<HTMLElement>
                     <button type="button" class="btn-save btn-textual material-symbols-outlined" aria-label="Save edit" style="display: none;">save</button>
                     <button type="button" class="btn-clipboard btn-textual material-symbols-outlined" aria-label="Copy message">content_copy</button>
                     <button type="button" class="btn-refresh btn-textual material-symbols-outlined" aria-label="Regenerate from here">refresh</button>
+                    <button type="button" class="btn-message-menu btn-textual material-symbols-outlined" aria-label="Message actions" aria-haspopup="menu" aria-expanded="false">more_vert</button>
+                    <div class="dropdown-menu message-actions-menu" role="menu" aria-label="Message actions"></div>
                 </div>
             </div>
             <div class="message-role-api" style="display: none;">${message.role}</div>
@@ -382,6 +385,7 @@ export const messageElement = async (message: ChatMessage): Promise<HTMLElement>
 	setupMessageDebug(messageDiv, message);
 	setupMessageClipboard(messageDiv);
 	setupMessageEditing(messageDiv, message);
+	setupMessageMenu(messageDiv);
 	setupGeneratedImageInteractions(messageDiv);
 
 	// Not awaited, so the message shows while its media is downloaded.
@@ -445,6 +449,41 @@ function attachmentElement(file: FilePart, onRemove?: () => void): HTMLElement {
 		container.append(removeButton);
 	}
 	return container;
+}
+
+/**
+ * The menu that stands in for a reply's buttons where the header is too narrow for them (`.message-header` in chat.css).
+ * Its items press those buttons, which stay in place, so each action exists once and works the same from both.
+ */
+function setupMessageMenu(messageElement: HTMLElement) {
+	const actions = messageElement.querySelector<HTMLElement>(".message-actions");
+	const menuButton = actions?.querySelector<HTMLButtonElement>(".btn-message-menu");
+	const menu = actions?.querySelector<HTMLElement>(".message-actions-menu");
+	if (!actions || !menuButton || !menu) return;
+
+	setupDropdownMenu(menuButton, menu, () => {
+		// The edit button hides itself while the message is being edited.
+		const buttons = Array.from(
+			actions.querySelectorAll<HTMLButtonElement>(":scope > button:not(.btn-save, .btn-message-menu)")
+		).filter((button) => button.style.display !== "none");
+		menu.replaceChildren(
+			...buttons.map((button) => {
+				const icon = document.createElement("span");
+				icon.className = "material-symbols-outlined";
+				icon.setAttribute("aria-hidden", "true");
+				icon.textContent = button.textContent;
+
+				const item = document.createElement("button");
+				item.type = "button";
+				item.className = "dropdown-menu-item";
+				item.setAttribute("role", "menuitem");
+				item.disabled = button.disabled;
+				item.append(icon, button.getAttribute("aria-label") ?? "");
+				item.addEventListener("click", () => button.click());
+				return item;
+			})
+		);
+	});
 }
 
 function setupMessageDebug(messageElement: HTMLElement, message: ChatMessage) {
@@ -541,7 +580,8 @@ function setupMessageEditing(messageElm: HTMLElement, message: ChatMessage) {
 			messageText.innerHTML = messageText.dataset.originalContent || "";
 			enhanceCodeBlocks(messageElm);
 			messageText.removeAttribute("contenteditable");
-			editButton.style.display = "inline-block";
+			// Back to the stylesheet, which hides it where the menu stands in for it.
+			editButton.style.display = "";
 			saveButton.style.display = "none";
 			attachments?.replaceChildren(...messageFiles(message).map((file) => attachmentElement(file)));
 		}
@@ -626,6 +666,8 @@ function setupMessageRegeneration(messageElement: HTMLElement, messageId: string
 
 function setupMessageClipboard(messageElement: HTMLElement) {
 	const clipboardButton = messageElement.querySelector<HTMLButtonElement>(".btn-clipboard");
+	// Confirms the copy too, because the copy button is out of sight when it is chosen from the menu.
+	const menuButton = messageElement.querySelector<HTMLButtonElement>(".btn-message-menu");
 	clipboardButton?.addEventListener(
 		"click",
 		() =>
@@ -653,8 +695,10 @@ function setupMessageClipboard(messageElement: HTMLElement) {
 					await navigator.clipboard.writeText(markdown);
 					clipboardButton.disabled = true;
 					clipboardButton.innerHTML = "check";
+					if (menuButton) menuButton.textContent = "check";
 					setTimeout(() => {
 						clipboardButton.innerHTML = "content_copy";
+						if (menuButton) menuButton.textContent = "more_vert";
 						clipboardButton.disabled = false;
 					}, 1000);
 				} catch (error) {
