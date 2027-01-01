@@ -1041,6 +1041,7 @@ body.full-width-chat #message-box {
 }
 
 .message-header {
+	container: message-header / inline-size;
 	display: flex;
 	align-items: center;
 	gap: var(--space-4);
@@ -1084,6 +1085,23 @@ body.full-width-chat #message-box {
 	.message-actions > button {
 		min-width: 2.25rem;
 		min-height: 2.25rem;
+	}
+}
+
+/* A reply's actions move into a menu where they would squeeze the persona's name. It goes by the header's width and not
+   by the name, so all replies in a chat look the same. Saving an edit stays one tap away. */
+.btn-message-menu,
+.message-actions-menu {
+	display: none;
+}
+
+@container message-header (max-width: 26rem) {
+	.message-model .message-actions > button:not(.btn-save, .btn-message-menu) {
+		display: none;
+	}
+
+	.btn-message-menu {
+		display: flex;
 	}
 }
 

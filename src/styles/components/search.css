@@ -4,11 +4,12 @@
 	align-items: center;
 }
 
-/* The + beside search opens every add, import and clear action for the tab, so it is square to the field's height. */
+/* The + beside search opens every add, import and clear action for the tab. Its width matches the search field's
+   height, and is set outright because Safari ignores aspect-ratio when the height comes from stretching. */
 .sidebar-add-button {
 	align-self: stretch;
 	flex: 0 0 auto;
-	aspect-ratio: 1;
+	width: 2.25rem;
 	padding: 0;
 }
 
