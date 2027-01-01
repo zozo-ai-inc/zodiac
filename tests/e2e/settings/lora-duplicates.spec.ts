@@ -51,6 +51,34 @@ async function storedLoras(page: Page): Promise<string[]> {
 	return await page.evaluate(() => JSON.parse(localStorage.getItem("loras") ?? "[]") as string[]);
 }
 
+async function recordCleanupToasts(page: Page): Promise<void> {
+	await page.addInitScript(() => {
+		const seen = new Set<Element>();
+		const texts: string[] = [];
+		(window as Window & { cleanupToastTexts?: string[] }).cleanupToastTexts = texts;
+		new MutationObserver((mutations) => {
+			for (const mutation of mutations) {
+				for (const node of mutation.addedNodes) {
+					if (!(node instanceof Element)) continue;
+					const toasts = node.matches(".toast") ? [node] : [...node.querySelectorAll(".toast")];
+					for (const toast of toasts) {
+						if (seen.has(toast)) continue;
+						seen.add(toast);
+						texts.push(toast.textContent ?? "");
+					}
+				}
+			}
+		}).observe(document, { childList: true, subtree: true });
+	});
+}
+
+async function cleanupToastCount(page: Page): Promise<number> {
+	return await page.evaluate(() => {
+		const texts = (window as Window & { cleanupToastTexts?: string[] }).cleanupToastTexts ?? [];
+		return texts.filter((text) => text.includes("Cleaned up 1 duplicate LoRA.")).length;
+	});
+}
+
 test("adds a LoRA once and warns when another URL resolves to the same version", async ({ page }) => {
 	await stubExternalTraffic(page, []);
 	await stubLoraMetadata(page);
@@ -82,11 +110,12 @@ test("repairs locally stored duplicate LoRAs on startup and reports one cleanup"
 		},
 		[LORA_URL, LORA_URL]
 	);
+	await recordCleanupToasts(page);
 	await page.goto("/");
+	await expect.poll(() => cleanupToastCount(page), { timeout: 15_000 }).toBe(1);
 	await openImageSettings(page);
 
 	await expect(page.locator(".card-lora")).toHaveCount(1);
-	await expect(page.locator(".toast", { hasText: "Cleaned up 1 duplicate LoRA." })).toHaveCount(1);
 	expect(await storedLoras(page)).toEqual([LORA_URL]);
 });
 
@@ -100,9 +129,10 @@ test("does not repeat the cleanup toast when cloud settings contain the same dup
 		},
 		[LORA_URL, LORA_URL]
 	);
+	await recordCleanupToasts(page);
 	await page.goto("/");
+	await expect.poll(() => cleanupToastCount(page), { timeout: 15_000 }).toBe(1);
 	await openImageSettings(page);
-	await expect(page.locator(".toast", { hasText: "Cleaned up 1 duplicate LoRA." })).toHaveCount(1);
 
 	await page.evaluate(
 		(urls) => {
@@ -112,7 +142,7 @@ test("does not repeat the cleanup toast when cloud settings contain the same dup
 		[LORA_URL, EQUIVALENT_LORA_URL]
 	);
 
+	await expect.poll(() => storedLoras(page), { timeout: 15_000 }).toEqual([LORA_URL]);
 	await expect(page.locator(".card-lora")).toHaveCount(1);
-	await expect(page.locator(".toast", { hasText: "Cleaned up 1 duplicate LoRA." })).toHaveCount(1);
-	expect(await storedLoras(page)).toEqual([LORA_URL]);
+	expect(await cleanupToastCount(page)).toBe(1);
 });
